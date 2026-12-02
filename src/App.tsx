@@ -31,6 +31,9 @@ const LegalPagesView = React.lazy(() =>
 const BlogView = React.lazy(() =>
   import('./components/Blog/BlogView').then((m) => ({ default: m.BlogView }))
 );
+const AiMarketAnalysis = React.lazy(() =>
+  import('./components/Analysis/AiMarketAnalysis').then((m) => ({ default: m.AiMarketAnalysis }))
+);
 
 const LazyFallback = () => (
   <div className="flex flex-col items-center justify-center min-h-[350px] gap-3 text-slate-400 py-12">
@@ -69,6 +72,7 @@ import {
   Clock,
   Flame,
   PenTool,
+  Radar,
 } from 'lucide-react';
 
 export default function App() {
@@ -132,6 +136,7 @@ export default function App() {
       PATTERNS: '/patterns',
       CALCULATOR: '/calculator',
       MENTOR: '/mentor',
+      ANALYSIS: '/analysis',
       LEGAL: '/about',
     };
     const targetPath = pathMap[tab] || '/';
@@ -186,6 +191,8 @@ export default function App() {
         setActiveTab('SIMULATOR');
       } else if (route === 'mentor') {
         setActiveTab('MENTOR');
+      } else if (route === 'analysis' || route === 'ai-analysis' || route === 'signals') {
+        setActiveTab('ANALYSIS');
       } else if (route === 'chart') {
         setActiveTab('CHART');
       }
@@ -267,6 +274,14 @@ export default function App() {
       description = isBn
         ? 'লাইভ ক্যান্ডেলস্টিক চার্ট দেখে মার্কেট স্ট্রাকচার, আরএসআই (RSI), ইএমএ (EMA) ও ট্রেডিং সেটআপ বিশ্লেষণের প্র্যাকটিক্যাল কুইজ ও গাইড।'
         : 'Test your chart reading skills and evaluate trade setups with live RSI, EMA, and market structure analysis.';
+    } else if (activeTab === 'ANALYSIS') {
+      slug = '/analysis';
+      title = isBn
+        ? 'এআই মার্কেট অ্যানালাইসিস ও ট্রেড সিগন্যাল (ক্রিপ্টো ও ফরেক্স) – Tradebd'
+        : 'AI Market Analysis & Trade Signals (Crypto & Forex) – Tradebd';
+      description = isBn
+        ? 'এআই নিজে থেকে BTC, ETH, SOL, EUR/USD, XAU/USD স্ক্যান করে RSI, MACD, EMA ও বলিঞ্জার ব্যান্ড বিশ্লেষণ করে BUY/SELL/NEUTRAL সাজেশন দেয়। শিক্ষামূলক — আর্থিক পরামর্শ নয়।'
+        : 'AI auto-scans BTC, ETH, SOL, EUR/USD and XAU/USD with RSI, MACD, EMA and Bollinger analysis to generate BUY/SELL/NEUTRAL educational trade suggestions. Not financial advice.';
     } else if (activeTab === 'LEGAL') {
       if (legalSection === 'ABOUT') {
         slug = '/about';
@@ -1435,6 +1450,13 @@ export default function App() {
           </div>
         )}
 
+        {/* TAB 6b: AI MARKET ANALYSIS & AUTO TRADE SUGGESTIONS */}
+        {activeTab === 'ANALYSIS' && (
+          <React.Suspense fallback={<LazyFallback />}>
+            <AiMarketAnalysis />
+          </React.Suspense>
+        )}
+
         {/* TAB 7: LEGAL, ABOUT, PRIVACY POLICY, DISCLAIMER & CONTACT PAGES */}
         {activeTab === 'LEGAL' && (
           <React.Suspense fallback={<LazyFallback />}>
@@ -1970,6 +1992,20 @@ export default function App() {
         >
           <BrainCircuit className="w-4 h-4" />
           <span>{t('navMentorShort')}</span>
+        </a>
+
+        <a
+          href="/analysis"
+          onClick={(e) => {
+            e.preventDefault();
+            handleSelectTab('ANALYSIS');
+          }}
+          className={`min-h-[44px] min-w-[42px] flex flex-col items-center justify-center gap-1 text-[10px] font-medium p-1.5 shrink-0 ${
+            activeTab === 'ANALYSIS' ? 'text-cyan-300 font-bold' : 'text-slate-300'
+          }`}
+        >
+          <Radar className="w-4 h-4" />
+          <span>{t('navAnalysisShort')}</span>
         </a>
       </nav>
     </div>
