@@ -1,9 +1,13 @@
 ---
+# cPanel Git Version Control deployment tasks.
+# Deploys the static site + PHP blog AND the Node.js backend (AI Market Analysis).
+# The committed cpanel-build/ folder is the ready artifact (no build needed on host).
 deployment:
   tasks:
     - export DEPLOYPATH=/home/tradebdo/public_html/
     - /bin/rm -f $DEPLOYPATH/welcome.php $DEPLOYPATH/index.php $DEPLOYPATH/default.html
     - /bin/rm -rf $DEPLOYPATH/assets $DEPLOYPATH/prerender
+    # --- Static frontend + SEO ---
     - /bin/cp -Rf cpanel-build/assets $DEPLOYPATH/
     - /bin/cp -Rf cpanel-build/prerender $DEPLOYPATH/
     - /bin/cp -f cpanel-build/index.html $DEPLOYPATH/index.html
@@ -23,4 +27,10 @@ deployment:
     - /bin/cp -f public/og-banner.svg $DEPLOYPATH/og-banner.svg
     - /bin/cp -f public/google782575ecc6870ba1.html $DEPLOYPATH/google782575ecc6870ba1.html
     - /bin/cp -f public/api-blogs.php $DEPLOYPATH/api-blogs.php
-    - /bin/cp -Rf src $DEPLOYPATH/
+    # --- Node.js backend (AI Market Analysis + blog API) ---
+    - /bin/cp -f cpanel-build/server.js $DEPLOYPATH/server.js
+    - /bin/cp -f cpanel-build/package.json $DEPLOYPATH/package.json
+    - /bin/cp -f cpanel-build/app.cjs $DEPLOYPATH/app.cjs
+    # --- Restart the Passenger Node app so new server.js takes effect ---
+    - /bin/mkdir -p $DEPLOYPATH/tmp
+    - /bin/touch $DEPLOYPATH/tmp/restart.txt

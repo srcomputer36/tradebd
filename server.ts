@@ -664,6 +664,23 @@ async function start() {
     const staticDir = fs.existsSync(path.resolve(__dirname, 'dist', 'index.html'))
       ? path.resolve(__dirname, 'dist')
       : __dirname;
+    // Defense in depth: when Node serves the static root, never expose sensitive
+    // files (PHP password hash, blog data, env, runtime auth/history). The blog
+    // API route (/api-blogs.php) is registered earlier and still works.
+    app.use((req, res, next) => {
+      const p = req.path.toLowerCase();
+      const blocked =
+        (p.endsWith('.php') && p !== '/api-blogs.php') ||
+        p.includes('.tradebd-admin-hash') ||
+        p === '/blogs-data.json' ||
+        p.endsWith('/blogs-data.json') ||
+        p === '/.env' ||
+        p.includes('/.env') ||
+        p.endsWith('analysis-admin.json') ||
+        p.endsWith('market-analysis-history.json');
+      if (blocked) return res.status(403).json({ error: 'Forbidden' });
+      next();
+    });
     app.use(express.static(staticDir, { dotfiles: 'allow' }));
     app.use((req, res) => {
       const cleanRoute = req.path.replace(/^\/+|\/+$/g, '');
