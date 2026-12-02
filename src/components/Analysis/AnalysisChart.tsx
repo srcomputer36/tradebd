@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { Candle } from '../../types/trading';
-import type { AnalysisSeries, KeyLevel, TradeSuggestion } from './types';
+import type { AnalysisSeries, KeyLevel, TradeSuggestion, FibInfo } from './types';
 
 interface AnalysisChartProps {
   candles: Candle[];
@@ -10,6 +10,7 @@ interface AnalysisChartProps {
   precision: number;
   symbol: string;
   timeframe: string;
+  fib?: FibInfo | null;
 }
 
 // Light-theme palette (the site is light-only) — readable on a white canvas.
@@ -34,6 +35,7 @@ const COLORS = {
   entryLine: '#0284c7',
   sl: '#dc2626',
   tp: '#059669',
+  fib: '#b45309',
 };
 
 function fmt(value: number, precision: number): string {
@@ -58,14 +60,15 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
   precision,
   symbol,
   timeframe,
+  fib,
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sizeRef = useRef({ width: 0, height: 0 });
   const rafRef = useRef<number>(0);
   const drawRef = useRef<() => void>(() => {});
-  const dataRef = useRef({ candles, series, levels, suggestion, precision, symbol, timeframe });
-  dataRef.current = { candles, series, levels, suggestion, precision, symbol, timeframe };
+  const dataRef = useRef({ candles, series, levels, suggestion, precision, symbol, timeframe, fib });
+  dataRef.current = { candles, series, levels, suggestion, precision, symbol, timeframe, fib };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -84,7 +87,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      const { candles, series, levels, suggestion, precision, symbol, timeframe } = dataRef.current;
+      const { candles, series, levels, suggestion, precision, symbol, timeframe, fib } = dataRef.current;
       const n = candles.length;
       ctx.clearRect(0, 0, width, height);
       ctx.fillStyle = COLORS.bg;
@@ -122,7 +125,10 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
           }
         }
       }
-      const extra = [suggestion.stopLoss, suggestion.takeProfit1, suggestion.entryLow, suggestion.entryHigh];
+      const extra = [
+        suggestion.stopLoss, suggestion.takeProfit1, suggestion.entryLow, suggestion.entryHigh,
+        ...(fib ? fib.levels.map((l) => l.price) : []),
+      ];
       for (const v of extra) {
         if (v !== null && Number.isFinite(v)) {
           // Only expand the scale modestly so distant targets don't squash candles
@@ -239,6 +245,29 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         ctx.fillStyle = lvl.type === 'SUPPORT' ? COLORS.up : COLORS.down;
         ctx.textAlign = 'left';
         ctx.fillText(lvl.type === 'SUPPORT' ? 'S' : 'R', 10, y - 6);
+      }
+
+      // ---- Fibonacci retracement (thin dotted amber; golden zone emphasized)
+      if (fib) {
+        ctx.font = '8px "JetBrains Mono", monospace';
+        for (const l of fib.levels) {
+          if (l.price < pMin || l.price > pMax) continue;
+          const golden = l.ratio === 0.5 || l.ratio === 0.618;
+          const y = yPrice(l.price);
+          ctx.strokeStyle = COLORS.fib;
+          ctx.globalAlpha = golden ? 0.75 : 0.35;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 4]);
+          ctx.beginPath();
+          ctx.moveTo(8, y);
+          ctx.lineTo(8 + plotW, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = COLORS.fib;
+          ctx.textAlign = 'left';
+          ctx.fillText(l.ratio.toString(), 30, y - 3);
+        }
       }
 
       // ---- suggestion overlay: entry zone, SL, TP1
@@ -401,6 +430,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         <span className="text-slate-600">BB(20,2)</span>
         <span className="text-emerald-700">S</span>
         <span className="text-rose-700">R</span>
+        <span style={{ color: COLORS.fib }}>FIB</span>
       </div>
     </div>
   );

@@ -211,7 +211,28 @@ function simulateCandles(asset: AnalysisAsset, tfKey: string): Candle[] {
   return candles;
 }
 
+// Short-lived candle cache so the higher-timeframe read and the multi-
+// timeframe matrix reuse the same fetch instead of hitting the API repeatedly
+// (important for the Twelve Data free-tier quota).
+const candleCache = new Map<string, { result: CandleFetchResult; at: number }>();
+const CANDLE_CACHE_TTL_MS = 60_000;
+
 async function fetchCandles(asset: AnalysisAsset, tfKey: string): Promise<CandleFetchResult> {
+  const key = `${asset.id}|${tfKey}`;
+  const hit = candleCache.get(key);
+  if (hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS) return hit.result;
+  const result = await fetchCandlesLive(asset, tfKey);
+  candleCache.set(key, { result, at: Date.now() });
+  return result;
+}
+
+/** Read a timeframe from the cache only (no network) — used for forex MTF cells. */
+function cachedCandlesOnly(asset: AnalysisAsset, tfKey: string): Candle[] | null {
+  const hit = candleCache.get(`${asset.id}|${tfKey}`);
+  return hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS ? hit.result.candles : null;
+}
+
+async function fetchCandlesLive(asset: AnalysisAsset, tfKey: string): Promise<CandleFetchResult> {
   const tf = TIMEFRAMES[tfKey];
 
   if (Date.now() < liveFetchBlockedUntil) {
@@ -280,6 +301,10 @@ export interface TradeSuggestion {
   /** Short bilingual trade-management plan (partial TP, trailing SL). */
   managementEn: string;
   managementBn: string;
+  /** Transparent, weighted factor breakdown behind the signal. */
+  factors: SignalFactor[];
+  /** Reward:risk multiple of TP2 (TP1 multiple is `riskReward`). */
+  rr2: number | null;
 }
 
 export interface CandlePattern {
@@ -287,6 +312,42 @@ export interface CandlePattern {
   nameEn: string;
   nameBn: string;
   bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+}
+
+/** One transparent scoring factor behind the signal (bilingual). */
+export interface SignalFactor {
+  labelEn: string;
+  labelBn: string;
+  side: 'BUY' | 'SELL' | 'NEUTRAL';
+  weight: number;
+}
+
+export type MarketRegime = 'TRENDING' | 'RANGING' | 'VOLATILE';
+
+/** Fibonacci retracement of the most recent dominant swing. */
+export interface FibInfo {
+  swingHigh: number;
+  swingLow: number;
+  direction: 'UP' | 'DOWN';
+  levels: { ratio: number; price: number }[];
+}
+
+/** Live FX session context (crypto volatility also clusters around these). */
+export interface SessionInfo {
+  nameEn: string;
+  nameBn: string;
+  overlap: boolean;
+  quality: 'HIGH' | 'MEDIUM' | 'LOW';
+  noteEn: string;
+  noteBn: string;
+}
+
+/** One cell of the multi-timeframe alignment matrix. */
+export interface MtfCell {
+  timeframe: string;
+  trend: 'UP' | 'DOWN' | 'MIXED';
+  rsi: number | null;
+  adx: number | null;
 }
 
 interface IndicatorSnapshot {
@@ -316,6 +377,14 @@ interface IndicatorSnapshot {
   pattern: CandlePattern | null;
   /** Higher-timeframe trend confluence. */
   htf: { timeframe: string; trend: 'UP' | 'DOWN' | 'MIXED'; rsi: number | null } | null;
+  /** Market regime from ADX + Bollinger-width percentile. */
+  regime: MarketRegime;
+  /** Percentile rank (0–100) of the latest Bollinger width vs recent history. */
+  bbWidthPct: number | null;
+  /** Current global trading session + liquidity quality. */
+  session: SessionInfo;
+  /** Fibonacci retracement of the last dominant swing (null if no clean swing). */
+  fib: FibInfo | null;
 }
 
 function last<T>(arr: T[]): T | null {
@@ -363,8 +432,104 @@ function detectPattern(candles: Candle[]): CandlePattern | null {
   return null;
 }
 
+/** Classify the market regime from trend strength (ADX) + volatility (BB width). */
+function detectRegime(
+  bbUpper: (number | null)[],
+  bbMiddle: (number | null)[],
+  bbLower: (number | null)[],
+  adx: number | null
+): { regime: MarketRegime; bbWidthPct: number | null } {
+  const widths: number[] = [];
+  const n = bbUpper.length;
+  for (let i = Math.max(0, n - 100); i < n; i++) {
+    const u = bbUpper[i], m = bbMiddle[i], l = bbLower[i];
+    if (u != null && m != null && l != null && m > 0) widths.push((u - l) / m);
+  }
+  let bbWidthPct: number | null = null;
+  if (widths.length >= 20) {
+    const latest = widths[widths.length - 1];
+    const below = widths.filter((w) => w <= latest).length;
+    bbWidthPct = Math.round((below / widths.length) * 100);
+  }
+  let regime: MarketRegime = 'RANGING';
+  if (bbWidthPct != null && bbWidthPct >= 80) regime = 'VOLATILE';
+  else if (adx != null && adx >= 25) regime = 'TRENDING';
+  return { regime, bbWidthPct };
+}
+
+/** Fibonacci retracement of the dominant swing over the last ~120 candles. */
+function computeFib(candles: Candle[], precision: number): FibInfo | null {
+  const win = candles.slice(-120);
+  if (win.length < 40) return null;
+  let hiIdx = 0, loIdx = 0;
+  for (let i = 1; i < win.length; i++) {
+    if (win[i].high > win[hiIdx].high) hiIdx = i;
+    if (win[i].low < win[loIdx].low) loIdx = i;
+  }
+  const swingHigh = win[hiIdx].high;
+  const swingLow = win[loIdx].low;
+  const range = swingHigh - swingLow;
+  if (range <= 0 || hiIdx === loIdx) return null;
+  const direction: 'UP' | 'DOWN' = loIdx < hiIdx ? 'UP' : 'DOWN';
+  const ratios = [0.236, 0.382, 0.5, 0.618, 0.786];
+  const levels = ratios.map((ratio) => ({
+    ratio,
+    price: round(direction === 'UP' ? swingHigh - ratio * range : swingLow + ratio * range, precision),
+  }));
+  return { swingHigh: round(swingHigh, precision), swingLow: round(swingLow, precision), direction, levels };
+}
+
+/** Current global FX session (UTC windows aligned with the site's BST table). */
+function currentSession(now: Date = new Date()): SessionInfo {
+  const h = now.getUTCHours() + now.getUTCMinutes() / 60;
+  const within = (start: number, end: number) =>
+    start <= end ? h >= start && h < end : h >= start || h < end;
+  const sydney = within(22, 7);
+  const tokyo = within(0, 9);
+  const london = within(8, 17);
+  const ny = within(13, 22);
+
+  const base = (nameEn: string, nameBn: string, overlap: boolean, quality: SessionInfo['quality'], noteEn: string, noteBn: string): SessionInfo =>
+    ({ nameEn, nameBn, overlap, quality, noteEn, noteBn });
+
+  if (london && ny) {
+    return base('London + New York Overlap', 'লন্ডন + নিউ ইয়র্ক ওভারল্যাপ', true, 'HIGH',
+      'Peak institutional liquidity — tightest spreads and the most reliable moves of the day.',
+      'সর্বোচ্চ প্রাতিষ্ঠানিক লিকুইডিটি — স্প্রেড সবচেয়ে কম এবং দিনের সবচেয়ে নির্ভরযোগ্য মুভ।');
+  }
+  if (tokyo && london) {
+    return base('Tokyo + London Overlap', 'টোকিও + লন্ডন ওভারল্যাপ', true, 'MEDIUM',
+      'Asian–European handover — frequent breakouts from the Asian range.',
+      'এশিয়া–ইউরোপ হস্তান্তর — এশিয়ান রেঞ্জ থেকে ব্রেকআউট ঘন ঘন হয়।');
+  }
+  if (london) {
+    return base('London Session', 'লন্ডন সেশন', false, 'HIGH',
+      'European liquidity is dominant — strong, sustained directional moves.',
+      'ইউরোপিয়ান লিকুইডিটি প্রধান — শক্তিশালী ও টেকসই দিকনির্দেশক মুভ।');
+  }
+  if (ny) {
+    return base('New York Session', 'নিউ ইয়র্ক সেশন', false, 'MEDIUM',
+      'US liquidity active — watch for news-driven spikes around the open.',
+      'ইউএস লিকুইডিটি সক্রিয় — ওপেনের সময় নিউজ-চালিত স্পাইকের প্রতি লক্ষ্য রাখুন।');
+  }
+  if (tokyo) {
+    return base('Tokyo Session', 'টোকিও সেশন', false, 'MEDIUM',
+      'Asian session — ranges are common; JPY and AUD pairs are most active.',
+      'এশিয়ান সেশন — রেঞ্জ সাধারণ; JPY ও AUD পেয়ার সবচেয়ে সক্রিয়।');
+  }
+  if (sydney) {
+    return base('Sydney Session', 'সিডনি সেশন', false, 'LOW',
+      'Early Pacific hours — thinner liquidity, wider spreads; trade smaller.',
+      'প্যাসিফিকের শুরুর সময় — লিকুইডিটি কম, স্প্রেড বেশি; ছোট সাইজে ট্রেড করুন।');
+  }
+  return base('Off-hours / Quiet', 'অফ-আওয়ার / শান্ত', false, 'LOW',
+    'Between major sessions — liquidity is thin; signals are less reliable.',
+    'প্রধান সেশনগুলোর মাঝে — লিকুইডিটি কম; সিগন্যাল কম নির্ভরযোগ্য।');
+}
+
 function buildSnapshot(
   candles: Candle[],
+  precision: number,
   htf?: { timeframe: string; trend: 'UP' | 'DOWN' | 'MIXED'; rsi: number | null } | null
 ): IndicatorSnapshot {
   const closes = candles.map((c) => c.close);
@@ -402,6 +567,9 @@ function buildSnapshot(
     else if (ema20 < ema50 && ema50 < ema200) trend = 'DOWN';
   }
 
+  const adxVal = last(adxRes.adx);
+  const { regime, bbWidthPct } = detectRegime(bb.upper, bb.middle, bb.lower, adxVal);
+
   return {
     price,
     changePct: prev > 0 ? ((price - prev) / prev) * 100 : 0,
@@ -419,12 +587,16 @@ function buildSnapshot(
     bbLower: last(bb.lower),
     trend,
     levels: detectKeyLevels(candles.slice(-160)),
-    adx: last(adxRes.adx),
+    adx: adxVal,
     plusDI: last(adxRes.plusDI),
     minusDI: last(adxRes.minusDI),
     volumeRatio,
     pattern: detectPattern(candles),
     htf: htf ?? null,
+    regime,
+    bbWidthPct,
+    session: currentSession(),
+    fib: computeFib(candles, precision),
   };
 }
 
@@ -453,161 +625,140 @@ async function readHigherTimeframe(
   }
 }
 
-function managementPlan(signal: TradeSuggestion['signal']): { managementEn: string; managementBn: string } {
+function managementPlan(
+  signal: TradeSuggestion['signal'],
+  regime: MarketRegime,
+  slBasis: 'ATR' | 'STRUCTURE'
+): { managementEn: string; managementBn: string } {
   if (signal === 'NEUTRAL') {
     return {
       managementEn: 'No position. Wait for a clearer setup; re-check after the next auto-scan.',
       managementBn: 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।',
     };
   }
+  const regimeEn =
+    regime === 'TRENDING'
+      ? 'Trending regime: let the runner ride to TP2 and trail behind EMA20.'
+      : regime === 'VOLATILE'
+        ? 'High-volatility regime: use a smaller position size and respect the wider stop.'
+        : 'Range-bound regime: take partial profits earlier and avoid overstaying the move.';
+  const regimeBn =
+    regime === 'TRENDING'
+      ? 'ট্রেন্ডিং রেজিম: বাকি পজিশন TP2 পর্যন্ত চালান এবং EMA20-এর পেছনে ট্রেইল করুন।'
+      : regime === 'VOLATILE'
+        ? 'উচ্চ-ভোলাটিলিটি রেজিম: ছোট পজিশন সাইজ ব্যবহার করুন এবং প্রশস্ত স্টপ মেনে চলুন।'
+        : 'রেঞ্জ-বাউন্ড রেজিম: আগে আংশিক লাভ তুলুন এবং মুভে বেশি সময় থাকবেন না।';
+  const slEn =
+    slBasis === 'STRUCTURE'
+      ? 'Stop is placed just beyond the nearest structure level (support/resistance) plus an ATR buffer.'
+      : 'Stop is ATR-based (volatility-adjusted).';
+  const slBn =
+    slBasis === 'STRUCTURE'
+      ? 'স্টপ নিকটতম স্ট্রাকচার লেভেল (সাপোর্ট/রেজিস্ট্যান্স)-এর ঠিক বাইরে ATR বাফারসহ রাখা হয়েছে।'
+      : 'স্টপ ATR-ভিত্তিক (ভোলাটিলিটি-সমন্বিত)।';
   return {
-    managementEn:
-      'Risk only 1–2% of your account. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2, trailing the stop behind EMA20. Never widen the stop-loss.',
-    managementBn:
-      'একাউন্টের ১–২% এর বেশি রিস্ক নয়। TP1-এ ~৫০% পজিশন বন্ধ করে স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) আনুন। বাকিটা TP2 পর্যন্ত চালান, স্টপ EMA20-এর পেছনে ট্রেইল করুন। স্টপ-লস কখনো বাড়াবেন না।',
+    managementEn: `Risk only 1–2% of your account. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. ${slEn} ${regimeEn}`,
+    managementBn: `একাউন্টের ১–২% এর বেশি রিস্ক নয়। TP1-এ ~৫০% পজিশন বন্ধ করে স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) আনুন। বাকিটা TP2 পর্যন্ত চালান। স্টপ-লস কখনো বাড়াবেন না। ${slBn} ${regimeBn}`,
   };
 }
 
 function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[]): TradeSuggestion {
-  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf } = snap;
+  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib } = snap;
   const a = atr && atr > 0 ? atr : price * 0.004;
   const p = asset.precision;
 
   let buy = 0;
   let sell = 0;
-  const factorsEn: string[] = [];
-  const factorsBn: string[] = [];
+  const factors: SignalFactor[] = [];
+  const addFactor = (side: SignalFactor['side'], weight: number, labelEn: string, labelBn: string) => {
+    factors.push({ side, weight, labelEn, labelBn });
+    if (side === 'BUY') buy += weight;
+    else if (side === 'SELL') sell += weight;
+  };
 
   if (ema20 !== null && ema50 !== null && ema200 !== null) {
     if (ema20 > ema50 && ema50 > ema200) {
-      buy += 2;
-      factorsEn.push('EMAs are stacked bullishly (20 > 50 > 200)');
-      factorsBn.push('EMA বুলিশভাবে সাজানো (২০ > ৫০ > ২০০)');
+      addFactor('BUY', 2, 'EMAs are stacked bullishly (20 > 50 > 200)', 'EMA বুলিশভাবে সাজানো (২০ > ৫০ > ২০০)');
     } else if (ema20 < ema50 && ema50 < ema200) {
-      sell += 2;
-      factorsEn.push('EMAs are stacked bearishly (20 < 50 < 200)');
-      factorsBn.push('EMA বেয়ারিশভাবে সাজানো (২০ < ৫০ < ২০০)');
+      addFactor('SELL', 2, 'EMAs are stacked bearishly (20 < 50 < 200)', 'EMA বেয়ারিশভাবে সাজানো (২০ < ৫০ < ২০০)');
     } else {
-      factorsEn.push('EMAs are mixed — no clear trend');
-      factorsBn.push('EMA মিশ্র — স্পষ্ট ট্রেন্ড নেই');
+      addFactor('NEUTRAL', 0, 'EMAs are mixed — no clear trend', 'EMA মিশ্র — স্পষ্ট ট্রেন্ড নেই');
     }
-    if (price > ema200) buy += 1;
-    else sell += 1;
+    if (price > ema200) addFactor('BUY', 1, 'Price is above the 200 EMA (long-term bias up)', 'দাম ২০০ EMA-এর উপরে (দীর্ঘমেয়াদী ঝোঁক ঊর্ধ্বমুখী)');
+    else addFactor('SELL', 1, 'Price is below the 200 EMA (long-term bias down)', 'দাম ২০০ EMA-এর নিচে (দীর্ঘমেয়াদী ঝোঁক নিম্নমুখী)');
   }
 
   if (rsi !== null) {
-    if (rsi < 32) {
-      buy += 1;
-      factorsEn.push(`RSI ${rsi.toFixed(1)} is near oversold`);
-      factorsBn.push(`RSI ${rsi.toFixed(1)} ওভারসোল্ডের কাছাকাছি`);
-    } else if (rsi > 68) {
-      sell += 1;
-      factorsEn.push(`RSI ${rsi.toFixed(1)} is near overbought`);
-      factorsBn.push(`RSI ${rsi.toFixed(1)} ওভারবটের কাছাকাছি`);
-    } else {
-      factorsEn.push(`RSI ${rsi.toFixed(1)} is neutral`);
-      factorsBn.push(`RSI ${rsi.toFixed(1)} নিরপেক্ষ`);
-    }
+    if (rsi < 32) addFactor('BUY', 1, `RSI ${rsi.toFixed(1)} is near oversold`, `RSI ${rsi.toFixed(1)} ওভারসোল্ডের কাছাকাছি`);
+    else if (rsi > 68) addFactor('SELL', 1, `RSI ${rsi.toFixed(1)} is near overbought`, `RSI ${rsi.toFixed(1)} ওভারবটের কাছাকাছি`);
+    else addFactor('NEUTRAL', 0, `RSI ${rsi.toFixed(1)} is neutral`, `RSI ${rsi.toFixed(1)} নিরপেক্ষ`);
   }
 
   if (macdHist !== null && macdHistPrev !== null) {
-    if (macdHist > 0 && macdHist >= macdHistPrev) {
-      buy += 1;
-      factorsEn.push('MACD momentum is positive and rising');
-      factorsBn.push('MACD মোমেন্টাম পজিটিভ ও বাড়ছে');
-    } else if (macdHist < 0 && macdHist <= macdHistPrev) {
-      sell += 1;
-      factorsEn.push('MACD momentum is negative and falling');
-      factorsBn.push('MACD মোমেন্টাম নেগেটিভ ও কমছে');
-    } else {
-      factorsEn.push('MACD momentum is fading');
-      factorsBn.push('MACD মোমেন্টাম দুর্বল হচ্ছে');
-    }
+    if (macdHist > 0 && macdHist >= macdHistPrev) addFactor('BUY', 1, 'MACD momentum is positive and rising', 'MACD মোমেন্টাম পজিটিভ ও বাড়ছে');
+    else if (macdHist < 0 && macdHist <= macdHistPrev) addFactor('SELL', 1, 'MACD momentum is negative and falling', 'MACD মোমেন্টাম নেগেটিভ ও কমছে');
+    else addFactor('NEUTRAL', 0, 'MACD momentum is fading', 'MACD মোমেন্টাম দুর্বল হচ্ছে');
   }
 
   if (bbLower !== null && bbUpper !== null) {
-    if (price <= bbLower * 1.001) {
-      buy += 1;
-      factorsEn.push('Price is testing the lower Bollinger Band');
-      factorsBn.push('দাম লোয়ার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
-    } else if (price >= bbUpper * 0.999) {
-      sell += 1;
-      factorsEn.push('Price is testing the upper Bollinger Band');
-      factorsBn.push('দাম আপার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
-    }
+    if (price <= bbLower * 1.001) addFactor('BUY', 1, 'Price is testing the lower Bollinger Band', 'দাম লোয়ার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
+    else if (price >= bbUpper * 0.999) addFactor('SELL', 1, 'Price is testing the upper Bollinger Band', 'দাম আপার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
   }
 
   const support = levels.filter((l) => l.type === 'SUPPORT' && l.price < price).sort((x, y) => y.price - x.price)[0];
   const resistance = levels.filter((l) => l.type === 'RESISTANCE' && l.price > price).sort((x, y) => x.price - y.price)[0];
   if (support && price - support.price <= a * 0.9) {
-    buy += 1;
-    factorsEn.push(`Price is near support ${round(support.price, p)}`);
-    factorsBn.push(`দাম সাপোর্ট ${round(support.price, p)}-এর কাছে`);
+    addFactor('BUY', 1, `Price is near support ${round(support.price, p)}`, `দাম সাপোর্ট ${round(support.price, p)}-এর কাছে`);
   }
   if (resistance && resistance.price - price <= a * 0.9) {
-    sell += 1;
-    factorsEn.push(`Price is near resistance ${round(resistance.price, p)}`);
-    factorsBn.push(`দাম রেজিস্ট্যান্স ${round(resistance.price, p)}-এর কাছে`);
+    addFactor('SELL', 1, `Price is near resistance ${round(resistance.price, p)}`, `দাম রেজিস্ট্যান্স ${round(resistance.price, p)}-এর কাছে`);
   }
 
   // ADX trend strength + directional control.
   if (adx !== null && plusDI !== null && minusDI !== null) {
     if (adx >= 25) {
-      if (plusDI > minusDI) {
-        buy += 1;
-        factorsEn.push(`ADX ${adx.toFixed(0)}: strong trend, buyers in control (+DI > -DI)`);
-        factorsBn.push(`ADX ${adx.toFixed(0)}: শক্তিশালী ট্রেন্ড, ক্রেতাদের নিয়ন্ত্রণ (+DI > -DI)`);
-      } else {
-        sell += 1;
-        factorsEn.push(`ADX ${adx.toFixed(0)}: strong trend, sellers in control (-DI > +DI)`);
-        factorsBn.push(`ADX ${adx.toFixed(0)}: শক্তিশালী ট্রেন্ড, বিক্রেতাদের নিয়ন্ত্রণ (-DI > +DI)`);
-      }
+      if (plusDI > minusDI) addFactor('BUY', 1, `ADX ${adx.toFixed(0)}: strong trend, buyers in control (+DI > -DI)`, `ADX ${adx.toFixed(0)}: শক্তিশালী ট্রেন্ড, ক্রেতাদের নিয়ন্ত্রণ (+DI > -DI)`);
+      else addFactor('SELL', 1, `ADX ${adx.toFixed(0)}: strong trend, sellers in control (-DI > +DI)`, `ADX ${adx.toFixed(0)}: শক্তিশালী ট্রেন্ড, বিক্রেতাদের নিয়ন্ত্রণ (-DI > +DI)`);
     } else if (adx < 18) {
-      factorsEn.push(`ADX ${adx.toFixed(0)}: choppy/range-bound market — signals are less reliable`);
-      factorsBn.push(`ADX ${adx.toFixed(0)}: এলোমেলো/রেঞ্জ মার্কেট — সিগন্যাল কম নির্ভরযোগ্য`);
+      addFactor('NEUTRAL', 0, `ADX ${adx.toFixed(0)}: choppy/range-bound market — signals are less reliable`, `ADX ${adx.toFixed(0)}: এলোমেলো/রেঞ্জ মার্কেট — সিগন্যাল কম নির্ভরযোগ্য`);
     }
   }
 
   // Volume confirmation on the last candle.
   const lastCandle = candles[candles.length - 1];
   if (volumeRatio !== null && volumeRatio >= 1.5 && lastCandle) {
-    if (lastCandle.close > lastCandle.open) {
-      buy += 1;
-      factorsEn.push(`Volume spike (${volumeRatio.toFixed(1)}× average) on a bullish candle`);
-      factorsBn.push(`বুলিশ ক্যান্ডেলে ভলিউম স্পাইক (গড়ের ${volumeRatio.toFixed(1)}×)`);
-    } else if (lastCandle.close < lastCandle.open) {
-      sell += 1;
-      factorsEn.push(`Volume spike (${volumeRatio.toFixed(1)}× average) on a bearish candle`);
-      factorsBn.push(`বেয়ারিশ ক্যান্ডেলে ভলিউম স্পাইক (গড়ের ${volumeRatio.toFixed(1)}×)`);
-    }
+    if (lastCandle.close > lastCandle.open) addFactor('BUY', 1, `Volume spike (${volumeRatio.toFixed(1)}× average) on a bullish candle`, `বুলিশ ক্যান্ডেলে ভলিউম স্পাইক (গড়ের ${volumeRatio.toFixed(1)}×)`);
+    else if (lastCandle.close < lastCandle.open) addFactor('SELL', 1, `Volume spike (${volumeRatio.toFixed(1)}× average) on a bearish candle`, `বেয়ারিশ ক্যান্ডেলে ভলিউম স্পাইক (গড়ের ${volumeRatio.toFixed(1)}×)`);
   }
 
   // Candlestick pattern bias.
   if (pattern && pattern.bias !== 'NEUTRAL') {
-    if (pattern.bias === 'BULLISH') {
-      buy += 1;
-      factorsEn.push(`Candlestick pattern: ${pattern.nameEn}`);
-      factorsBn.push(`ক্যান্ডেলস্টিক প্যাটার্ন: ${pattern.nameBn}`);
-    } else {
-      sell += 1;
-      factorsEn.push(`Candlestick pattern: ${pattern.nameEn}`);
-      factorsBn.push(`ক্যান্ডেলস্টিক প্যাটার্ন: ${pattern.nameBn}`);
+    if (pattern.bias === 'BULLISH') addFactor('BUY', 1, `Candlestick pattern: ${pattern.nameEn}`, `ক্যান্ডেলস্টিক প্যাটার্ন: ${pattern.nameBn}`);
+    else addFactor('SELL', 1, `Candlestick pattern: ${pattern.nameEn}`, `ক্যান্ডেলস্টিক প্যাটার্ন: ${pattern.nameBn}`);
+  }
+
+  // Fibonacci golden-zone confluence (0.5 / 0.618 retracement of the last swing).
+  if (fib) {
+    const golden = fib.levels.filter((l) => l.ratio === 0.5 || l.ratio === 0.618);
+    const near = golden.find((l) => Math.abs(l.price - price) <= 0.3 * a);
+    if (near) {
+      if (fib.direction === 'UP') addFactor('BUY', 1, `Price is in the golden retracement zone (${near.ratio}) of the last up-swing`, `দাম শেষ ঊর্ধ্ব-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (${near.ratio})`);
+      else addFactor('SELL', 1, `Price is in the golden retracement zone (${near.ratio}) of the last down-swing`, `দাম শেষ নিম্ন-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (${near.ratio})`);
     }
   }
 
   // Higher-timeframe confluence: trade with the bigger trend.
   let htfConflict = false;
   if (htf && htf.trend !== 'MIXED') {
-    if (htf.trend === 'UP') {
-      buy += 1;
-      factorsEn.push(`Higher timeframe (${htf.timeframe}) trend is UP — confluence`);
-      factorsBn.push(`বড় টাইমফ্রেম (${htf.timeframe}) ট্রেন্ড ঊর্ধ্বমুখী — কনফ্লুয়েন্স`);
-    } else {
-      sell += 1;
-      factorsEn.push(`Higher timeframe (${htf.timeframe}) trend is DOWN — confluence`);
-      factorsBn.push(`বড় টাইমফ্রেম (${htf.timeframe}) ট্রেন্ড নিম্নমুখী — কনফ্লুয়েন্স`);
-    }
+    if (htf.trend === 'UP') addFactor('BUY', 1, `Higher timeframe (${htf.timeframe}) trend is UP — confluence`, `বড় টাইমফ্রেম (${htf.timeframe}) ট্রেন্ড ঊর্ধ্বমুখী — কনফ্লুয়েন্স`);
+    else addFactor('SELL', 1, `Higher timeframe (${htf.timeframe}) trend is DOWN — confluence`, `বড় টাইমফ্রেম (${htf.timeframe}) ট্রেন্ড নিম্নমুখী — কনফ্লুয়েন্স`);
   }
+
+  // Regime + session context (informational, not scored).
+  const regimeLabelEn = regime === 'TRENDING' ? 'Trending' : regime === 'VOLATILE' ? 'High volatility' : 'Range-bound';
+  const regimeLabelBn = regime === 'TRENDING' ? 'ট্রেন্ডিং' : regime === 'VOLATILE' ? 'উচ্চ ভোলাটিলিটি' : 'রেঞ্জ-বাউন্ড';
+  addFactor('NEUTRAL', 0, `Market regime: ${regimeLabelEn} (ADX ${adx != null ? adx.toFixed(0) : 'n/a'}, BB-width ${snap.bbWidthPct != null ? snap.bbWidthPct + 'th pct' : 'n/a'})`, `মার্কেট রেজিম: ${regimeLabelBn} (ADX ${adx != null ? adx.toFixed(0) : 'n/a'}, BB-প্রস্থ ${snap.bbWidthPct != null ? snap.bbWidthPct + '%' : 'n/a'})`);
+  addFactor('NEUTRAL', 0, `Session: ${session.nameEn} — liquidity ${session.quality}`, `সেশন: ${session.nameBn} — লিকুইডিটি ${session.quality === 'HIGH' ? 'উচ্চ' : session.quality === 'MEDIUM' ? 'মাঝারি' : 'কম'}`);
 
   const net = buy - sell;
   let signal: TradeSuggestion['signal'] = 'NEUTRAL';
@@ -620,21 +771,18 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     confidence = net <= -6 ? 'high' : 'medium';
   }
 
-  // Choppy-market guard: without a real trend (ADX < 18) demand a much
-  // stronger confluence before calling a trade, and cap confidence.
+  // Choppy-market guard.
   if (adx !== null && adx < 18 && signal !== 'NEUTRAL') {
     if (Math.abs(net) < 5) {
       signal = 'NEUTRAL';
       confidence = 'low';
-      factorsEn.unshift(`ADX ${adx.toFixed(0)} — market is choppy, standing aside`);
-      factorsBn.unshift(`ADX ${adx.toFixed(0)} — মার্কেট এলোমেলো, ট্রেড থেকে বিরত থাকা হচ্ছে`);
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `ADX ${adx.toFixed(0)} — market is choppy, standing aside`, labelBn: `ADX ${adx.toFixed(0)} — মার্কেট এলোমেলো, ট্রেড থেকে বিরত থাকা হচ্ছে` });
     } else if (confidence === 'high') {
       confidence = 'medium';
     }
   }
 
-  // Higher-timeframe conflict guard: never call a high-confidence trade
-  // against the bigger trend; downgrade or stand aside.
+  // Higher-timeframe conflict guard.
   if (htf && signal !== 'NEUTRAL') {
     const against = (signal === 'BUY' && htf.trend === 'DOWN') || (signal === 'SELL' && htf.trend === 'UP');
     if (against) {
@@ -642,12 +790,10 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
       if (Math.abs(net) < 6) {
         signal = 'NEUTRAL';
         confidence = 'low';
-        factorsEn.unshift(`Signal conflicts with the ${htf.timeframe} trend — standing aside`);
-        factorsBn.unshift(`সিগন্যাল ${htf.timeframe} ট্রেন্ডের বিপরীত — ট্রেড থেকে বিরত থাকা হচ্ছে`);
+        factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `Signal conflicts with the ${htf.timeframe} trend — standing aside`, labelBn: `সিগন্যাল ${htf.timeframe} ট্রেন্ডের বিপরীত — ট্রেড থেকে বিরত থাকা হচ্ছে` });
       } else {
         confidence = confidence === 'high' ? 'medium' : 'low';
-        factorsEn.unshift(`Counter-trend vs ${htf.timeframe} — reduced confidence, extra caution`);
-        factorsBn.unshift(`${htf.timeframe} ট্রেন্ডের বিপরীত ট্রেড — কনফিডেন্স কমানো হলো, বাড়তি সতর্কতা`);
+        factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `Counter-trend vs ${htf.timeframe} — reduced confidence, extra caution`, labelBn: `${htf.timeframe} ট্রেন্ডের বিপরীত ট্রেড — কনফিডেন্স কমানো হলো, বাড়তি সতর্কতা` });
       }
     }
   }
@@ -657,28 +803,26 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     if (signal === 'BUY' && rsi > 78) {
       signal = 'NEUTRAL';
       confidence = 'low';
-      factorsEn.unshift(`RSI ${rsi.toFixed(1)} is extremely overbought — chasing here is risky`);
-      factorsBn.unshift(`RSI ${rsi.toFixed(1)} অতিরিক্ত ওভারবট — এখন কেনা ঝুঁকিপূর্ণ`);
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `RSI ${rsi.toFixed(1)} is extremely overbought — chasing here is risky`, labelBn: `RSI ${rsi.toFixed(1)} অতিরিক্ত ওভারবট — এখন কেনা ঝুঁকিপূর্ণ` });
     } else if (signal === 'SELL' && rsi < 22) {
       signal = 'NEUTRAL';
       confidence = 'low';
-      factorsEn.unshift(`RSI ${rsi.toFixed(1)} is extremely oversold — shorting here is risky`);
-      factorsBn.unshift(`RSI ${rsi.toFixed(1)} অতিরিক্ত ওভারসোল্ড — এখন বেচা ঝুঁকিপূর্ণ`);
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `RSI ${rsi.toFixed(1)} is extremely oversold — shorting here is risky`, labelBn: `RSI ${rsi.toFixed(1)} অতিরিক্ত ওভারসোল্ড — এখন বেচা ঝুঁকিপূর্ণ` });
     }
   }
 
-  // 0–100 conviction score from the net factor balance (max realistic |net| ~ 10).
   const score = Math.max(0, Math.min(100, Math.round(50 + (net / 10) * 50)));
-  const mgmt = managementPlan(signal);
 
+  const topFactors = (side: SignalFactor['side']) =>
+    factors.filter((f) => f.side === side).sort((x, y) => y.weight - x.weight);
   const reasonEn =
     signal === 'NEUTRAL'
-      ? `Signals are mixed on ${asset.symbol} (${factorsEn.slice(0, 3).join('; ')}). No high-quality setup right now — waiting is the better trade.`
-      : `${signal} case on ${asset.symbol}: ${factorsEn.slice(0, 5).join('; ')}. Levels are ATR-based; risk only 1–2% of your account.${htfConflict ? ' Counter-trend trade: be extra careful.' : ''}`;
+      ? `Signals are mixed on ${asset.symbol} (${factors.slice(0, 3).map((f) => f.labelEn).join('; ')}). No high-quality setup right now — waiting is the better trade.`
+      : `${signal} case on ${asset.symbol}: ${topFactors(signal).slice(0, 5).map((f) => f.labelEn).join('; ')}. Levels are volatility- and structure-adjusted; risk only 1–2% of your account.${htfConflict ? ' Counter-trend trade: be extra careful.' : ''}`;
   const reasonBn =
     signal === 'NEUTRAL'
-      ? `${asset.symbol}-এ সিগন্যাল মিশ্র (${factorsBn.slice(0, 3).join('; ')})। এখন কোনো উচ্চমানের সেটআপ নেই — অপেক্ষা করাই ভালো ট্রেড।`
-      : `${asset.symbol}-এ ${signal === 'BUY' ? 'কেনার (BUY)' : 'বেচার (SELL)'} পক্ষে যুক্তি: ${factorsBn.slice(0, 5).join('; ')}। লেভেলগুলো ATR-ভিত্তিক; একাউন্টের ১–২% এর বেশি রিস্ক নেবেন না।${htfConflict ? ' এটি কাউন্টার-ট্রেন্ড ট্রেড: বাড়তি সতর্ক থাকুন।' : ''}`;
+      ? `${asset.symbol}-এ সিগন্যাল মিশ্র (${factors.slice(0, 3).map((f) => f.labelBn).join('; ')})। এখন কোনো উচ্চমানের সেটআপ নেই — অপেক্ষা করাই ভালো ট্রেড।`
+      : `${asset.symbol}-এ ${signal === 'BUY' ? 'কেনার (BUY)' : 'বেচার (SELL)'} পক্ষে যুক্তি: ${topFactors(signal).slice(0, 5).map((f) => f.labelBn).join('; ')}। লেভেলগুলো ভোলাটিলিটি ও স্ট্রাকচার-সমন্বিত; একাউন্টের ১–২% এর বেশি রিস্ক নেবেন না।${htfConflict ? ' এটি কাউন্টার-ট্রেন্ড ট্রেড: বাড়তি সতর্ক থাকুন।' : ''}`;
 
   if (signal === 'NEUTRAL') {
     return {
@@ -693,17 +837,47 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
       riskReward: null,
       reasonEn,
       reasonBn,
-      ...mgmt,
+      factors,
+      rr2: null,
+      ...managementPlan(signal, regime, 'ATR'),
     };
   }
 
-  const risk = 1.5 * a;
+  // Regime-adaptive stop distance and reward targets.
+  const slMult = regime === 'VOLATILE' ? 2.0 : regime === 'RANGING' ? 1.2 : 1.5;
+  const tp1R = regime === 'RANGING' ? 1.6 : regime === 'VOLATILE' ? 1.8 : 2.0;
+  const tp2R = regime === 'TRENDING' ? 3.5 : regime === 'VOLATILE' ? 3.0 : 2.5;
+
   const entryMid = price;
+  let risk = slMult * a;
+  let slBasis: 'ATR' | 'STRUCTURE' = 'ATR';
+  // Structure-aware stop: place it just beyond the nearest support/resistance
+  // when that level sits at a sensible distance (0.4–2.2 ATR) from entry.
+  if (signal === 'BUY' && support) {
+    const dist = entryMid - support.price;
+    if (dist >= 0.4 * a && dist <= 2.2 * a) {
+      const structRisk = dist + 0.25 * a;
+      if (structRisk >= 0.9 * a && structRisk <= 2.5 * a) {
+        risk = structRisk;
+        slBasis = 'STRUCTURE';
+      }
+    }
+  } else if (signal === 'SELL' && resistance) {
+    const dist = resistance.price - entryMid;
+    if (dist >= 0.4 * a && dist <= 2.2 * a) {
+      const structRisk = dist + 0.25 * a;
+      if (structRisk >= 0.9 * a && structRisk <= 2.5 * a) {
+        risk = structRisk;
+        slBasis = 'STRUCTURE';
+      }
+    }
+  }
+
   const entryLow = signal === 'BUY' ? price - 0.35 * a : price - 0.15 * a;
   const entryHigh = signal === 'BUY' ? price + 0.15 * a : price + 0.35 * a;
   const stopLoss = signal === 'BUY' ? entryMid - risk : entryMid + risk;
-  const tp1 = signal === 'BUY' ? entryMid + 2 * risk : entryMid - 2 * risk;
-  const tp2 = signal === 'BUY' ? entryMid + 3 * risk : entryMid - 3 * risk;
+  const tp1 = signal === 'BUY' ? entryMid + tp1R * risk : entryMid - tp1R * risk;
+  const tp2 = signal === 'BUY' ? entryMid + tp2R * risk : entryMid - tp2R * risk;
 
   return {
     signal,
@@ -714,10 +888,12 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     stopLoss: round(stopLoss, p),
     takeProfit1: round(tp1, p),
     takeProfit2: round(tp2, p),
-    riskReward: 2.0,
+    riskReward: Number(tp1R.toFixed(2)),
     reasonEn,
     reasonBn,
-    ...mgmt,
+    factors,
+    rr2: Number(tp2R.toFixed(2)),
+    ...managementPlan(signal, regime, slBasis),
   };
 }
 
@@ -799,19 +975,22 @@ Volume ratio (last vs 20-avg): ${snap.volumeRatio?.toFixed(2) ?? 'n/a'}
 Candlestick pattern: ${snap.pattern ? `${snap.pattern.nameEn} (${snap.pattern.bias})` : 'none'}
 Higher timeframe (${snap.htf?.timeframe ?? 'n/a'}): trend ${snap.htf?.trend ?? 'n/a'}, RSI ${snap.htf?.rsi?.toFixed(1) ?? 'n/a'}
 Support/Resistance: ${snap.levels.map((l) => `${l.type} ${round(l.price, p)} (strength ${l.strength})`).join(', ') || 'none detected'}
+Market regime: ${snap.regime} (BB-width percentile ${snap.bbWidthPct ?? 'n/a'})
+Trading session: ${snap.session.nameEn} (liquidity ${snap.session.quality})
+Fibonacci (${snap.fib ? snap.fib.direction + ' swing ' + snap.fib.swingLow + '→' + snap.fib.swingHigh : 'n/a'}): ${snap.fib ? snap.fib.levels.map((l) => `${l.ratio}=${l.price}`).join(', ') : 'n/a'}
 Last 20 closes: ${candles.slice(-20).map((c) => round(c.close, p)).join(', ')}
 
 Rules:
 - Entry zone must be near the last price (within ~2 ATR). Stop-loss distance should be roughly 1–2.5 ATR.
 - BUY: stop-loss below entry, take-profits above entry. SELL: the opposite.
-- takeProfit1 should give risk:reward of at least 1.5; takeProfit2 further out.
+- takeProfit1 should give risk:reward of at least 1.5; takeProfit2 further out. In a TRENDING regime let TP2 run (3R+); in a RANGING regime take profits earlier.
 - Prefer NEUTRAL when ADX < 18 (choppy) or when the signal fights the higher-timeframe trend.
 - Never BUY with RSI > 78 or SELL with RSI < 22. Never call a high-confidence counter-trend trade vs the higher timeframe.
 - reasonEn: 2 short sentences in English. reasonBn: the same meaning in natural Bengali (বাংলা). Keep terms like RSI, MACD, EMA, Stop Loss in English script.
 - This is educational, not financial advice.
 
 Return ONLY JSON:
-{"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","score":0-100,"entryLow":number|null,"entryHigh":number|null,"stopLoss":number|null,"takeProfit1":number|null,"takeProfit2":number|null,"riskReward":number|null,"reasonEn":"...","reasonBn":"..."}`;
+{"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","score":0-100,"entryLow":number|null,"entryHigh":number|null,"stopLoss":number|null,"takeProfit1":number|null,"takeProfit2":number|null,"riskReward":number|null,"rr2":number|null,"reasonEn":"...","reasonBn":"..."}`;
 
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -837,19 +1016,39 @@ Return ONLY JSON:
           ? Math.max(0, Math.min(100, Math.round(parsed.score)))
           : fallback.score;
         const score = Math.max(fallback.score - 10, Math.min(fallback.score + 10, aiScore));
-        const mgmt = managementPlan(parsed.signal);
+        const mgmt = managementPlan(parsed.signal, snap.regime, 'ATR');
+        const entryLow = parsed.entryLow != null ? round(parsed.entryLow, p2) : null;
+        const entryHigh = parsed.entryHigh != null ? round(parsed.entryHigh, p2) : null;
+        const stopLoss = parsed.stopLoss != null ? round(parsed.stopLoss, p2) : null;
+        const takeProfit1 = parsed.takeProfit1 != null ? round(parsed.takeProfit1, p2) : null;
+        const takeProfit2 = parsed.takeProfit2 != null ? round(parsed.takeProfit2, p2) : null;
+        // Derive honest reward:risk from the final levels rather than trusting
+        // the model's self-reported number.
+        let riskReward = parsed.riskReward != null ? Number(parsed.riskReward.toFixed(2)) : null;
+        let rr2 = parsed.rr2 != null ? Number(parsed.rr2.toFixed(2)) : fallback.rr2;
+        if (entryLow != null && entryHigh != null && stopLoss != null && takeProfit1 != null) {
+          const mid = (entryLow + entryHigh) / 2;
+          const riskDist = Math.abs(mid - stopLoss);
+          if (riskDist > 0) {
+            riskReward = Number((Math.abs(takeProfit1 - mid) / riskDist).toFixed(2));
+            if (takeProfit2 != null) rr2 = Number((Math.abs(takeProfit2 - mid) / riskDist).toFixed(2));
+          }
+        }
         const clean: TradeSuggestion = {
           signal: parsed.signal,
           confidence: parsed.confidence,
           score,
-          entryLow: parsed.entryLow != null ? round(parsed.entryLow, p2) : null,
-          entryHigh: parsed.entryHigh != null ? round(parsed.entryHigh, p2) : null,
-          stopLoss: parsed.stopLoss != null ? round(parsed.stopLoss, p2) : null,
-          takeProfit1: parsed.takeProfit1 != null ? round(parsed.takeProfit1, p2) : null,
-          takeProfit2: parsed.takeProfit2 != null ? round(parsed.takeProfit2, p2) : null,
-          riskReward: parsed.riskReward != null ? Number(parsed.riskReward.toFixed(2)) : null,
+          entryLow,
+          entryHigh,
+          stopLoss,
+          takeProfit1,
+          takeProfit2,
+          riskReward,
           reasonEn: parsed.reasonEn.slice(0, 600),
           reasonBn: parsed.reasonBn.slice(0, 600),
+          // Keep the rule engine's transparent factor breakdown for the UI.
+          factors: fallback.factors,
+          rr2,
           ...mgmt,
         };
         return { suggestion: clean, engine: 'gemini' };
@@ -893,6 +1092,10 @@ interface FullAnalysis {
     plusDI: (number | null)[];
     minusDI: (number | null)[];
   };
+  /** Multi-timeframe alignment matrix (5m → 1d). */
+  mtf: MtfCell[];
+  /** Timestamp (ms) when the current candle closes. */
+  nextCandleAt: number;
 }
 
 const analysisCache = new Map<string, { analysis: FullAnalysis; at: number }>();
@@ -918,6 +1121,10 @@ interface HistoryEntry {
   stopLoss?: number | null;
   takeProfit1?: number | null;
   takeProfit2?: number | null;
+  /** Reward:risk multiples of TP1 / TP2 at signal time (for R-based stats). */
+  rr1?: number | null;
+  rr2?: number | null;
+  regime?: MarketRegime;
   outcome?: SignalOutcome;
   outcomeAt?: number;
 }
@@ -959,6 +1166,9 @@ function pushHistory(a: FullAnalysis) {
     stopLoss: a.suggestion.stopLoss,
     takeProfit1: a.suggestion.takeProfit1,
     takeProfit2: a.suggestion.takeProfit2,
+    rr1: a.suggestion.riskReward,
+    rr2: a.suggestion.rr2,
+    regime: a.snapshot.regime,
     outcome: actionable ? 'PENDING' : undefined,
   });
   history = history.slice(0, 60);
@@ -1010,6 +1220,20 @@ function evaluateOutcomes(asset: AnalysisAsset, tfKey: string, candles: Candle[]
   if (changed) saveHistory();
 }
 
+/**
+ * Realized R-multiple of a decided signal, following the management plan:
+ * SL = −1R (full stop); TP1 = +0.5×rr1 (half closed at TP1, rest at break-even);
+ * TP2 = +0.5×rr1 + 0.5×rr2 (half at TP1, half runs to TP2).
+ */
+function outcomeR(h: HistoryEntry): number | null {
+  const rr1 = h.rr1 ?? h.riskReward ?? 2;
+  const rr2 = h.rr2 ?? 3;
+  if (h.outcome === 'SL') return -1;
+  if (h.outcome === 'TP1') return 0.5 * rr1;
+  if (h.outcome === 'TP2') return 0.5 * rr1 + 0.5 * rr2;
+  return null;
+}
+
 function performanceStats() {
   const actionable = history.filter((h) => h.signal === 'BUY' || h.signal === 'SELL');
   const wins = actionable.filter((h) => h.outcome === 'TP1' || h.outcome === 'TP2').length;
@@ -1017,6 +1241,44 @@ function performanceStats() {
   const pending = actionable.filter((h) => h.outcome === 'PENDING').length;
   const expired = actionable.filter((h) => h.outcome === 'EXPIRED').length;
   const decided = wins + losses;
+
+  // R-based metrics over decided signals (chronological order for the curve).
+  const decidedEntries = actionable
+    .filter((h) => h.outcome === 'TP1' || h.outcome === 'TP2' || h.outcome === 'SL')
+    .slice()
+    .reverse(); // history is newest-first → oldest-first
+  const rs = decidedEntries.map((h) => outcomeR(h) ?? 0);
+  const grossWin = rs.filter((r) => r > 0).reduce((s, r) => s + r, 0);
+  const grossLoss = Math.abs(rs.filter((r) => r < 0).reduce((s, r) => s + r, 0));
+  const expectancyR = rs.length > 0 ? rs.reduce((s, r) => s + r, 0) / rs.length : null;
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null;
+  const winRs = rs.filter((r) => r > 0);
+  const lossRs = rs.filter((r) => r < 0);
+  const avgWinR = winRs.length ? winRs.reduce((s, r) => s + r, 0) / winRs.length : null;
+  const avgLossR = lossRs.length ? lossRs.reduce((s, r) => s + r, 0) / lossRs.length : null;
+
+  // Cumulative R equity curve.
+  let cum = 0;
+  const equityCurve = rs.map((r) => Number((cum += r).toFixed(2)));
+
+  // Current win/loss streak (from the most recent decided signal backwards).
+  let streak: { type: 'WIN' | 'LOSS'; count: number } | null = null;
+  for (let i = decidedEntries.length - 1; i >= 0; i--) {
+    const isWin = decidedEntries[i].outcome === 'TP1' || decidedEntries[i].outcome === 'TP2';
+    const type = isWin ? 'WIN' : 'LOSS';
+    if (!streak) streak = { type, count: 1 };
+    else if (streak.type === type) streak.count += 1;
+    else break;
+  }
+
+  // Win rate by confidence tier.
+  const byConfidence = (['high', 'medium', 'low'] as const).map((tier) => {
+    const subset = actionable.filter((h) => h.confidence === tier);
+    const w = subset.filter((h) => h.outcome === 'TP1' || h.outcome === 'TP2').length;
+    const l = subset.filter((h) => h.outcome === 'SL').length;
+    return { tier, decided: w + l, wins: w, winRate: w + l > 0 ? Math.round((w / (w + l)) * 100) : null };
+  });
+
   return {
     totalSignals: actionable.length,
     wins,
@@ -1024,8 +1286,49 @@ function performanceStats() {
     pending,
     expired,
     winRate: decided > 0 ? Math.round((wins / decided) * 100) : null,
-    note: 'Outcomes are tracked on the same data source the signal used (simulated data produces simulated outcomes). Educational only.',
+    expectancyR: expectancyR != null ? Number(expectancyR.toFixed(2)) : null,
+    profitFactor: profitFactor != null && Number.isFinite(profitFactor) ? Number(profitFactor.toFixed(2)) : null,
+    avgWinR: avgWinR != null ? Number(avgWinR.toFixed(2)) : null,
+    avgLossR: avgLossR != null ? Number(avgLossR.toFixed(2)) : null,
+    streak,
+    equityCurve,
+    byConfidence,
+    note: 'R-multiples follow the management plan (SL = −1R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source the signal used (simulated data produces simulated outcomes). Educational only.',
   };
+}
+
+const MTF_TIMEFRAMES = ['5m', '15m', '1h', '4h', '1d'];
+
+/** Build the multi-timeframe alignment matrix. Crypto fetches freely (Binance,
+ *  no quota); forex reads the cache only to protect the Twelve Data free tier. */
+async function buildMtfMatrix(asset: AnalysisAsset, tfKey: string, currentCandles: Candle[]): Promise<MtfCell[]> {
+  return Promise.all(
+    MTF_TIMEFRAMES.map(async (tf): Promise<MtfCell> => {
+      try {
+        let candles: Candle[] | null;
+        if (tf === tfKey) candles = currentCandles;
+        else if (asset.category === 'crypto') candles = (await fetchCandles(asset, tf)).candles;
+        else candles = cachedCandlesOnly(asset, tf);
+        if (!candles || candles.length < 60) return { timeframe: tf, trend: 'MIXED', rsi: null, adx: null };
+        const e20 = last(calculateEMA(candles, 20));
+        const e50 = last(calculateEMA(candles, 50));
+        const price = candles[candles.length - 1].close;
+        let trend: 'UP' | 'DOWN' | 'MIXED' = 'MIXED';
+        if (e20 != null && e50 != null) {
+          if (e20 > e50 && price > e20) trend = 'UP';
+          else if (e20 < e50 && price < e20) trend = 'DOWN';
+        }
+        return {
+          timeframe: tf,
+          trend,
+          rsi: last(calculateRSI(candles, 14)),
+          adx: last(calculateADX(candles, 14).adx),
+        };
+      } catch {
+        return { timeframe: tf, trend: 'MIXED', rsi: null, adx: null };
+      }
+    })
+  );
 }
 
 async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAnalysis> {
@@ -1036,9 +1339,20 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
   ]);
   // Grade earlier signals of this asset/timeframe against the new candles.
   evaluateOutcomes(asset, tfKey, allCandles);
-  const snapshot = buildSnapshot(allCandles, htf);
+  const snapshot = buildSnapshot(allCandles, asset.precision, htf);
   const fallback = ruleBasedSuggestion(asset, snapshot, allCandles);
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
+  if (engine === 'gemini') {
+    suggestion.factors.unshift({
+      side: 'NEUTRAL',
+      weight: 0,
+      labelEn: 'Refined by Gemini AI — score kept within ±10 of the rule engine',
+      labelBn: 'Gemini AI দ্বারা পরিমার্জিত — স্কোর রুল ইঞ্জিনের ±১০ এর মধ্যে রাখা হয়েছে',
+    });
+  }
+  const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
+  const tfMs = TIMEFRAMES[tfKey]?.ms ?? 3_600_000;
+  const nextCandleAt = allCandles[allCandles.length - 1].time + tfMs;
 
   const chartCandles = allCandles.slice(-CHART_CANDLES);
   // Recompute series on the full history, then slice so values are correct
@@ -1077,6 +1391,8 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
       plusDI: adxRes.plusDI.slice(-CHART_CANDLES),
       minusDI: adxRes.minusDI.slice(-CHART_CANDLES),
     },
+    mtf,
+    nextCandleAt,
   };
   pushHistory(analysis);
   return analysis;

@@ -9,6 +9,38 @@ export interface AnalysisAssetMeta {
   precision: number;
 }
 
+export interface SignalFactor {
+  labelEn: string;
+  labelBn: string;
+  side: 'BUY' | 'SELL' | 'NEUTRAL';
+  weight: number;
+}
+
+export type MarketRegime = 'TRENDING' | 'RANGING' | 'VOLATILE';
+
+export interface FibInfo {
+  swingHigh: number;
+  swingLow: number;
+  direction: 'UP' | 'DOWN';
+  levels: { ratio: number; price: number }[];
+}
+
+export interface SessionInfo {
+  nameEn: string;
+  nameBn: string;
+  overlap: boolean;
+  quality: 'HIGH' | 'MEDIUM' | 'LOW';
+  noteEn: string;
+  noteBn: string;
+}
+
+export interface MtfCell {
+  timeframe: string;
+  trend: 'UP' | 'DOWN' | 'MIXED';
+  rsi: number | null;
+  adx: number | null;
+}
+
 export interface TradeSuggestion {
   signal: 'BUY' | 'SELL' | 'NEUTRAL';
   confidence: 'low' | 'medium' | 'high';
@@ -23,6 +55,8 @@ export interface TradeSuggestion {
   reasonBn: string;
   managementEn: string;
   managementBn: string;
+  factors: SignalFactor[];
+  rr2: number | null;
 }
 
 export interface KeyLevel {
@@ -67,6 +101,10 @@ export interface IndicatorSnapshot {
   volumeRatio: number | null;
   pattern: CandlePattern | null;
   htf: HtfInfo | null;
+  regime: MarketRegime;
+  bbWidthPct: number | null;
+  session: SessionInfo;
+  fib: FibInfo | null;
 }
 
 export interface AnalysisSeries {
@@ -97,6 +135,8 @@ export interface FullAnalysis {
   suggestion: TradeSuggestion;
   candles: Candle[];
   series: AnalysisSeries;
+  mtf: MtfCell[];
+  nextCandleAt: number;
 }
 
 export interface ScanItem {
@@ -137,8 +177,18 @@ export interface HistoryEntry {
   stopLoss?: number | null;
   takeProfit1?: number | null;
   takeProfit2?: number | null;
+  rr1?: number | null;
+  rr2?: number | null;
+  regime?: MarketRegime;
   outcome?: SignalOutcome;
   outcomeAt?: number;
+}
+
+export interface ConfidenceTierStat {
+  tier: 'high' | 'medium' | 'low';
+  decided: number;
+  wins: number;
+  winRate: number | null;
 }
 
 export interface PerformanceStats {
@@ -148,6 +198,13 @@ export interface PerformanceStats {
   pending: number;
   expired: number;
   winRate: number | null;
+  expectancyR: number | null;
+  profitFactor: number | null;
+  avgWinR: number | null;
+  avgLossR: number | null;
+  streak: { type: 'WIN' | 'LOSS'; count: number } | null;
+  equityCurve: number[];
+  byConfidence: ConfidenceTierStat[];
   note: string;
 }
 
