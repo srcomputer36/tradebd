@@ -493,7 +493,12 @@ Keep the answer under 120 words, structured with 2-3 bullet points if helpful.`;
   }
 });
 
-// AI Market Analysis section: live market data + indicators + AI trade suggestions
+// AI Market Analysis section: live market data + indicators + AI trade suggestions.
+// Admin-only: the page itself is marked noindex (APIs are session-gated).
+app.use(['/analysis', '/ai-analysis', '/signals'], (_req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
 registerMarketAnalysisRoutes(app);
 
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles

@@ -195,6 +195,90 @@ export function calculateATR(candles: Candle[], period: number = 14): (number | 
 }
 
 /**
+ * Calculate ADX (Average Directional Index) with +DI / -DI, Wilder smoothing.
+ * ADX measures trend STRENGTH (not direction): < 20 choppy, 20–25 building,
+ * 25–50 strong, > 50 very strong. +DI > -DI = buyers in control, vice versa.
+ */
+export interface AdxResult {
+  adx: (number | null)[];
+  plusDI: (number | null)[];
+  minusDI: (number | null)[];
+}
+
+export function calculateADX(candles: Candle[], period: number = 14): AdxResult {
+  const len = candles.length;
+  const adx: (number | null)[] = new Array(len).fill(null);
+  const plusDI: (number | null)[] = new Array(len).fill(null);
+  const minusDI: (number | null)[] = new Array(len).fill(null);
+  if (len < period * 2 + 1) return { adx, plusDI, minusDI };
+
+  const tr: number[] = new Array(len).fill(0);
+  const plusDM: number[] = new Array(len).fill(0);
+  const minusDM: number[] = new Array(len).fill(0);
+  for (let i = 1; i < len; i++) {
+    const c = candles[i];
+    const p = candles[i - 1];
+    tr[i] = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    const up = c.high - p.high;
+    const down = p.low - c.low;
+    plusDM[i] = up > down && up > 0 ? up : 0;
+    minusDM[i] = down > up && down > 0 ? down : 0;
+  }
+
+  // Initial Wilder sums over the first `period` bars (indices 1..period)
+  let trS = 0;
+  let pdmS = 0;
+  let mdmS = 0;
+  for (let i = 1; i <= period; i++) {
+    trS += tr[i];
+    pdmS += plusDM[i];
+    mdmS += minusDM[i];
+  }
+
+  const dx: (number | null)[] = new Array(len).fill(null);
+  const computeDI = (i: number) => {
+    if (trS <= 0) return;
+    const pdi = (100 * pdmS) / trS;
+    const mdi = (100 * mdmS) / trS;
+    plusDI[i] = pdi;
+    minusDI[i] = mdi;
+    const sum = pdi + mdi;
+    dx[i] = sum > 0 ? (100 * Math.abs(pdi - mdi)) / sum : 0;
+  };
+  computeDI(period);
+
+  for (let i = period + 1; i < len; i++) {
+    trS = trS - trS / period + tr[i];
+    pdmS = pdmS - pdmS / period + plusDM[i];
+    mdmS = mdmS - mdmS / period + minusDM[i];
+    computeDI(i);
+  }
+
+  // ADX = Wilder average of DX over `period` values
+  const firstDx = period;
+  const seedEnd = firstDx + period - 1;
+  if (seedEnd >= len) return { adx, plusDI, minusDI };
+  let seed = 0;
+  let count = 0;
+  for (let i = firstDx; i <= seedEnd; i++) {
+    if (dx[i] !== null) {
+      seed += dx[i] as number;
+      count++;
+    }
+  }
+  if (count === 0) return { adx, plusDI, minusDI };
+  let adxVal = seed / count;
+  adx[seedEnd] = adxVal;
+  for (let i = seedEnd + 1; i < len; i++) {
+    if (dx[i] === null) continue;
+    adxVal = (adxVal * (period - 1) + (dx[i] as number)) / period;
+    adx[i] = adxVal;
+  }
+
+  return { adx, plusDI, minusDI };
+}
+
+/**
  * Identify Key Support & Resistance Price Levels from local pivots
  */
 export interface KeyLevel {

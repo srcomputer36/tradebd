@@ -275,13 +275,12 @@ export default function App() {
         ? 'লাইভ ক্যান্ডেলস্টিক চার্ট দেখে মার্কেট স্ট্রাকচার, আরএসআই (RSI), ইএমএ (EMA) ও ট্রেডিং সেটআপ বিশ্লেষণের প্র্যাকটিক্যাল কুইজ ও গাইড।'
         : 'Test your chart reading skills and evaluate trade setups with live RSI, EMA, and market structure analysis.';
     } else if (activeTab === 'ANALYSIS') {
+      // Admin-only section: keep it out of search indexes.
       slug = '/analysis';
-      title = isBn
-        ? 'এআই মার্কেট অ্যানালাইসিস ও ট্রেড সিগন্যাল (ক্রিপ্টো ও ফরেক্স) – Tradebd'
-        : 'AI Market Analysis & Trade Signals (Crypto & Forex) – Tradebd';
+      title = isBn ? 'অ্যাডমিন – এআই মার্কেট অ্যানালাইসিস – Tradebd' : 'Admin – AI Market Analysis – Tradebd';
       description = isBn
-        ? 'এআই নিজে থেকে BTC, ETH, SOL, EUR/USD, XAU/USD স্ক্যান করে RSI, MACD, EMA ও বলিঞ্জার ব্যান্ড বিশ্লেষণ করে BUY/SELL/NEUTRAL সাজেশন দেয়। শিক্ষামূলক — আর্থিক পরামর্শ নয়।'
-        : 'AI auto-scans BTC, ETH, SOL, EUR/USD and XAU/USD with RSI, MACD, EMA and Bollinger analysis to generate BUY/SELL/NEUTRAL educational trade suggestions. Not financial advice.';
+        ? 'পাসওয়ার্ড-সুরক্ষিত অ্যাডমিন সেকশন। অনুমোদিত অ্যাডমিনদের জন্য এআই মার্কেট অ্যানালাইসিস ও ট্রেড সিগন্যাল।'
+        : 'Password-protected admin section. AI market analysis and trade signals for authorized admins only.';
     } else if (activeTab === 'LEGAL') {
       if (legalSection === 'ABOUT') {
         slug = '/about';
@@ -342,6 +341,14 @@ export default function App() {
       setMetaTag('meta[name="twitter:title"]', 'content', title);
       setMetaTag('meta[name="twitter:description"]', 'content', description);
     }
+
+    // Admin-only routes must not be indexed; everything else stays indexable.
+    const robotsContent =
+      activeTab === 'ANALYSIS'
+        ? 'noindex, nofollow'
+        : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+    setMetaTag('meta[name="robots"]', 'content', robotsContent);
+    setMetaTag('meta[name="googlebot"]', 'content', robotsContent);
 
     setMetaTag('meta[property="og:url"]', 'content', canonicalUrl);
     setMetaTag('link[rel="canonical"]', 'href', canonicalUrl);

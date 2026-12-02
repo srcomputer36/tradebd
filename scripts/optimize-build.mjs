@@ -47,20 +47,6 @@ const PRERENDER_ROUTES = [
     `,
   },
   {
-    route: 'analysis',
-    title: 'AI Market Analysis & Trade Signals (Crypto & Forex) – Tradebd',
-    description:
-      'AI auto-scans BTC, ETH, SOL, EUR/USD, GBP/USD and XAU/USD with RSI, MACD, EMA 20/50/200, Bollinger Bands and ATR to generate educational BUY/SELL/NEUTRAL trade suggestions with entry, stop-loss and take-profit levels.',
-    h1: 'AI Market Analysis – Automatic Crypto & Forex Trade Suggestions',
-    lead: 'Let the AI scan the market for you: live candle data, six technical indicators, and structured BUY / SELL / NEUTRAL suggestions with entry zones, stop-loss, take-profit and risk-to-reward — in Bengali and English.',
-    bodyHtml: `
-      <h2 style="font-size: 20px; font-weight: 700; color: #f8fafc; margin: 24px 0 10px 0;">Automatic Market Scan Every 5 Minutes</h2>
-      <p>The AI Market Analysis engine scans Bitcoin, Ethereum, Solana, EUR/USD, GBP/USD and Gold (XAU/USD) automatically. It computes RSI(14), MACD(12,26,9), EMA 20/50/200, Bollinger Bands(20,2), ATR(14) and pivot-based support &amp; resistance, then asks the AI model for one disciplined verdict: BUY, SELL, or NEUTRAL when conditions are unclear.</p>
-      <h2 style="font-size: 20px; font-weight: 700; color: #f8fafc; margin: 24px 0 10px 0;">Structured Levels &amp; Risk Discipline</h2>
-      <p>Every suggestion includes an entry zone, ATR-based stop-loss, two take-profit targets, a risk-to-reward ratio and a confidence level, with the reasoning written in both Bengali and English. Signals are educational only — this is not financial advice, and trading involves a high risk of loss.</p>
-    `,
-  },
-  {
     route: 'academy',
     title: 'Forex & Crypto Trading Academy Courses (Bengali & English) – Tradebd',
     description:
@@ -500,8 +486,11 @@ if (fs.existsSync(htmlPath)) {
     }
   }
 
-  // Generate static pre-rendered HTML files for every route in sitemap.xml
+  // Generate static pre-rendered HTML files for every route in sitemap.xml.
+  // Start from a clean directory so removed routes (e.g. the now-admin-only
+  // /analysis page) never linger as stale public HTML.
   const prerenderDir = path.join(distDir, 'prerender');
+  fs.rmSync(prerenderDir, { recursive: true, force: true });
   fs.mkdirSync(prerenderDir, { recursive: true });
 
   for (const item of allRoutes) {

@@ -15,14 +15,28 @@ import {
   WifiOff,
   Bot,
   ChevronRight,
+  LogOut,
+  KeyRound,
+  Lock,
+  Gauge,
+  Layers,
+  CandlestickChart,
+  Trophy,
+  Trash2,
+  X,
+  Calculator,
+  ClipboardList,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
+import { AnalysisLogin } from './AnalysisLogin';
+import { useAnalysisAuth, type AnalysisAuth } from './useAnalysisAuth';
 import {
   ANALYSIS_TIMEFRAMES,
   type AnalysisAssetMeta,
   type FullAnalysis,
   type HistoryEntry,
+  type PerformanceStats,
   type ScanItem,
 } from './types';
 
@@ -60,9 +74,206 @@ function signalStyles(signal: string) {
   };
 }
 
-export const AiMarketAnalysis: React.FC = () => {
+/* ------------------------------------------------------------------ */
+/* Change-password modal                                               */
+/* ------------------------------------------------------------------ */
+
+const ChangePasswordModal: React.FC<{ auth: AnalysisAuth; onClose: () => void }> = ({ auth, onClose }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setResult(null);
+    const r = await auth.changePassword(current, next, confirm);
+    setResult(r);
+    setBusy(false);
+    if (r.ok) {
+      setCurrent('');
+      setNext('');
+      setConfirm('');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4" onClick={onClose}>
+      <div
+        className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#0b0f19] p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-sm font-extrabold text-slate-100 flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-cyan-300" />
+            {isBn ? 'পাসওয়ার্ড পরিবর্তন' : 'Change password'}
+          </h2>
+          <button onClick={onClose} aria-label="Close" className="p-1 text-slate-400 hover:text-slate-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        {auth.envManaged ? (
+          <p className="text-[11px] text-amber-200 leading-relaxed rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5">
+            {isBn
+              ? 'পাসওয়ার্ডটি সার্ভারের environment variable দিয়ে নিয়ন্ত্রিত। .env ফাইলে ANALYSIS_ADMIN_PASSWORD / ANALYSIS_ADMIN_PASSWORD_HASH পরিবর্তন করে সার্ভার রিস্টার্ট করুন।'
+              : 'The password is managed by server environment variables. Change ANALYSIS_ADMIN_PASSWORD / ANALYSIS_ADMIN_PASSWORD_HASH in the .env file and restart the server.'}
+          </p>
+        ) : (
+          <form onSubmit={submit} className="flex flex-col gap-2.5">
+            {[
+              { label: isBn ? 'বর্তমান পাসওয়ার্ড' : 'Current password', value: current, set: setCurrent, auto: 'current-password' },
+              { label: isBn ? 'নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)' : 'New password (min 8 chars)', value: next, set: setNext, auto: 'new-password' },
+              { label: isBn ? 'নতুন পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm new password', value: confirm, set: setConfirm, auto: 'new-password' },
+            ].map((f, i) => (
+              <label key={i} className="flex flex-col gap-1">
+                <span className="text-[10px] font-bold text-slate-400">{f.label}</span>
+                <input
+                  type="password"
+                  value={f.value}
+                  onChange={(e) => f.set(e.target.value)}
+                  autoComplete={f.auto}
+                  maxLength={200}
+                  required
+                  minLength={i === 0 ? undefined : 8}
+                  className="min-h-[38px] rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                />
+              </label>
+            ))}
+            {result && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-[11px] ${
+                  result.ok
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                }`}
+              >
+                {result.message}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={busy || !current || !next || !confirm}
+              className="mt-1 min-h-[40px] rounded-lg bg-cyan-400 text-slate-950 text-xs font-extrabold hover:bg-cyan-300 disabled:opacity-50 cursor-pointer"
+            >
+              {busy ? (isBn ? 'অপেক্ষা করুন…' : 'Working…') : isBn ? 'পাসওয়ার্ড আপডেট করুন' : 'Update password'}
+            </button>
+            <p className="text-[9px] text-slate-500">
+              {isBn ? 'আপডেটের পর অন্য সব সেশন লগআউট হয়ে যাবে।' : 'All other sessions will be logged out after the update.'}
+            </p>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ */
+/* Position size calculator (risk-based)                               */
+/* ------------------------------------------------------------------ */
+
+const PositionCalculator: React.FC<{ analysis: FullAnalysis }> = ({ analysis }) => {
+  const { language } = useLanguage();
+  const isBn = language === 'bn';
+  const sug = analysis.suggestion;
+  const [balance, setBalance] = useState(() => {
+    try {
+      return Number(localStorage.getItem('tb_calc_balance')) || 1000;
+    } catch {
+      return 1000;
+    }
+  });
+  const [riskPct, setRiskPct] = useState(() => {
+    try {
+      return Number(localStorage.getItem('tb_calc_risk')) || 1;
+    } catch {
+      return 1;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tb_calc_balance', String(balance));
+      localStorage.setItem('tb_calc_risk', String(riskPct));
+    } catch {
+      // ignore
+    }
+  }, [balance, riskPct]);
+
+  if (sug.signal === 'NEUTRAL' || sug.entryLow == null || sug.entryHigh == null || sug.stopLoss == null) return null;
+
+  const entryMid = (sug.entryLow + sug.entryHigh) / 2;
+  const distance = Math.abs(entryMid - sug.stopLoss);
+  const riskAmount = (balance * riskPct) / 100;
+  const units = distance > 0 ? riskAmount / distance : 0;
+  const notional = units * entryMid;
+  const p = analysis.asset.precision;
+
+  return (
+    <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
+      <h2 className="text-xs font-extrabold text-slate-200 flex items-center gap-2 mb-2.5">
+        <Calculator className="w-4 h-4 text-cyan-300" />
+        {isBn ? 'পজিশন সাইজ ক্যালকুলেটর' : 'Position size calculator'}
+      </h2>
+      <div className="grid grid-cols-2 gap-2.5">
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-bold text-slate-400">{isBn ? 'একাউন্ট ব্যালেন্স ($)' : 'Account balance ($)'}</span>
+          <input
+            type="number"
+            min={1}
+            value={balance}
+            onChange={(e) => setBalance(Math.max(0, Number(e.target.value)))}
+            className="min-h-[34px] rounded-lg bg-slate-900 border border-slate-700 px-3 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-bold text-slate-400">{isBn ? 'রিস্ক (%)' : 'Risk (%)'}</span>
+          <input
+            type="number"
+            min={0.1}
+            max={5}
+            step={0.1}
+            value={riskPct}
+            onChange={(e) => setRiskPct(Math.min(5, Math.max(0.1, Number(e.target.value))))}
+            className="min-h-[34px] rounded-lg bg-slate-900 border border-slate-700 px-3 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+          />
+        </label>
+      </div>
+      <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
+        <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-2 py-1.5">
+          <div className="text-[9px] text-rose-300 font-bold">{isBn ? 'সর্বোচ্চ লস' : 'Max loss'}</div>
+          <div className="text-xs font-mono font-bold text-slate-100">${riskAmount.toFixed(2)}</div>
+        </div>
+        <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-2 py-1.5">
+          <div className="text-[9px] text-sky-300 font-bold">{isBn ? 'ইউনিট সংখ্যা' : 'Units'}</div>
+          <div className="text-xs font-mono font-bold text-slate-100">{units > 0 ? units.toLocaleString(undefined, { maximumFractionDigits: 6 }) : '—'}</div>
+        </div>
+        <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-1.5">
+          <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'পজিশন মূল্য' : 'Notional'}</div>
+          <div className="text-xs font-mono font-bold text-slate-100">${notional > 0 ? notional.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'}</div>
+        </div>
+      </div>
+      <p className="mt-2 text-[9px] text-slate-500 leading-relaxed">
+        {isBn
+          ? `এন্ট্রি ${fmt(entryMid, p)} থেকে স্টপ-লস ${fmt(sug.stopLoss, p)} পর্যন্ত দূরত্বের ভিত্তিতে হিসাব। লিভারেজ/ফি হিসাবে ধরা হয়নি — শিক্ষামূলক।`
+          : `Based on the distance from entry ${fmt(entryMid, p)} to stop-loss ${fmt(sug.stopLoss, p)}. Leverage/fees not included — educational.`}
+      </p>
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ */
+/* Authenticated dashboard                                             */
+/* ------------------------------------------------------------------ */
+
+const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
+  const { language } = useLanguage();
+  const isBn = language === 'bn';
+  const { authFetch } = auth; // stable callback — safe in effect deps
 
   const [assets, setAssets] = useState<AnalysisAssetMeta[]>([]);
   const [aiEnabled, setAiEnabled] = useState(false);
@@ -82,6 +293,10 @@ export const AiMarketAnalysis: React.FC = () => {
   const [cooldown, setCooldown] = useState(0);
 
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [performance, setPerformance] = useState<PerformanceStats | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'BUY' | 'SELL' | 'NEUTRAL'>('ALL');
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [sessionLeft, setSessionLeft] = useState<number | null>(null);
   const requestSeq = useRef(0);
 
   const selectedAsset = assets.find((a) => a.id === selectedAssetId) || null;
@@ -89,22 +304,23 @@ export const AiMarketAnalysis: React.FC = () => {
 
   const loadHistory = useCallback(async () => {
     try {
-      const res = await fetch('/api/analysis/history');
+      const res = await authFetch('/api/analysis/history');
       if (res.ok) {
         const json = await res.json();
         if (Array.isArray(json.history)) setHistory(json.history);
+        if (json.performance) setPerformance(json.performance);
       }
     } catch {
-      // history is non-critical
+      // history is non-critical (or session expired — hook handles it)
     }
-  }, []);
+  }, [authFetch]);
 
   const loadScan = useCallback(
     async (tf: string) => {
       setScanLoading(true);
       setScanError(null);
       try {
-        const res = await fetch(`/api/analysis/scan?tf=${encodeURIComponent(tf)}`);
+        const res = await authFetch(`/api/analysis/scan?tf=${encodeURIComponent(tf)}`);
         const json = await res.json();
         if (!res.ok || json.status !== 'success') {
           throw new Error(json.error || 'Scan failed');
@@ -114,6 +330,7 @@ export const AiMarketAnalysis: React.FC = () => {
         setLastScanAt(json.at || Date.now());
         setCountdown(AUTO_SCAN_SECONDS);
       } catch (err: any) {
+        if (err?.message === 'AUTH_REQUIRED') return;
         setScanError(
           isBn
             ? 'মার্কেট স্ক্যান করা যায়নি। আবার চেষ্টা করুন।'
@@ -123,7 +340,7 @@ export const AiMarketAnalysis: React.FC = () => {
         setScanLoading(false);
       }
     },
-    [isBn]
+    [isBn, authFetch]
   );
 
   const loadDetail = useCallback(
@@ -132,7 +349,7 @@ export const AiMarketAnalysis: React.FC = () => {
       setDetailLoading(true);
       setDetailError(null);
       try {
-        const res = await fetch(
+        const res = await authFetch(
           `/api/analysis/analyze?asset=${encodeURIComponent(assetId)}&tf=${encodeURIComponent(tf)}${force ? '&force=1' : ''}`
         );
         const json = await res.json();
@@ -142,8 +359,8 @@ export const AiMarketAnalysis: React.FC = () => {
         }
         setDetail(json.analysis);
         if (!json.cached) loadHistory();
-      } catch {
-        if (seq !== requestSeq.current) return;
+      } catch (err: any) {
+        if (seq !== requestSeq.current || err?.message === 'AUTH_REQUIRED') return;
         setDetailError(
           isBn ? 'বিশ্লেষণ লোড করা যায়নি। আবার চেষ্টা করুন।' : 'Could not load the analysis. Please retry.'
         );
@@ -151,14 +368,14 @@ export const AiMarketAnalysis: React.FC = () => {
         if (seq === requestSeq.current) setDetailLoading(false);
       }
     },
-    [isBn, loadHistory]
+    [isBn, loadHistory, authFetch]
   );
 
   // Initial metadata load
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch('/api/analysis/assets');
+        const res = await authFetch('/api/analysis/assets');
         if (res.ok) {
           const json = await res.json();
           if (Array.isArray(json.assets)) setAssets(json.assets);
@@ -170,7 +387,7 @@ export const AiMarketAnalysis: React.FC = () => {
       }
     })();
     loadHistory();
-  }, [loadHistory]);
+  }, [loadHistory, authFetch]);
 
   // Auto-scan on mount + every 5 minutes; also refresh the open detail
   useEffect(() => {
@@ -184,14 +401,15 @@ export const AiMarketAnalysis: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeframe, selectedAssetId]);
 
-  // 1-second countdown clock
+  // 1-second countdown clock (scan, cooldown, session expiry)
   useEffect(() => {
     const timer = setInterval(() => {
       setCountdown((c) => (c > 0 ? c - 1 : 0));
       setCooldown((c) => (c > 0 ? c - 1 : 0));
+      if (auth.expiresAt) setSessionLeft(Math.max(0, Math.ceil((auth.expiresAt - Date.now()) / 1000)));
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [auth.expiresAt]);
 
   const handleManualRefresh = () => {
     if (cooldown > 0 || detailLoading) return;
@@ -207,8 +425,27 @@ export const AiMarketAnalysis: React.FC = () => {
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const handleClearHistory = async () => {
+    const ok = window.confirm(
+      isBn ? 'সব বিশ্লেষণের ইতিহাস মুছে ফেলবেন?' : 'Clear the entire analysis history?'
+    );
+    if (!ok) return;
+    try {
+      const res = await authFetch('/api/analysis/history/clear', { method: 'POST' });
+      if (res.ok) {
+        setHistory([]);
+        setPerformance(null);
+        loadHistory();
+      }
+    } catch {
+      // session expiry handled by hook
+    }
+  };
+
   const mm = Math.floor(countdown / 60);
   const ss = String(countdown % 60).padStart(2, '0');
+  const sessMm = sessionLeft != null ? Math.floor(sessionLeft / 60) : null;
+  const sessSs = sessionLeft != null ? String(sessionLeft % 60).padStart(2, '0') : null;
   const anySimulated = scanItems.some((i) => i.dataSource === 'simulated');
   const sug = detail?.suggestion;
   const snap = detail?.snapshot;
@@ -217,8 +454,30 @@ export const AiMarketAnalysis: React.FC = () => {
   const confidenceLabel = (c: string) =>
     c === 'high' ? (isBn ? 'উচ্চ' : 'High') : c === 'medium' ? (isBn ? 'মাঝারি' : 'Medium') : isBn ? 'কম' : 'Low';
 
+  const outcomeBadge = (o?: string) => {
+    if (!o) return null;
+    const map: Record<string, { cls: string; label: string; labelBn: string }> = {
+      TP1: { cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40', label: 'TP1 ✓', labelBn: 'TP1 ✓' },
+      TP2: { cls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60', label: 'TP2 ✓✓', labelBn: 'TP2 ✓✓' },
+      SL: { cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40', label: 'SL ✗', labelBn: 'SL ✗' },
+      PENDING: { cls: 'bg-sky-500/10 text-sky-300 border-sky-500/30', label: '…', labelBn: '…' },
+      EXPIRED: { cls: 'bg-slate-800 text-slate-400 border-slate-700', label: 'EXP', labelBn: 'EXP' },
+    };
+    const m = map[o];
+    if (!m) return null;
+    return (
+      <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 ${m.cls}`}>
+        {isBn ? m.labelBn : m.label}
+      </span>
+    );
+  };
+
+  const filteredHistory = history.filter((h) => historyFilter === 'ALL' || h.signal === historyFilter);
+
   return (
     <div className="flex flex-col gap-4 flex-1">
+      {showChangePw && <ChangePasswordModal auth={auth} onClose={() => setShowChangePw(false)} />}
+
       {/* Risk warning — always visible */}
       <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5">
         <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -228,6 +487,12 @@ export const AiMarketAnalysis: React.FC = () => {
             : 'Warning: This is not financial advice. Trading involves high risk of loss. These signals are for educational purposes only — always do your own research and use strict risk management.'}
         </p>
       </div>
+
+      {auth.warn && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-amber-200">
+          {auth.warn}
+        </div>
+      )}
 
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -240,6 +505,9 @@ export const AiMarketAnalysis: React.FC = () => {
               {isBn ? 'এআই মার্কেট অ্যানালাইসিস' : 'AI Market Analysis'}
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-cyan-400/15 text-cyan-300 border border-cyan-500/40 tracking-wider">
                 {isBn ? 'অটো-স্ক্যান' : 'AUTO-SCAN'}
+              </span>
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-violet-400/15 text-violet-300 border border-violet-500/40 tracking-wider flex items-center gap-1">
+                <Lock className="w-2.5 h-2.5" /> {isBn ? 'অ্যাডমিন' : 'ADMIN'}
               </span>
             </h1>
             <p className="text-[11px] text-slate-400">
@@ -281,6 +549,33 @@ export const AiMarketAnalysis: React.FC = () => {
           <span className="text-[10px] font-mono text-slate-400 px-2 py-1 rounded-lg bg-slate-900 border border-slate-800">
             {isBn ? 'পরবর্তী স্ক্যান' : 'Next scan'} {mm}:{ss}
           </span>
+          {sessMm != null && (
+            <span
+              className={`text-[10px] font-mono px-2 py-1 rounded-lg border ${
+                sessionLeft != null && sessionLeft < 300
+                  ? 'text-amber-300 bg-amber-500/10 border-amber-500/40'
+                  : 'text-slate-400 bg-slate-900 border-slate-800'
+              }`}
+              title={isBn ? 'সেশনের মেয়াদ (নিষ্ক্রিয়তায় অটো-লগআউট)' : 'Session time left (idle auto-logout)'}
+            >
+              {isBn ? 'সেশন' : 'Session'} {sessMm}:{sessSs}
+            </span>
+          )}
+          <button
+            onClick={() => setShowChangePw(true)}
+            className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:border-cyan-500/50 cursor-pointer"
+            title={isBn ? 'পাসওয়ার্ড পরিবর্তন' : 'Change password'}
+          >
+            <KeyRound className="w-3 h-3" />
+            {isBn ? 'পাসওয়ার্ড' : 'Password'}
+          </button>
+          <button
+            onClick={auth.logout}
+            className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-rose-500/10 border border-rose-500/40 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+          >
+            <LogOut className="w-3 h-3" />
+            {isBn ? 'লগআউট' : 'Logout'}
+          </button>
         </div>
       </div>
 
@@ -361,10 +656,13 @@ export const AiMarketAnalysis: React.FC = () => {
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
                       <span>
-                        {isBn ? 'কনফিডেন্স' : 'Confidence'}:{' '}
-                        <b className={st.text}>{confidenceLabel(item.confidence)}</b>
+                        {isBn ? 'স্কোর' : 'Score'}:{' '}
+                        <b className={st.text}>{item.score ?? '—'}</b>
+                        <span className="ml-1.5">
+                          {isBn ? 'কনফিডেন্স' : 'Conf'}: <b className={st.text}>{confidenceLabel(item.confidence)}</b>
+                        </span>
                         {item.riskReward != null && (
-                          <span className="ml-2">
+                          <span className="ml-1.5">
                             R:R <b className="text-slate-200">1:{item.riskReward}</b>
                           </span>
                         )}
@@ -460,6 +758,30 @@ export const AiMarketAnalysis: React.FC = () => {
                 </div>
               </div>
 
+              {/* Conviction score bar */}
+              {sug && (
+                <div>
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                    <span className="flex items-center gap-1 font-bold">
+                      <Gauge className="w-3 h-3" /> {isBn ? 'কনভিকশন স্কোর' : 'Conviction score'}
+                    </span>
+                    <span className={`font-mono font-extrabold ${sStyle.text}`}>{sug.score}/100</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        sug.signal === 'BUY' ? 'bg-emerald-400' : sug.signal === 'SELL' ? 'bg-rose-400' : 'bg-amber-400'
+                      }`}
+                      style={{ width: `${Math.max(3, Math.min(100, sug.score))}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[8px] text-slate-600 mt-0.5">
+                    <span>{isBn ? 'দুর্বল' : 'Weak'}</span>
+                    <span>{isBn ? 'শক্তিশালী' : 'Strong'}</span>
+                  </div>
+                </div>
+              )}
+
               {sug && sug.signal !== 'NEUTRAL' ? (
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div className="col-span-2 rounded-lg bg-sky-500/10 border border-sky-500/30 px-3 py-2">
@@ -514,6 +836,28 @@ export const AiMarketAnalysis: React.FC = () => {
                   </span>
                   <span
                     className={`px-2 py-1 rounded ${
+                      snap.adx == null
+                        ? 'bg-slate-800 text-slate-300'
+                        : snap.adx >= 25
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : snap.adx < 18
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : 'bg-slate-800 text-slate-300'
+                    }`}
+                    title={isBn ? 'ADX: ট্রেন্ডের শক্তি (২৫+ শক্তিশালী, ১৮-এর নিচে এলোমেলো)' : 'ADX: trend strength (25+ strong, below 18 choppy)'}
+                  >
+                    ADX <b>{snap.adx != null ? snap.adx.toFixed(0) : '—'}</b>
+                  </span>
+                  {snap.volumeRatio != null && (
+                    <span
+                      className={`px-2 py-1 rounded ${snap.volumeRatio >= 1.5 ? 'bg-sky-500/15 text-sky-300' : 'bg-slate-800 text-slate-300'}`}
+                      title={isBn ? 'শেষ ক্যান্ডেলের ভলিউম vs ২০-ক্যান্ডেল গড়' : 'Last candle volume vs 20-candle average'}
+                    >
+                      VOL <b>{snap.volumeRatio.toFixed(1)}×</b>
+                    </span>
+                  )}
+                  <span
+                    className={`px-2 py-1 rounded ${
                       snap.trend === 'UP'
                         ? 'bg-emerald-500/15 text-emerald-300'
                         : snap.trend === 'DOWN'
@@ -524,6 +868,37 @@ export const AiMarketAnalysis: React.FC = () => {
                     {isBn ? 'ট্রেন্ড' : 'Trend'}{' '}
                     <b>{snap.trend === 'UP' ? (isBn ? 'ঊর্ধ্বমুখী' : 'UP') : snap.trend === 'DOWN' ? (isBn ? 'নিম্নমুখী' : 'DOWN') : isBn ? 'মিশ্র' : 'MIXED'}</b>
                   </span>
+                  {snap.htf && (
+                    <span
+                      className={`px-2 py-1 rounded flex items-center gap-1 ${
+                        snap.htf.trend === 'UP'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : snap.htf.trend === 'DOWN'
+                            ? 'bg-rose-500/15 text-rose-300'
+                            : 'bg-slate-800 text-slate-300'
+                      }`}
+                      title={isBn ? 'বড় টাইমফ্রেমের ট্রেন্ড (কনফ্লুয়েন্স)' : 'Higher-timeframe trend (confluence)'}
+                    >
+                      <Layers className="w-2.5 h-2.5" />
+                      {snap.htf.timeframe}{' '}
+                      <b>{snap.htf.trend === 'UP' ? '↑' : snap.htf.trend === 'DOWN' ? '↓' : '↔'}</b>
+                    </span>
+                  )}
+                  {snap.pattern && (
+                    <span
+                      className={`px-2 py-1 rounded flex items-center gap-1 ${
+                        snap.pattern.bias === 'BULLISH'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : snap.pattern.bias === 'BEARISH'
+                            ? 'bg-rose-500/15 text-rose-300'
+                            : 'bg-slate-800 text-slate-300'
+                      }`}
+                      title={isBn ? 'সর্বশেষ ক্যান্ডেলস্টিক প্যাটার্ন' : 'Latest candlestick pattern'}
+                    >
+                      <CandlestickChart className="w-2.5 h-2.5" />
+                      {isBn ? snap.pattern.nameBn : snap.pattern.nameEn}
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -538,6 +913,16 @@ export const AiMarketAnalysis: React.FC = () => {
                     <span className="text-[9px] font-bold text-cyan-300 block mb-0.5">ENGLISH</span>
                     {sug.reasonEn}
                   </div>
+                </div>
+              )}
+
+              {/* Trade management plan */}
+              {sug && sug.signal !== 'NEUTRAL' && (
+                <div className="rounded-lg bg-violet-500/10 border border-violet-500/30 px-3 py-2 text-[10px] leading-relaxed text-violet-200">
+                  <span className="font-bold flex items-center gap-1 mb-0.5 text-violet-300">
+                    <ClipboardList className="w-3 h-3" /> {isBn ? 'ট্রেড ম্যানেজমেন্ট প্ল্যান' : 'Trade management plan'}
+                  </span>
+                  {isBn ? sug.managementBn : sug.managementEn}
                 </div>
               )}
 
@@ -572,19 +957,87 @@ export const AiMarketAnalysis: React.FC = () => {
             ))}
           </div>
         )}
+
+        {/* Position calculator */}
+        {detail && <PositionCalculator analysis={detail} />}
       </div>
+
+      {/* Performance scorecard */}
+      {performance && performance.totalSignals > 0 && (
+        <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
+          <h2 className="text-xs font-extrabold text-slate-200 flex items-center gap-2 mb-2.5">
+            <Trophy className="w-4 h-4 text-amber-300" />
+            {isBn ? 'সিগন্যাল পারফরম্যান্স স্কোরকার্ড' : 'Signal performance scorecard'}
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+            <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-2">
+              <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'মোট সিগন্যাল' : 'Signals'}</div>
+              <div className="text-sm font-mono font-extrabold text-slate-100">{performance.totalSignals}</div>
+            </div>
+            <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2 py-2">
+              <div className="text-[9px] text-emerald-300 font-bold">{isBn ? 'TP হিট' : 'TP hits'}</div>
+              <div className="text-sm font-mono font-extrabold text-emerald-300">{performance.wins}</div>
+            </div>
+            <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-2 py-2">
+              <div className="text-[9px] text-rose-300 font-bold">{isBn ? 'SL হিট' : 'SL hits'}</div>
+              <div className="text-sm font-mono font-extrabold text-rose-300">{performance.losses}</div>
+            </div>
+            <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-2 py-2">
+              <div className="text-[9px] text-sky-300 font-bold">{isBn ? 'চলমান' : 'Pending'}</div>
+              <div className="text-sm font-mono font-extrabold text-sky-300">{performance.pending}</div>
+            </div>
+            <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2 py-2">
+              <div className="text-[9px] text-amber-300 font-bold">{isBn ? 'উইন রেট' : 'Win rate'}</div>
+              <div className="text-sm font-mono font-extrabold text-amber-300">
+                {performance.winRate != null ? `${performance.winRate}%` : '—'}
+              </div>
+            </div>
+          </div>
+          <p className="mt-2 text-[9px] text-slate-500">
+            {isBn
+              ? 'পূর্বের BUY/SELL সিগন্যালগুলোর TP1/TP2/SL হিট পরবর্তী ক্যান্ডেল থেকে ট্র্যাক করা হয় (SL আগে ধরা হয় — রক্ষণশীল হিসাব)। সিমুলেটেড ডেটার ফলাফলও সিমুলেটেড। শুধুমাত্র শিক্ষামূলক।'
+              : 'TP1/TP2/SL hits of earlier BUY/SELL signals are tracked from subsequent candles (SL checked first — conservative). Simulated data produces simulated outcomes. Educational only.'}
+          </p>
+        </div>
+      )}
 
       {/* History */}
       <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
-        <h2 className="text-xs font-extrabold text-slate-200 flex items-center gap-2 mb-2.5">
-          <History className="w-4 h-4 text-cyan-300" />
-          {isBn ? 'সাম্প্রতিক বিশ্লেষণের ইতিহাস' : 'Recent analysis history'}
-        </h2>
-        {history.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <h2 className="text-xs font-extrabold text-slate-200 flex items-center gap-2">
+            <History className="w-4 h-4 text-cyan-300" />
+            {isBn ? 'সাম্প্রতিক বিশ্লেষণের ইতিহাস' : 'Recent analysis history'}
+          </h2>
+          <div className="flex items-center gap-1.5">
+            {(['ALL', 'BUY', 'SELL', 'NEUTRAL'] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => setHistoryFilter(f)}
+                className={`px-2 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                  historyFilter === f
+                    ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                    : 'bg-slate-900 text-slate-400 border-slate-700 hover:border-cyan-500/50'
+                }`}
+              >
+                {f === 'ALL' ? (isBn ? 'সব' : 'All') : f}
+              </button>
+            ))}
+            {history.length > 0 && (
+              <button
+                onClick={handleClearHistory}
+                title={isBn ? 'ইতিহাস মুছুন' : 'Clear history'}
+                className="p-1 rounded text-slate-500 hover:text-rose-300 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+        {filteredHistory.length === 0 ? (
           <p className="text-[11px] text-slate-500">{isBn ? 'এখনো কোনো বিশ্লেষণ নেই।' : 'No analyses yet.'}</p>
         ) : (
           <div className="flex flex-col divide-y divide-slate-800/70 max-h-72 overflow-y-auto">
-            {history.slice(0, 15).map((h) => {
+            {filteredHistory.slice(0, 20).map((h) => {
               const st = signalStyles(h.signal);
               return (
                 <button
@@ -601,6 +1054,7 @@ export const AiMarketAnalysis: React.FC = () => {
                     <st.Icon className="w-3 h-3" />
                     {h.signal}
                   </span>
+                  {outcomeBadge(h.outcome)}
                   <span className="text-[11px] font-bold text-slate-200 w-20 shrink-0">{h.symbol}</span>
                   <span className="text-[10px] font-mono text-slate-400 w-8 shrink-0">{h.timeframe}</span>
                   <span className="text-[10px] font-mono text-slate-300 hidden sm:inline shrink-0">
@@ -629,4 +1083,29 @@ export const AiMarketAnalysis: React.FC = () => {
       )}
     </div>
   );
+};
+
+/* ------------------------------------------------------------------ */
+/* Public entry: auth gate                                             */
+/* ------------------------------------------------------------------ */
+
+export const AiMarketAnalysis: React.FC = () => {
+  const auth = useAnalysisAuth();
+
+  if (auth.status === 'loading') {
+    return (
+      <div className="flex-1 flex items-center justify-center py-16">
+        <div className="flex flex-col items-center gap-3 text-slate-400">
+          <RefreshCw className="w-6 h-6 animate-spin text-cyan-300" />
+          <span className="text-xs">Checking admin session…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (auth.status !== 'authed') {
+    return <AnalysisLogin auth={auth} />;
+  }
+
+  return <AnalysisDashboard auth={auth} />;
 };
