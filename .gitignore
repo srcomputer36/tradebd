@@ -12,3 +12,6 @@ coverage/
 !.env.example
 market-analysis-history.json
 analysis-admin.json
+
+# downloadable deploy package (regenerable)
+tradebd-cpanel-upload.zip
