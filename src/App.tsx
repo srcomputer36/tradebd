@@ -517,8 +517,8 @@ export default function App() {
     setActiveTab('CHART');
     showToast(
       language === 'bn'
-        ? `⚡ ${asset.symbol} পেয়ারে ${direction === 'BULLISH' ? 'বুলিশ (Bullish)' : 'বিয়ারিশ (Bearish)'} নিউজ ইমপ্যাক্ট ক্যান্ডেল তৈরি হয়েছে!`
-        : `⚡ Simulated ${direction} High-Impact News Spike on ${asset.symbol}!`,
+        ? `${asset.symbol} পেয়ারে ${direction === 'BULLISH' ? 'বুলিশ (Bullish)' : 'বিয়ারিশ (Bearish)'} নিউজ ইমপ্যাক্ট ক্যান্ডেল তৈরি হয়েছে!`
+        : `Simulated ${direction} High-Impact News Spike on ${asset.symbol}!`,
       direction === 'BULLISH' ? 'success' : 'danger'
     );
   };
@@ -643,7 +643,7 @@ export default function App() {
           const tpPnlPercent = (tpPnl / pos.margin) * 100;
 
           toastEvent = {
-            msg: `🎯 TP Hit! ${pos.symbol} ${pos.side} (+$${Math.abs(tpPnl).toFixed(2)})`,
+            msg: `TP Hit! ${pos.symbol} ${pos.side} (+$${Math.abs(tpPnl).toFixed(2)})`,
             type: 'success',
           };
           balanceDelta += pos.margin + tpPnl;
@@ -679,7 +679,7 @@ export default function App() {
           const slPnlPercent = (slPnl / pos.margin) * 100;
 
           toastEvent = {
-            msg: `🛑 SL Hit! ${pos.symbol} ${pos.side} (-$${Math.abs(slPnl).toFixed(2)})`,
+            msg: `SL Hit! ${pos.symbol} ${pos.side} (-$${Math.abs(slPnl).toFixed(2)})`,
             type: 'danger',
           };
           balanceDelta += Math.max(0, pos.margin + slPnl);
@@ -710,7 +710,7 @@ export default function App() {
         if (liqHit) {
           hasChanges = true;
           toastEvent = {
-            msg: `⚠️ Liquidation! ${pos.symbol} (-$${pos.margin.toFixed(2)})`,
+            msg: `Liquidation! ${pos.symbol} (-$${pos.margin.toFixed(2)})`,
             type: 'danger',
           };
           newClosedTrades.push({
@@ -919,8 +919,8 @@ export default function App() {
     setShowResetModal(false);
     showToast(
       language === 'bn'
-        ? `🔄 একাউন্ট রিসেট সম্পন্ন হয়েছে! নতুন ডেমো ফান্ড: $${targetAmount.toLocaleString()}`
-        : `🔄 Account reset complete! Starting Demo Fund: $${targetAmount.toLocaleString()}`,
+        ? `একাউন্ট রিসেট সম্পন্ন হয়েছে! নতুন ডেমো ফান্ড: $${targetAmount.toLocaleString()}`
+        : `Account reset complete! Starting Demo Fund: $${targetAmount.toLocaleString()}`,
       'success'
     );
   };
@@ -1421,8 +1421,8 @@ export default function App() {
                 handleSelectTab('CHART');
                 showToast(
                   language === 'bn'
-                    ? `📊 "${pattern.nameBn}" প্যাটার্নটি লাইভ চার্টে খুঁজুন — এন্ট্রি: ${pattern.entryRuleBn}`
-                    : `📊 Practice "${pattern.name}" on Live Chart — Entry: ${pattern.entryRule}`,
+                    ? `"${pattern.nameBn}" প্যাটার্নটি লাইভ চার্টে খুঁজুন — এন্ট্রি: ${pattern.entryRuleBn}`
+                    : `Practice "${pattern.name}" on Live Chart — Entry: ${pattern.entryRule}`,
                   'info'
                 );
               }}

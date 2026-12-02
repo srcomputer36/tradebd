@@ -913,8 +913,8 @@ export const MarketIntelView: React.FC<MarketIntelViewProps> = ({
             <Flame className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
               {isBn
-                ? '🔥 লন্ডন + নিউ ইয়র্ক গোল্ডেন ওভারল্যাপ চলছে! (সন্ধ্যা ৭:০০ - রাত ১১:০০ BST — সর্বোচ্চ ভোলাটিলিটি)'
-                : '🔥 London + New York Overlap Active! (7:00 PM – 11:00 PM BST — Peak Volatility)'}
+                ? 'লন্ডন + নিউ ইয়র্ক গোল্ডেন ওভারল্যাপ চলছে! (সন্ধ্যা ৭:০০ - রাত ১১:০০ BST — সর্বোচ্চ ভোলাটিলিটি)'
+                : 'London + New York Overlap Active! (7:00 PM – 11:00 PM BST — Peak Volatility)'}
             </span>
           </div>
         ) : isTokyoLondonOverlap ? (
@@ -922,15 +922,15 @@ export const MarketIntelView: React.FC<MarketIntelViewProps> = ({
             <Zap className="w-4 h-4 text-cyan-400 shrink-0" />
             <span>
               {isBn
-                ? '⚡ টোকিও + লন্ডন ওভারল্যাপ চলছে! (দুপুর ২:০০ - ৩:০০ BST — ব্রেকআউট জোন)'
-                : '⚡ Tokyo + London Overlap Active! (2:00 PM – 3:00 PM BST — Breakout Window)'}
+                ? 'টোকিও + লন্ডন ওভারল্যাপ চলছে! (দুপুর ২:০০ - ৩:০০ BST — ব্রেকআউট জোন)'
+                : 'Tokyo + London Overlap Active! (2:00 PM – 3:00 PM BST — Breakout Window)'}
             </span>
           </div>
         ) : (
           <div className="text-xs text-slate-400">
             {isBn
-              ? '💡 সেরা ট্রেডিং সময়: দুপুর ২:০০টা (লন্ডন ওপেন) এবং সন্ধ্যা ৭:০০টা - রাত ১১:০০টা (লন্ডন-নিউ ইয়র্ক ওভারল্যাপ)'
-              : '💡 Best Trading Hours: 2:00 PM BST (London Open) & 7:00 PM – 11:00 PM BST (London–NY Overlap)'}
+              ? 'সেরা ট্রেডিং সময়: দুপুর ২:০০টা (লন্ডন ওপেন) এবং সন্ধ্যা ৭:০০টা - রাত ১১:০০টা (লন্ডন-নিউ ইয়র্ক ওভারল্যাপ)'
+              : 'Best Trading Hours: 2:00 PM BST (London Open) & 7:00 PM – 11:00 PM BST (London–NY Overlap)'}
           </div>
         )}
       </div>
@@ -999,9 +999,9 @@ export const MarketIntelView: React.FC<MarketIntelViewProps> = ({
               {/* Vertical Current Time Needle */}
               <div
                 style={{ left: `${(activeBstHourFloat / 24) * 100}%` }}
-                className="absolute top-0 bottom-0 w-0.5 bg-cyan-400 z-20 pointer-events-none shadow-[0_0_8px_rgba(34,211,238,0.9)]"
+                className="absolute top-0 bottom-0 w-0.5 bg-sky-600 z-20 pointer-events-none"
               >
-                <div className=" -translate-x-1/2 -top-1 bg-cyan-400 text-slate-950 text-[9px] font-mono font-extrabold px-1 rounded">
+                <div className=" -translate-x-1/2 -top-1 bg-sky-600 text-white text-[9px] font-mono font-bold px-1 rounded">
                   {formatBstClock(activeBstHourFloat, false)}
                 </div>
               </div>
@@ -1137,7 +1137,7 @@ export const MarketIntelView: React.FC<MarketIntelViewProps> = ({
 
                     <div className="pt-1 border-t border-slate-800/70">
                       <div className="text-[11px] text-amber-300/90 font-medium leading-snug">
-                        💡 {isBn ? session.strategyTipBn : session.strategyTipEn}
+                        {isBn ? session.strategyTipBn : session.strategyTipEn}
                       </div>
                     </div>
                   </div>
@@ -1231,7 +1231,7 @@ export const MarketIntelView: React.FC<MarketIntelViewProps> = ({
                     impactFilter === 'HIGH' ? 'bg-rose-500/20 text-rose-300' : 'text-slate-400'
                   }`}
                 >
-                  🔴 {isBn ? 'হাই ইমপ্যাক্ট' : 'High Only'}
+                  {isBn ? 'হাই ইমপ্যাক্ট' : 'High Only'}
                 </button>
               </div>
 
