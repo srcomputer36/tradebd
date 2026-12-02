@@ -32,6 +32,10 @@ export interface AnalysisAuth {
   expiresAt: number | null;
   idleTimeoutMs: number;
   envManaged: boolean;
+  /** The blog admin password is accepted as a login credential. */
+  blogLoginAvailable: boolean;
+  /** A separate analysis password can still be created (first-time setup). */
+  setupAvailable: boolean;
   login: (password: string) => Promise<boolean>;
   setup: (password: string, confirm: string) => Promise<boolean>;
   logout: () => Promise<void>;
@@ -54,6 +58,8 @@ export function useAnalysisAuth(): AnalysisAuth {
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [idleTimeoutMs, setIdleTimeoutMs] = useState(30 * 60_000);
   const [envManaged, setEnvManaged] = useState(false);
+  const [blogLoginAvailable, setBlogLoginAvailable] = useState(false);
+  const [setupAvailable, setSetupAvailable] = useState(false);
 
   const tokenRef = useRef<string | null>(null);
   const csrfRef = useRef<string | null>(null);
@@ -130,7 +136,12 @@ export function useAnalysisAuth(): AnalysisAuth {
           setStatus('authed');
         } else {
           storeSession(null, null, null);
-          setStatus(json.setupRequired ? 'setup' : json.setupDisabled ? 'setup-disabled' : 'login');
+          const blogOk = Boolean(json.blogLoginAvailable);
+          setBlogLoginAvailable(blogOk);
+          setSetupAvailable(Boolean(json.setupRequired));
+          // When the blog password works, show the login form (it accepts the
+          // blog password) instead of forcing first-time setup.
+          setStatus(blogOk ? 'login' : json.setupRequired ? 'setup' : json.setupDisabled ? 'setup-disabled' : 'login');
         }
       } catch {
         setStatus('login');
@@ -354,6 +365,8 @@ export function useAnalysisAuth(): AnalysisAuth {
     expiresAt,
     idleTimeoutMs,
     envManaged,
+    blogLoginAvailable,
+    setupAvailable,
     login,
     setup,
     logout,

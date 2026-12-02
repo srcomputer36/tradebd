@@ -15,9 +15,11 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [confirm, setConfirm] = useState('');
   const [show, setShow] = useState(false);
   const [lockLeft, setLockLeft] = useState(0);
+  const [setupView, setSetupView] = useState(false);
 
-  const isSetup = auth.status === 'setup';
+  const isSetup = auth.status === 'setup' || (setupView && auth.setupAvailable);
   const isDisabled = auth.status === 'setup-disabled';
+  const blogLogin = auth.blogLoginAvailable && !isSetup;
 
   useEffect(() => {
     if (!auth.lockedUntil) {
@@ -66,9 +68,13 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 ? isBn
                   ? 'এআই মার্কেট অ্যানালাইসিস সেকশনটি শুধু অ্যাডমিনের জন্য। প্রথমবার ব্যবহারের আগে একটি শক্তিশালী পাসওয়ার্ড সেট করুন (কমপক্ষে ৮ অক্ষর)। পাসওয়ার্ড সার্ভারে scrypt হ্যাশ হিসেবে সংরক্ষিত হয় — কখনো প্লেইন টেক্সটে নয়।'
                   : 'The AI Market Analysis section is admin-only. Before first use, set a strong password (min 8 characters). It is stored on the server as a scrypt hash — never in plain text.'
-                : isBn
-                  ? 'এই সেকশনটি পাসওয়ার্ড-সুরক্ষিত। অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।'
-                  : 'This section is password-protected. Log in with the admin password.'}
+                : blogLogin
+                  ? isBn
+                    ? 'আপনার ব্লগ অ্যাডমিন পাসওয়ার্ড দিয়েই এখানে লগইন করুন — ব্লগ আর AI Market Analysis একই পাসওয়ার্ডে চলে।'
+                    : 'Log in with your blog admin password — the blog and AI Market Analysis share the same password.'
+                  : isBn
+                    ? 'এই সেকশনটি পাসওয়ার্ড-সুরক্ষিত। অ্যাডমিন পাসওয়ার্ড দিয়ে লগইন করুন।'
+                    : 'This section is password-protected. Log in with the admin password.'}
             </p>
           </div>
         </div>
@@ -88,6 +94,12 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+            {blogLogin && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                {isBn ? 'আপনার ব্লগ অ্যাডমিন পাসওয়ার্ড দিন' : 'Enter your blog admin password'}
+              </div>
+            )}
             <label className="flex flex-col gap-1.5">
               <span className="text-[11px] font-bold text-slate-300">
                 {isSetup ? (isBn ? 'নতুন পাসওয়ার্ড' : 'New password') : isBn ? 'পাসওয়ার্ড' : 'Password'}
@@ -172,6 +184,27 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               )}
               {isSetup ? (isBn ? 'পাসওয়ার্ড সেট করে শুরু করুন' : 'Set password & continue') : isBn ? 'লগইন' : 'Log in'}
             </button>
+
+            {auth.blogLoginAvailable && auth.setupAvailable && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSetupView((v) => !v);
+                  setPassword('');
+                  setConfirm('');
+                  auth.clearError();
+                }}
+                className="text-[11px] text-cyan-300 hover:text-cyan-200 font-semibold cursor-pointer text-center mt-1"
+              >
+                {isSetup
+                  ? isBn
+                    ? '← ব্লগ পাসওয়ার্ড দিয়ে লগইনে ফিরুন'
+                    : '← Back to blog-password login'
+                  : isBn
+                    ? 'অথবা আলাদা অ্যাডমিন পাসওয়ার্ড সেট করুন'
+                    : 'Or set a separate admin password'}
+              </button>
+            )}
           </form>
         )}
 
