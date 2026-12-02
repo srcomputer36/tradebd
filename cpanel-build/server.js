@@ -1,0 +1,2350 @@
+// server.ts
+import express from "express";
+import { GoogleGenAI as GoogleGenAI2 } from "@google/genai";
+import dotenv from "dotenv";
+import fs3 from "fs";
+import path3 from "path";
+import { fileURLToPath as fileURLToPath3 } from "url";
+
+// server-analysis.ts
+import { GoogleGenAI } from "@google/genai";
+import fs2 from "fs";
+import path2 from "path";
+import { fileURLToPath as fileURLToPath2 } from "url";
+
+// src/utils/indicators.ts
+function calculateEMA(candles, period) {
+  const result = new Array(candles.length).fill(null);
+  if (candles.length < period) return result;
+  const k = 2 / (period + 1);
+  let sum = 0;
+  for (let i = 0; i < period; i++) {
+    sum += candles[i].close;
+  }
+  let ema = sum / period;
+  result[period - 1] = ema;
+  for (let i = period; i < candles.length; i++) {
+    ema = candles[i].close * k + ema * (1 - k);
+    result[i] = ema;
+  }
+  return result;
+}
+function calculateRSI(candles, period = 14) {
+  const result = new Array(candles.length).fill(null);
+  if (candles.length <= period) return result;
+  let gains = 0;
+  let losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const change = candles[i].close - candles[i - 1].close;
+    if (change >= 0) gains += change;
+    else losses += Math.abs(change);
+  }
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+  const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+  result[period] = 100 - 100 / (1 + rs);
+  for (let i = period + 1; i < candles.length; i++) {
+    const change = candles[i].close - candles[i - 1].close;
+    const currentGain = change >= 0 ? change : 0;
+    const currentLoss = change < 0 ? Math.abs(change) : 0;
+    avgGain = (avgGain * (period - 1) + currentGain) / period;
+    avgLoss = (avgLoss * (period - 1) + currentLoss) / period;
+    if (avgLoss === 0) {
+      result[i] = 100;
+    } else {
+      const currentRS = avgGain / avgLoss;
+      result[i] = 100 - 100 / (1 + currentRS);
+    }
+  }
+  return result;
+}
+function calculateBollingerBands(candles, period = 20, stdDevMultiplier = 2) {
+  const upper = new Array(candles.length).fill(null);
+  const middle = new Array(candles.length).fill(null);
+  const lower = new Array(candles.length).fill(null);
+  if (candles.length < period) {
+    return { upper, middle, lower };
+  }
+  for (let i = period - 1; i < candles.length; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      sum += candles[j].close;
+    }
+    const sma = sum / period;
+    middle[i] = sma;
+    let varianceSum = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      varianceSum += Math.pow(candles[j].close - sma, 2);
+    }
+    const stdDev = Math.sqrt(varianceSum / period);
+    upper[i] = sma + stdDevMultiplier * stdDev;
+    lower[i] = sma - stdDevMultiplier * stdDev;
+  }
+  return { upper, middle, lower };
+}
+function calculateMACD(candles, fastPeriod = 12, slowPeriod = 26, signalPeriod = 9) {
+  const len = candles.length;
+  const macd = new Array(len).fill(null);
+  const signal = new Array(len).fill(null);
+  const histogram = new Array(len).fill(null);
+  if (len < slowPeriod + signalPeriod) return { macd, signal, histogram };
+  const emaFast = calculateEMA(candles, fastPeriod);
+  const emaSlow = calculateEMA(candles, slowPeriod);
+  for (let i = 0; i < len; i++) {
+    if (emaFast[i] !== null && emaSlow[i] !== null) {
+      macd[i] = emaFast[i] - emaSlow[i];
+    }
+  }
+  const firstMacdIdx = macd.findIndex((v) => v !== null);
+  if (firstMacdIdx === -1 || firstMacdIdx + signalPeriod > len) {
+    return { macd, signal, histogram };
+  }
+  const k = 2 / (signalPeriod + 1);
+  let seed = 0;
+  for (let i = firstMacdIdx; i < firstMacdIdx + signalPeriod; i++) {
+    seed += macd[i];
+  }
+  let sig = seed / signalPeriod;
+  const sigIdx = firstMacdIdx + signalPeriod - 1;
+  signal[sigIdx] = sig;
+  histogram[sigIdx] = macd[sigIdx] - sig;
+  for (let i = sigIdx + 1; i < len; i++) {
+    const m = macd[i];
+    sig = m * k + sig * (1 - k);
+    signal[i] = sig;
+    histogram[i] = m - sig;
+  }
+  return { macd, signal, histogram };
+}
+function calculateATR(candles, period = 14) {
+  const len = candles.length;
+  const result = new Array(len).fill(null);
+  if (len <= period) return result;
+  const trueRanges = new Array(len).fill(0);
+  trueRanges[0] = candles[0].high - candles[0].low;
+  for (let i = 1; i < len; i++) {
+    const c = candles[i];
+    const prevClose = candles[i - 1].close;
+    trueRanges[i] = Math.max(
+      c.high - c.low,
+      Math.abs(c.high - prevClose),
+      Math.abs(c.low - prevClose)
+    );
+  }
+  let sum = 0;
+  for (let i = 1; i <= period; i++) sum += trueRanges[i];
+  let atr = sum / period;
+  result[period] = atr;
+  for (let i = period + 1; i < len; i++) {
+    atr = (atr * (period - 1) + trueRanges[i]) / period;
+    result[i] = atr;
+  }
+  return result;
+}
+function calculateADX(candles, period = 14) {
+  const len = candles.length;
+  const adx = new Array(len).fill(null);
+  const plusDI = new Array(len).fill(null);
+  const minusDI = new Array(len).fill(null);
+  if (len < period * 2 + 1) return { adx, plusDI, minusDI };
+  const tr = new Array(len).fill(0);
+  const plusDM = new Array(len).fill(0);
+  const minusDM = new Array(len).fill(0);
+  for (let i = 1; i < len; i++) {
+    const c = candles[i];
+    const p = candles[i - 1];
+    tr[i] = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    const up = c.high - p.high;
+    const down = p.low - c.low;
+    plusDM[i] = up > down && up > 0 ? up : 0;
+    minusDM[i] = down > up && down > 0 ? down : 0;
+  }
+  let trS = 0;
+  let pdmS = 0;
+  let mdmS = 0;
+  for (let i = 1; i <= period; i++) {
+    trS += tr[i];
+    pdmS += plusDM[i];
+    mdmS += minusDM[i];
+  }
+  const dx = new Array(len).fill(null);
+  const computeDI = (i) => {
+    if (trS <= 0) return;
+    const pdi = 100 * pdmS / trS;
+    const mdi = 100 * mdmS / trS;
+    plusDI[i] = pdi;
+    minusDI[i] = mdi;
+    const sum = pdi + mdi;
+    dx[i] = sum > 0 ? 100 * Math.abs(pdi - mdi) / sum : 0;
+  };
+  computeDI(period);
+  for (let i = period + 1; i < len; i++) {
+    trS = trS - trS / period + tr[i];
+    pdmS = pdmS - pdmS / period + plusDM[i];
+    mdmS = mdmS - mdmS / period + minusDM[i];
+    computeDI(i);
+  }
+  const firstDx = period;
+  const seedEnd = firstDx + period - 1;
+  if (seedEnd >= len) return { adx, plusDI, minusDI };
+  let seed = 0;
+  let count = 0;
+  for (let i = firstDx; i <= seedEnd; i++) {
+    if (dx[i] !== null) {
+      seed += dx[i];
+      count++;
+    }
+  }
+  if (count === 0) return { adx, plusDI, minusDI };
+  let adxVal = seed / count;
+  adx[seedEnd] = adxVal;
+  for (let i = seedEnd + 1; i < len; i++) {
+    if (dx[i] === null) continue;
+    adxVal = (adxVal * (period - 1) + dx[i]) / period;
+    adx[i] = adxVal;
+  }
+  return { adx, plusDI, minusDI };
+}
+function detectKeyLevels(candles, tolerancePercent = 8e-3) {
+  if (candles.length < 15) return [];
+  const pivotHighs = [];
+  const pivotLows = [];
+  const window = 4;
+  for (let i = window; i < candles.length - window; i++) {
+    let isHigh = true;
+    let isLow = true;
+    for (let j = i - window; j <= i + window; j++) {
+      if (j === i) continue;
+      if (candles[j].high > candles[i].high) isHigh = false;
+      if (candles[j].low < candles[i].low) isLow = false;
+    }
+    if (isHigh) pivotHighs.push(candles[i].high);
+    if (isLow) pivotLows.push(candles[i].low);
+  }
+  const clusters = [];
+  const clusterPoints = (points, type) => {
+    for (const p of points) {
+      let matched = false;
+      for (const c of clusters) {
+        if (c.type !== type) continue;
+        const avg = c.sum / c.count;
+        if (Math.abs(p - avg) / avg < tolerancePercent) {
+          c.sum += p;
+          c.count += 1;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        clusters.push({ sum: p, count: 1, type });
+      }
+    }
+  };
+  clusterPoints(pivotHighs, "RESISTANCE");
+  clusterPoints(pivotLows, "SUPPORT");
+  const strongClusters = clusters.filter((c) => c.count >= 2);
+  const sourceClusters = strongClusters.length >= 2 ? strongClusters : clusters;
+  const supports = sourceClusters.filter((c) => c.type === "SUPPORT").slice(-2).map((c) => ({
+    price: c.sum / c.count,
+    type: c.type,
+    strength: Math.min(5, c.count)
+  }));
+  const resistances = sourceClusters.filter((c) => c.type === "RESISTANCE").slice(-2).map((c) => ({
+    price: c.sum / c.count,
+    type: c.type,
+    strength: Math.min(5, c.count)
+  }));
+  return [...supports, ...resistances];
+}
+
+// server-analysis-auth.ts
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+var __dirname = path.dirname(fileURLToPath(import.meta.url));
+var AUTH_FILE = path.resolve(__dirname, "analysis-admin.json");
+var IDLE_TIMEOUT_MS = 30 * 6e4;
+var ABSOLUTE_TIMEOUT_MS = 12 * 60 * 6e4;
+var MAX_FAILED_ATTEMPTS = 5;
+var LOCKOUT_MS = 15 * 6e4;
+var COOKIE_NAME = "tb_analysis_sess";
+var MIN_PASSWORD_LEN = 8;
+var MAX_PASSWORD_LEN = 200;
+function hashPassword(password, saltHex) {
+  const salt = saltHex ? Buffer.from(saltHex, "hex") : crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
+  return { salt: salt.toString("hex"), hash: hash.toString("hex") };
+}
+function verifyPassword(password, rec) {
+  try {
+    const computed = crypto.scryptSync(password, Buffer.from(rec.salt, "hex"), 64, {
+      N: 16384,
+      r: 8,
+      p: 1
+    });
+    const expected = Buffer.from(rec.hash, "hex");
+    return computed.length === expected.length && crypto.timingSafeEqual(computed, expected);
+  } catch {
+    return false;
+  }
+}
+var cachedRecord = null;
+var envManaged = false;
+function loadPasswordRecord() {
+  if (cachedRecord) return cachedRecord;
+  const envHash = process.env.ANALYSIS_ADMIN_PASSWORD_HASH;
+  if (envHash && envHash.startsWith("scrypt$")) {
+    const parts = envHash.split("$");
+    if (parts.length === 3 && parts[1].length >= 16 && parts[2].length >= 32) {
+      cachedRecord = { salt: parts[1], hash: parts[2] };
+      envManaged = true;
+      return cachedRecord;
+    }
+  }
+  const envPlain = process.env.ANALYSIS_ADMIN_PASSWORD;
+  if (envPlain && envPlain.length >= MIN_PASSWORD_LEN) {
+    cachedRecord = hashPassword(envPlain);
+    envManaged = true;
+    return cachedRecord;
+  }
+  try {
+    if (fs.existsSync(AUTH_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AUTH_FILE, "utf-8"));
+      if (parsed && typeof parsed.salt === "string" && typeof parsed.hash === "string") {
+        cachedRecord = { salt: parsed.salt, hash: parsed.hash };
+        return cachedRecord;
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+function persistPasswordRecord(rec) {
+  try {
+    fs.writeFileSync(
+      AUTH_FILE,
+      JSON.stringify(
+        {
+          version: 1,
+          algorithm: "scrypt",
+          salt: rec.salt,
+          hash: rec.hash,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        null,
+        2
+      ),
+      { mode: 384 }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+var sessions = /* @__PURE__ */ new Map();
+function sessionExpiresAt(s) {
+  return Math.min(s.lastActive + IDLE_TIMEOUT_MS, s.absoluteExpiresAt);
+}
+function isSessionValid(s) {
+  if (!s) return false;
+  const now = Date.now();
+  return now < sessionExpiresAt(s);
+}
+function createSession() {
+  const now = Date.now();
+  const s = {
+    token: crypto.randomBytes(32).toString("hex"),
+    csrf: crypto.randomBytes(24).toString("hex"),
+    createdAt: now,
+    lastActive: now,
+    absoluteExpiresAt: now + ABSOLUTE_TIMEOUT_MS
+  };
+  sessions.set(s.token, s);
+  return s;
+}
+function parseCookies(req) {
+  const header = req.headers.cookie;
+  if (!header) return {};
+  const out = {};
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return out;
+}
+function resolveSession(req) {
+  const auth = req.headers.authorization;
+  let token = null;
+  if (typeof auth === "string" && auth.startsWith("Bearer ")) token = auth.slice(7).trim();
+  if (!token) token = parseCookies(req)[COOKIE_NAME] || null;
+  if (!token) return null;
+  const s = sessions.get(token);
+  if (!isSessionValid(s)) {
+    if (s) sessions.delete(token);
+    return null;
+  }
+  return s;
+}
+function isHttps(req) {
+  return req.secure || String(req.headers["x-forwarded-proto"] || "").includes("https");
+}
+function setSessionCookie(res, req, token) {
+  const secure = isHttps(req);
+  const attrs = [
+    `${COOKIE_NAME}=${token}`,
+    "Path=/",
+    "HttpOnly",
+    `SameSite=${secure ? "None" : "Lax"}`,
+    `Max-Age=${Math.floor(ABSOLUTE_TIMEOUT_MS / 1e3)}`
+  ];
+  if (secure) attrs.push("Secure");
+  res.append("Set-Cookie", attrs.join("; "));
+}
+function clearSessionCookie(res, req) {
+  const secure = isHttps(req);
+  const attrs = [`${COOKIE_NAME}=`, "Path=/", "HttpOnly", `SameSite=${secure ? "None" : "Lax"}`, "Max-Age=0"];
+  if (secure) attrs.push("Secure");
+  res.append("Set-Cookie", attrs.join("; "));
+}
+var attempts = /* @__PURE__ */ new Map();
+function clientIp(req) {
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
+function getAttempts(ip) {
+  let rec = attempts.get(ip);
+  const now = Date.now();
+  if (!rec) {
+    rec = { fails: 0, lockedUntil: 0, windowCount: 0, windowResetAt: now + 6e4 };
+    attempts.set(ip, rec);
+  }
+  if (now > rec.windowResetAt) {
+    rec.windowCount = 0;
+    rec.windowResetAt = now + 6e4;
+  }
+  return rec;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [token, s] of sessions.entries()) {
+    if (now >= sessionExpiresAt(s)) sessions.delete(token);
+  }
+  for (const [ip, rec] of attempts.entries()) {
+    if (now > rec.lockedUntil && now > rec.windowResetAt && rec.fails === 0) attempts.delete(ip);
+  }
+}, 5 * 6e4).unref();
+function requireAnalysisAdmin(req, res, next) {
+  const s = resolveSession(req);
+  if (!s) {
+    return res.status(401).json({
+      status: "error",
+      code: "AUTH_REQUIRED",
+      error: "Admin login required for the AI Market Analysis section."
+    });
+  }
+  if (req.headers["x-user-active"] === "1") s.lastActive = Date.now();
+  req.analysisSession = s;
+  res.setHeader("Cache-Control", "no-store");
+  next();
+}
+function requireAnalysisCsrf(req, res) {
+  const s = req.analysisSession;
+  if (!s) {
+    res.status(401).json({ status: "error", code: "AUTH_REQUIRED", error: "Admin login required." });
+    return null;
+  }
+  const provided = String(req.headers["x-csrf-token"] || "");
+  if (!provided || provided !== s.csrf) {
+    res.status(403).json({ status: "error", code: "CSRF_INVALID", error: "Invalid CSRF token. Please refresh and log in again." });
+    return null;
+  }
+  return s;
+}
+function authPayload(s) {
+  return {
+    status: "success",
+    authenticated: true,
+    token: s.token,
+    csrfToken: s.csrf,
+    expiresAt: sessionExpiresAt(s),
+    idleTimeoutMs: IDLE_TIMEOUT_MS
+  };
+}
+function registerAnalysisAuthRoutes(app2, getBlogPassword) {
+  const blogPasswordMatches = (password) => {
+    if (!getBlogPassword || !password) return false;
+    const blog = getBlogPassword();
+    if (!blog) return false;
+    const a = Buffer.from(password);
+    const b = Buffer.from(blog);
+    if (a.length !== b.length) return false;
+    try {
+      return crypto.timingSafeEqual(a, b);
+    } catch {
+      return false;
+    }
+  };
+  app2.use("/api/analysis", (_req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+  app2.get("/api/analysis/auth/status", (req, res) => {
+    const s = resolveSession(req);
+    if (s) {
+      if (req.headers["x-user-active"] === "1") s.lastActive = Date.now();
+      return res.json({
+        status: "success",
+        authenticated: true,
+        csrfToken: s.csrf,
+        expiresAt: sessionExpiresAt(s),
+        idleTimeoutMs: IDLE_TIMEOUT_MS,
+        envManaged
+      });
+    }
+    const configured = loadPasswordRecord() !== null;
+    return res.json({
+      status: "success",
+      authenticated: false,
+      setupRequired: !configured && process.env.ANALYSIS_DISABLE_SETUP !== "1",
+      setupDisabled: !configured && process.env.ANALYSIS_DISABLE_SETUP === "1",
+      blogLoginAvailable: Boolean(getBlogPassword)
+    });
+  });
+  app2.post("/api/analysis/auth/setup", (req, res) => {
+    if (loadPasswordRecord() !== null) {
+      return res.status(409).json({ status: "error", error: "Admin password is already configured. Please log in." });
+    }
+    if (process.env.ANALYSIS_DISABLE_SETUP === "1") {
+      return res.status(403).json({ status: "error", error: "Setup is disabled. Set ANALYSIS_ADMIN_PASSWORD or ANALYSIS_ADMIN_PASSWORD_HASH on the server." });
+    }
+    const ip = clientIp(req);
+    const rec = getAttempts(ip);
+    if (Date.now() < rec.lockedUntil) {
+      return res.status(429).json({ status: "error", code: "LOCKED", error: "Too many attempts. Try again later.", retryAfterSec: Math.ceil((rec.lockedUntil - Date.now()) / 1e3) });
+    }
+    const body = req.body || {};
+    const password = typeof body.password === "string" ? body.password : "";
+    const confirm = typeof body.confirm === "string" ? body.confirm : "";
+    if (password.length < MIN_PASSWORD_LEN || password.length > MAX_PASSWORD_LEN) {
+      return res.status(400).json({ status: "error", error: `Password must be ${MIN_PASSWORD_LEN}\u2013${MAX_PASSWORD_LEN} characters.` });
+    }
+    if (password !== confirm) {
+      return res.status(400).json({ status: "error", error: "Password and confirmation do not match." });
+    }
+    const hashed = hashPassword(password);
+    const persisted = persistPasswordRecord(hashed);
+    cachedRecord = hashed;
+    const s = createSession();
+    setSessionCookie(res, req, s.token);
+    return res.json({ ...authPayload(s), persisted, message: "Admin password set (stored as a scrypt hash)." });
+  });
+  app2.post("/api/analysis/auth/login", (req, res) => {
+    const ip = clientIp(req);
+    const rec = getAttempts(ip);
+    const now = Date.now();
+    if (now < rec.lockedUntil) {
+      return res.status(429).json({
+        status: "error",
+        code: "LOCKED",
+        error: "Too many wrong attempts. This IP is temporarily locked.",
+        retryAfterSec: Math.ceil((rec.lockedUntil - now) / 1e3)
+      });
+    }
+    if (rec.windowCount >= 12) {
+      return res.status(429).json({ status: "error", code: "RATE_LIMITED", error: "Too many login requests. Wait a minute.", retryAfterSec: Math.ceil((rec.windowResetAt - now) / 1e3) });
+    }
+    rec.windowCount += 1;
+    const body = req.body || {};
+    const password = typeof body.password === "string" ? body.password.slice(0, MAX_PASSWORD_LEN) : "";
+    if (blogPasswordMatches(password)) {
+      rec.fails = 0;
+      const s2 = createSession();
+      setSessionCookie(res, req, s2.token);
+      return res.json(authPayload(s2));
+    }
+    const record = loadPasswordRecord();
+    if (!record) {
+      if (getBlogPassword) {
+        rec.fails += 1;
+        const left = Math.max(0, MAX_FAILED_ATTEMPTS - rec.fails);
+        if (rec.fails >= MAX_FAILED_ATTEMPTS) {
+          rec.lockedUntil = Date.now() + LOCKOUT_MS;
+          rec.fails = 0;
+          return res.status(429).json({ status: "error", code: "LOCKED", error: "5 wrong attempts \u2014 login locked for 15 minutes.", retryAfterSec: Math.ceil(LOCKOUT_MS / 1e3) });
+        }
+        return res.status(401).json({ status: "error", code: "WRONG_PASSWORD", error: "Wrong password.", attemptsLeft: left });
+      }
+      return res.status(409).json({ status: "error", code: "SETUP_REQUIRED", error: "No admin password configured yet. Use first-time setup." });
+    }
+    if (!password || !verifyPassword(password, record)) {
+      rec.fails += 1;
+      const left = Math.max(0, MAX_FAILED_ATTEMPTS - rec.fails);
+      if (rec.fails >= MAX_FAILED_ATTEMPTS) {
+        rec.lockedUntil = Date.now() + LOCKOUT_MS;
+        rec.fails = 0;
+        return res.status(429).json({
+          status: "error",
+          code: "LOCKED",
+          error: "5 wrong attempts \u2014 login locked for 15 minutes.",
+          retryAfterSec: Math.ceil(LOCKOUT_MS / 1e3)
+        });
+      }
+      return res.status(401).json({
+        status: "error",
+        code: "WRONG_PASSWORD",
+        error: "Wrong password.",
+        attemptsLeft: left
+      });
+    }
+    rec.fails = 0;
+    const s = createSession();
+    setSessionCookie(res, req, s.token);
+    return res.json(authPayload(s));
+  });
+  app2.post("/api/analysis/auth/logout", requireAnalysisAdmin, (req, res) => {
+    const s = requireAnalysisCsrf(req, res);
+    if (!s) return;
+    sessions.delete(s.token);
+    clearSessionCookie(res, req);
+    return res.json({ status: "success", message: "Logged out." });
+  });
+  app2.post("/api/analysis/auth/change-password", requireAnalysisAdmin, (req, res) => {
+    const s = requireAnalysisCsrf(req, res);
+    if (!s) return;
+    if (envManaged) {
+      return res.status(400).json({ status: "error", error: "Password is managed by server environment variables. Change ANALYSIS_ADMIN_PASSWORD / ANALYSIS_ADMIN_PASSWORD_HASH there." });
+    }
+    const record = loadPasswordRecord();
+    if (!record) {
+      return res.status(409).json({ status: "error", error: "No password configured. Use setup first." });
+    }
+    const body = req.body || {};
+    const current = typeof body.currentPassword === "string" ? body.currentPassword.slice(0, MAX_PASSWORD_LEN) : "";
+    const next = typeof body.newPassword === "string" ? body.newPassword : "";
+    const confirm = typeof body.confirm === "string" ? body.confirm : "";
+    if (!verifyPassword(current, record)) {
+      return res.status(401).json({ status: "error", code: "WRONG_PASSWORD", error: "Current password is wrong." });
+    }
+    if (next.length < MIN_PASSWORD_LEN || next.length > MAX_PASSWORD_LEN) {
+      return res.status(400).json({ status: "error", error: `New password must be ${MIN_PASSWORD_LEN}\u2013${MAX_PASSWORD_LEN} characters.` });
+    }
+    if (next !== confirm) {
+      return res.status(400).json({ status: "error", error: "New password and confirmation do not match." });
+    }
+    const hashed = hashPassword(next);
+    const persisted = persistPasswordRecord(hashed);
+    cachedRecord = hashed;
+    for (const [token, other] of sessions.entries()) {
+      if (token !== s.token) sessions.delete(token);
+    }
+    s.csrf = crypto.randomBytes(24).toString("hex");
+    s.lastActive = Date.now();
+    return res.json({ status: "success", persisted, csrfToken: s.csrf, expiresAt: sessionExpiresAt(s), message: "Password changed (scrypt hash). Other sessions were logged out." });
+  });
+}
+
+// server-analysis.ts
+var __dirname2 = path2.dirname(fileURLToPath2(import.meta.url));
+var ANALYSIS_ASSETS = [
+  { id: "btc-usdt", symbol: "BTC/USDT", name: "Bitcoin", nameBn: "\u09AC\u09BF\u099F\u0995\u09AF\u09BC\u09C7\u09A8", category: "crypto", binance: "BTCUSDT", basePrice: 67450, precision: 2, volatility: 45e-4 },
+  { id: "eth-usdt", symbol: "ETH/USDT", name: "Ethereum", nameBn: "\u0987\u09A5\u09C7\u09B0\u09BF\u09AF\u09BC\u09BE\u09AE", category: "crypto", binance: "ETHUSDT", basePrice: 3480, precision: 2, volatility: 5e-3 },
+  { id: "sol-usdt", symbol: "SOL/USDT", name: "Solana", nameBn: "\u09B8\u09CB\u09B2\u09BE\u09A8\u09BE", category: "crypto", binance: "SOLUSDT", basePrice: 178.5, precision: 2, volatility: 7e-3 },
+  { id: "bnb-usdt", symbol: "BNB/USDT", name: "BNB", nameBn: "\u09AC\u09BF\u098F\u09A8\u09AC\u09BF", category: "crypto", binance: "BNBUSDT", basePrice: 595.2, precision: 2, volatility: 4e-3 },
+  { id: "xrp-usdt", symbol: "XRP/USDT", name: "XRP", nameBn: "\u098F\u0995\u09CD\u09B8\u0986\u09B0\u09AA\u09BF", category: "crypto", binance: "XRPUSDT", basePrice: 0.624, precision: 4, volatility: 6e-3 },
+  { id: "eur-usd", symbol: "EUR/USD", name: "Euro / US Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/USD", basePrice: 1.0842, precision: 5, volatility: 9e-4 },
+  { id: "gbp-usd", symbol: "GBP/USD", name: "Pound / US Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/USD", basePrice: 1.2718, precision: 5, volatility: 11e-4 },
+  { id: "usd-jpy", symbol: "USD/JPY", name: "US Dollar / Yen", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "USD/JPY", basePrice: 151.42, precision: 3, volatility: 1e-3 },
+  { id: "xau-usd", symbol: "XAU/USD", name: "Gold", nameBn: "\u09B8\u09CD\u09AC\u09B0\u09CD\u09A3 (\u0997\u09CB\u09B2\u09CD\u09A1)", category: "forex", twelveData: "XAU/USD", basePrice: 2385.4, precision: 2, volatility: 22e-4 }
+];
+var SCAN_ASSET_IDS = ["btc-usdt", "eth-usdt", "sol-usdt", "eur-usd", "gbp-usd", "xau-usd"];
+var TIMEFRAMES = {
+  "5m": { ms: 5 * 6e4, binance: "5m", twelveData: "5min", label: "5 min" },
+  "15m": { ms: 15 * 6e4, binance: "15m", twelveData: "15min", label: "15 min" },
+  "1h": { ms: 60 * 6e4, binance: "1h", twelveData: "1h", label: "1 hour" },
+  "4h": { ms: 4 * 60 * 6e4, binance: "4h", twelveData: "4h", label: "4 hours" },
+  "1d": { ms: 24 * 60 * 6e4, binance: "1d", twelveData: "1day", label: "1 day" },
+  // Internal only (higher-timeframe confluence for the 1d view; not in the UI list)
+  "1w": { ms: 7 * 24 * 60 * 6e4, binance: "1w", twelveData: "1week", label: "1 week" }
+};
+var HTF_MAP = {
+  "5m": "15m",
+  "15m": "1h",
+  "1h": "4h",
+  "4h": "1d",
+  "1d": "1w",
+  "1w": null
+};
+var CANDLE_COUNT = 300;
+var CHART_CANDLES = 180;
+var CACHE_TTL_MS = 3 * 6e4;
+var FORCE_MIN_AGE_MS = 3e4;
+function hashSeed(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function mulberry32(seed) {
+  let a = seed;
+  return () => {
+    a |= 0;
+    a = a + 1831565813 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function round(value, precision) {
+  const f = Math.pow(10, precision);
+  return Math.round(value * f) / f;
+}
+async function fetchWithTimeout(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+var liveFetchBlockedUntil = 0;
+function parseBinanceKlines(raw) {
+  if (!Array.isArray(raw)) return null;
+  const candles = [];
+  for (const k of raw) {
+    if (!Array.isArray(k) || k.length < 6) continue;
+    const time = Number(k[0]);
+    const open = Number(k[1]);
+    const high = Number(k[2]);
+    const low = Number(k[3]);
+    const close = Number(k[4]);
+    const volume = Number(k[5]);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0 });
+  }
+  return candles.length >= 60 ? candles : null;
+}
+function parseTwelveData(json) {
+  const values = json?.values;
+  if (!Array.isArray(values)) return null;
+  const candles = [];
+  for (const v of values) {
+    const time = Date.parse(String(v.datetime) + "Z");
+    const open = Number(v.open);
+    const high = Number(v.high);
+    const low = Number(v.low);
+    const close = Number(v.close);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: Number(v.volume) || 0 });
+  }
+  candles.sort((a, b) => a.time - b.time);
+  return candles.length >= 60 ? candles : null;
+}
+function simulateCandles(asset, tfKey) {
+  const tf = TIMEFRAMES[tfKey];
+  const bucket = Math.floor(Date.now() / (5 * 6e4));
+  const rand = mulberry32(hashSeed(`${asset.id}|${tfKey}|${bucket}`));
+  const endTime = Math.floor(Date.now() / tf.ms) * tf.ms;
+  let price = asset.basePrice * (0.97 + rand() * 0.06);
+  let drift = (rand() - 0.5) * asset.volatility * 0.6;
+  const candles = [];
+  for (let i = 0; i < CANDLE_COUNT; i++) {
+    if (i % 55 === 0) drift = (rand() - 0.5) * asset.volatility * 0.7;
+    const vol = asset.volatility * (0.6 + rand() * 0.9);
+    const open = price;
+    const move = drift + (rand() - 0.5) * 2 * vol;
+    const close = Math.max(open * (1 + move), asset.basePrice * 0.2);
+    const wick = vol * (0.3 + rand() * 0.8);
+    const high = Math.max(open, close) * (1 + wick * rand());
+    const low = Math.min(open, close) * (1 - wick * rand());
+    const time = endTime - (CANDLE_COUNT - 1 - i) * tf.ms;
+    candles.push({
+      time,
+      open: round(open, asset.precision + 2),
+      high: round(high, asset.precision + 2),
+      low: round(low, asset.precision + 2),
+      close: round(close, asset.precision + 2),
+      volume: Math.round(100 + rand() * 900)
+    });
+    price = close;
+  }
+  return candles;
+}
+var candleCache = /* @__PURE__ */ new Map();
+var CANDLE_CACHE_TTL_MS = 6e4;
+async function fetchCandles(asset, tfKey) {
+  const key = `${asset.id}|${tfKey}`;
+  const hit = candleCache.get(key);
+  if (hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS) return hit.result;
+  const result = await fetchCandlesLive(asset, tfKey);
+  candleCache.set(key, { result, at: Date.now() });
+  return result;
+}
+function cachedCandlesOnly(asset, tfKey) {
+  const hit = candleCache.get(`${asset.id}|${tfKey}`);
+  return hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS ? hit.result.candles : null;
+}
+async function fetchCandlesLive(asset, tfKey) {
+  const tf = TIMEFRAMES[tfKey];
+  if (Date.now() < liveFetchBlockedUntil) {
+    return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "live-unreachable" };
+  }
+  if (asset.category === "crypto" && asset.binance) {
+    const hosts = ["https://api.binance.com", "https://data-api.binance.vision"];
+    for (const host of hosts) {
+      try {
+        const res = await fetchWithTimeout(
+          `${host}/api/v3/klines?symbol=${asset.binance}&interval=${tf.binance}&limit=${CANDLE_COUNT}`,
+          4500
+        );
+        if (res.ok) {
+          const parsed = parseBinanceKlines(await res.json());
+          if (parsed) return { candles: parsed, dataSource: "live" };
+        }
+      } catch {
+      }
+    }
+    liveFetchBlockedUntil = Date.now() + 10 * 6e4;
+    return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "live-unreachable" };
+  }
+  const twelveKey = process.env.TWELVE_DATA_API_KEY;
+  if (asset.twelveData && twelveKey) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+        6e3
+      );
+      if (res.ok) {
+        const parsed = parseTwelveData(await res.json());
+        if (parsed) return { candles: parsed, dataSource: "live" };
+      }
+    } catch {
+    }
+    return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "live-unreachable" };
+  }
+  return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "forex-key-missing" };
+}
+function last(arr) {
+  for (let i = arr.length - 1; i >= 0; i--) {
+    if (arr[i] !== null && arr[i] !== void 0) return arr[i];
+  }
+  return null;
+}
+function detectPattern(candles) {
+  const n = candles.length;
+  if (n < 3) return null;
+  const c = candles[n - 1];
+  const p = candles[n - 2];
+  const body = Math.abs(c.close - c.open);
+  const range = c.high - c.low;
+  if (range <= 0) return null;
+  const upperWick = c.high - Math.max(c.open, c.close);
+  const lowerWick = Math.min(c.open, c.close) - c.low;
+  const pBody = Math.abs(p.close - p.open);
+  const bullishC = c.close > c.open;
+  const bearishC = c.close < c.open;
+  const bullishP = p.close > p.open;
+  const bearishP = p.close < p.open;
+  if (bullishC && bearishP && c.close >= p.open && c.open <= p.close && body > pBody * 1.05) {
+    return { id: "bullish-engulfing", nameEn: "Bullish Engulfing", nameBn: "\u09AC\u09C1\u09B2\u09BF\u09B6 \u098F\u09A8\u0997\u09BE\u09B2\u09AB\u09BF\u0982", bias: "BULLISH" };
+  }
+  if (bearishC && bullishP && c.open >= p.close && c.close <= p.open && body > pBody * 1.05) {
+    return { id: "bearish-engulfing", nameEn: "Bearish Engulfing", nameBn: "\u09AC\u09C7\u09AF\u09BC\u09BE\u09B0\u09BF\u09B6 \u098F\u09A8\u0997\u09BE\u09B2\u09AB\u09BF\u0982", bias: "BEARISH" };
+  }
+  if (lowerWick >= body * 2 && upperWick <= body * 0.8 && body / range < 0.4) {
+    return { id: "hammer", nameEn: "Hammer / Bullish Pin Bar", nameBn: "\u09B9\u09CD\u09AF\u09BE\u09AE\u09BE\u09B0 / \u09AC\u09C1\u09B2\u09BF\u09B6 \u09AA\u09BF\u09A8 \u09AC\u09BE\u09B0", bias: "BULLISH" };
+  }
+  if (upperWick >= body * 2 && lowerWick <= body * 0.8 && body / range < 0.4) {
+    return { id: "shooting-star", nameEn: "Shooting Star / Bearish Pin Bar", nameBn: "\u09B6\u09C1\u099F\u09BF\u0982 \u09B8\u09CD\u099F\u09BE\u09B0 / \u09AC\u09C7\u09AF\u09BC\u09BE\u09B0\u09BF\u09B6 \u09AA\u09BF\u09A8 \u09AC\u09BE\u09B0", bias: "BEARISH" };
+  }
+  if (body / range < 0.12) {
+    return { id: "doji", nameEn: "Doji (indecision)", nameBn: "\u09A6\u09CB\u099C\u09BF (\u09A6\u09CD\u09AC\u09BF\u09A7\u09BE)", bias: "NEUTRAL" };
+  }
+  return null;
+}
+function detectRegime(bbUpper, bbMiddle, bbLower, adx) {
+  const widths = [];
+  const n = bbUpper.length;
+  for (let i = Math.max(0, n - 100); i < n; i++) {
+    const u = bbUpper[i], m = bbMiddle[i], l = bbLower[i];
+    if (u != null && m != null && l != null && m > 0) widths.push((u - l) / m);
+  }
+  let bbWidthPct = null;
+  if (widths.length >= 20) {
+    const latest = widths[widths.length - 1];
+    const below = widths.filter((w) => w <= latest).length;
+    bbWidthPct = Math.round(below / widths.length * 100);
+  }
+  let regime = "RANGING";
+  if (bbWidthPct != null && bbWidthPct >= 80) regime = "VOLATILE";
+  else if (adx != null && adx >= 25) regime = "TRENDING";
+  return { regime, bbWidthPct };
+}
+function computeFib(candles, precision) {
+  const win = candles.slice(-120);
+  if (win.length < 40) return null;
+  let hiIdx = 0, loIdx = 0;
+  for (let i = 1; i < win.length; i++) {
+    if (win[i].high > win[hiIdx].high) hiIdx = i;
+    if (win[i].low < win[loIdx].low) loIdx = i;
+  }
+  const swingHigh = win[hiIdx].high;
+  const swingLow = win[loIdx].low;
+  const range = swingHigh - swingLow;
+  if (range <= 0 || hiIdx === loIdx) return null;
+  const direction = loIdx < hiIdx ? "UP" : "DOWN";
+  const ratios = [0.236, 0.382, 0.5, 0.618, 0.786];
+  const levels = ratios.map((ratio) => ({
+    ratio,
+    price: round(direction === "UP" ? swingHigh - ratio * range : swingLow + ratio * range, precision)
+  }));
+  return { swingHigh: round(swingHigh, precision), swingLow: round(swingLow, precision), direction, levels };
+}
+function currentSession(now = /* @__PURE__ */ new Date()) {
+  const h = now.getUTCHours() + now.getUTCMinutes() / 60;
+  const within = (start2, end) => start2 <= end ? h >= start2 && h < end : h >= start2 || h < end;
+  const sydney = within(22, 7);
+  const tokyo = within(0, 9);
+  const london = within(8, 17);
+  const ny = within(13, 22);
+  const base = (nameEn, nameBn, overlap, quality, noteEn, noteBn) => ({ nameEn, nameBn, overlap, quality, noteEn, noteBn });
+  if (london && ny) {
+    return base(
+      "London + New York Overlap",
+      "\u09B2\u09A8\u09CD\u09A1\u09A8 + \u09A8\u09BF\u0989 \u0987\u09DF\u09B0\u09CD\u0995 \u0993\u09AD\u09BE\u09B0\u09B2\u09CD\u09AF\u09BE\u09AA",
+      true,
+      "HIGH",
+      "Peak institutional liquidity \u2014 tightest spreads and the most reliable moves of the day.",
+      "\u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09AA\u09CD\u09B0\u09BE\u09A4\u09BF\u09B7\u09CD\u09A0\u09BE\u09A8\u09BF\u0995 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u2014 \u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09B8\u09AC\u099A\u09C7\u09AF\u09BC\u09C7 \u0995\u09AE \u098F\u09AC\u0982 \u09A6\u09BF\u09A8\u09C7\u09B0 \u09B8\u09AC\u099A\u09C7\u09AF\u09BC\u09C7 \u09A8\u09BF\u09B0\u09CD\u09AD\u09B0\u09AF\u09CB\u0997\u09CD\u09AF \u09AE\u09C1\u09AD\u0964"
+    );
+  }
+  if (tokyo && london) {
+    return base(
+      "Tokyo + London Overlap",
+      "\u099F\u09CB\u0995\u09BF\u0993 + \u09B2\u09A8\u09CD\u09A1\u09A8 \u0993\u09AD\u09BE\u09B0\u09B2\u09CD\u09AF\u09BE\u09AA",
+      true,
+      "MEDIUM",
+      "Asian\u2013European handover \u2014 frequent breakouts from the Asian range.",
+      "\u098F\u09B6\u09BF\u09AF\u09BC\u09BE\u2013\u0987\u0989\u09B0\u09CB\u09AA \u09B9\u09B8\u09CD\u09A4\u09BE\u09A8\u09CD\u09A4\u09B0 \u2014 \u098F\u09B6\u09BF\u09DF\u09BE\u09A8 \u09B0\u09C7\u099E\u09CD\u099C \u09A5\u09C7\u0995\u09C7 \u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F \u0998\u09A8 \u0998\u09A8 \u09B9\u09DF\u0964"
+    );
+  }
+  if (london) {
+    return base(
+      "London Session",
+      "\u09B2\u09A8\u09CD\u09A1\u09A8 \u09B8\u09C7\u09B6\u09A8",
+      false,
+      "HIGH",
+      "European liquidity is dominant \u2014 strong, sustained directional moves.",
+      "\u0987\u0989\u09B0\u09CB\u09AA\u09BF\u09DF\u09BE\u09A8 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u09AA\u09CD\u09B0\u09A7\u09BE\u09A8 \u2014 \u09B6\u0995\u09CD\u09A4\u09BF\u09B6\u09BE\u09B2\u09C0 \u0993 \u099F\u09C7\u0995\u09B8\u0987 \u09A6\u09BF\u0995\u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6\u0995 \u09AE\u09C1\u09AD\u0964"
+    );
+  }
+  if (ny) {
+    return base(
+      "New York Session",
+      "\u09A8\u09BF\u0989 \u0987\u09DF\u09B0\u09CD\u0995 \u09B8\u09C7\u09B6\u09A8",
+      false,
+      "MEDIUM",
+      "US liquidity active \u2014 watch for news-driven spikes around the open.",
+      "\u0987\u0989\u098F\u09B8 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u09B8\u0995\u09CD\u09B0\u09BF\u09DF \u2014 \u0993\u09AA\u09C7\u09A8\u09C7\u09B0 \u09B8\u09AE\u09AF\u09BC \u09A8\u09BF\u0989\u099C-\u099A\u09BE\u09B2\u09BF\u09A4 \u09B8\u09CD\u09AA\u09BE\u0987\u0995\u09C7\u09B0 \u09AA\u09CD\u09B0\u09A4\u09BF \u09B2\u0995\u09CD\u09B7\u09CD\u09AF \u09B0\u09BE\u0996\u09C1\u09A8\u0964"
+    );
+  }
+  if (tokyo) {
+    return base(
+      "Tokyo Session",
+      "\u099F\u09CB\u0995\u09BF\u0993 \u09B8\u09C7\u09B6\u09A8",
+      false,
+      "MEDIUM",
+      "Asian session \u2014 ranges are common; JPY and AUD pairs are most active.",
+      "\u098F\u09B6\u09BF\u09DF\u09BE\u09A8 \u09B8\u09C7\u09B6\u09A8 \u2014 \u09B0\u09C7\u099E\u09CD\u099C \u09B8\u09BE\u09A7\u09BE\u09B0\u09A3; JPY \u0993 AUD \u09AA\u09C7\u09DF\u09BE\u09B0 \u09B8\u09AC\u099A\u09C7\u09AF\u09BC\u09C7 \u09B8\u0995\u09CD\u09B0\u09BF\u09DF\u0964"
+    );
+  }
+  if (sydney) {
+    return base(
+      "Sydney Session",
+      "\u09B8\u09BF\u09A1\u09A8\u09BF \u09B8\u09C7\u09B6\u09A8",
+      false,
+      "LOW",
+      "Early Pacific hours \u2014 thinner liquidity, wider spreads; trade smaller.",
+      "\u09AA\u09CD\u09AF\u09BE\u09B8\u09BF\u09AB\u09BF\u0995\u09C7\u09B0 \u09B6\u09C1\u09B0\u09C1\u09B0 \u09B8\u09AE\u09AF\u09BC \u2014 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u0995\u09AE, \u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09AC\u09C7\u09B6\u09BF; \u099B\u09CB\u099F \u09B8\u09BE\u0987\u099C\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09C1\u09A8\u0964"
+    );
+  }
+  return base(
+    "Off-hours / Quiet",
+    "\u0985\u09AB-\u0986\u0993\u09AF\u09BC\u09BE\u09B0 / \u09B6\u09BE\u09A8\u09CD\u09A4",
+    false,
+    "LOW",
+    "Between major sessions \u2014 liquidity is thin; signals are less reliable.",
+    "\u09AA\u09CD\u09B0\u09A7\u09BE\u09A8 \u09B8\u09C7\u09B6\u09A8\u0997\u09C1\u09B2\u09CB\u09B0 \u09AE\u09BE\u099D\u09C7 \u2014 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u0995\u09AE; \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u0995\u09AE \u09A8\u09BF\u09B0\u09CD\u09AD\u09B0\u09AF\u09CB\u0997\u09CD\u09AF\u0964"
+  );
+}
+function buildSnapshot(candles, precision, htf) {
+  const closes = candles.map((c) => c.close);
+  const price = closes[closes.length - 1];
+  const prev = closes[Math.max(0, closes.length - 25)];
+  const rsiArr = calculateRSI(candles, 14);
+  const macdRes = calculateMACD(candles);
+  const bb = calculateBollingerBands(candles, 20, 2);
+  const atrArr = calculateATR(candles, 14);
+  const adxRes = calculateADX(candles, 14);
+  const ema20 = last(calculateEMA(candles, 20));
+  const ema50 = last(calculateEMA(candles, 50));
+  const ema200 = last(calculateEMA(candles, 200));
+  let volumeRatio = null;
+  if (candles.length >= 22) {
+    const recent = candles.slice(-21, -1);
+    const avgVol = recent.reduce((s, k) => s + (k.volume || 0), 0) / recent.length;
+    const lastVol = candles[candles.length - 1].volume || 0;
+    if (avgVol > 0 && lastVol > 0) volumeRatio = lastVol / avgVol;
+  }
+  const hist = last(macdRes.histogram);
+  let histPrev = null;
+  for (let i = macdRes.histogram.length - 2; i >= 0; i--) {
+    if (macdRes.histogram[i] !== null) {
+      histPrev = macdRes.histogram[i];
+      break;
+    }
+  }
+  let trend = "MIXED";
+  if (ema20 !== null && ema50 !== null && ema200 !== null) {
+    if (ema20 > ema50 && ema50 > ema200) trend = "UP";
+    else if (ema20 < ema50 && ema50 < ema200) trend = "DOWN";
+  }
+  const adxVal = last(adxRes.adx);
+  const { regime, bbWidthPct } = detectRegime(bb.upper, bb.middle, bb.lower, adxVal);
+  return {
+    price,
+    changePct: prev > 0 ? (price - prev) / prev * 100 : 0,
+    rsi: last(rsiArr),
+    macd: last(macdRes.macd),
+    macdSignal: last(macdRes.signal),
+    macdHist: hist,
+    macdHistPrev: histPrev,
+    ema20,
+    ema50,
+    ema200,
+    atr: last(atrArr),
+    bbUpper: last(bb.upper),
+    bbMiddle: last(bb.middle),
+    bbLower: last(bb.lower),
+    trend,
+    levels: detectKeyLevels(candles.slice(-160)),
+    adx: adxVal,
+    plusDI: last(adxRes.plusDI),
+    minusDI: last(adxRes.minusDI),
+    volumeRatio,
+    pattern: detectPattern(candles),
+    htf: htf ?? null,
+    regime,
+    bbWidthPct,
+    session: currentSession(),
+    fib: computeFib(candles, precision)
+  };
+}
+async function readHigherTimeframe(asset, tfKey) {
+  const htfKey = HTF_MAP[tfKey];
+  if (!htfKey) return null;
+  try {
+    const { candles } = await fetchCandles(asset, htfKey);
+    if (candles.length < 60) return null;
+    const ema20 = last(calculateEMA(candles, 20));
+    const ema50 = last(calculateEMA(candles, 50));
+    const price = candles[candles.length - 1].close;
+    let trend = "MIXED";
+    if (ema20 !== null && ema50 !== null) {
+      if (ema20 > ema50 && price > ema20) trend = "UP";
+      else if (ema20 < ema50 && price < ema20) trend = "DOWN";
+    }
+    const rsi = last(calculateRSI(candles, 14));
+    return { timeframe: htfKey, trend, rsi };
+  } catch {
+    return null;
+  }
+}
+function managementPlan(signal, regime, slBasis) {
+  if (signal === "NEUTRAL") {
+    return {
+      managementEn: "No position. Wait for a clearer setup; re-check after the next auto-scan.",
+      managementBn: "\u0995\u09CB\u09A8\u09CB \u09AA\u099C\u09BF\u09B6\u09A8 \u09A8\u09AF\u09BC\u0964 \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u09B8\u09C7\u099F\u0986\u09AA\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8; \u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 \u0985\u099F\u09CB-\u09B8\u09CD\u0995\u09CD\u09AF\u09BE\u09A8\u09C7 \u0986\u09AC\u09BE\u09B0 \u09A6\u09C7\u0996\u09C1\u09A8\u0964"
+    };
+  }
+  const regimeEn = regime === "TRENDING" ? "Trending regime: let the runner ride to TP2 and trail behind EMA20." : regime === "VOLATILE" ? "High-volatility regime: use a smaller position size and respect the wider stop." : "Range-bound regime: take partial profits earlier and avoid overstaying the move.";
+  const regimeBn = regime === "TRENDING" ? "\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09BF\u0982 \u09B0\u09C7\u099C\u09BF\u09AE: \u09AC\u09BE\u0995\u09BF \u09AA\u099C\u09BF\u09B6\u09A8 TP2 \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u099A\u09BE\u09B2\u09BE\u09A8 \u098F\u09AC\u0982 EMA20-\u098F\u09B0 \u09AA\u09C7\u099B\u09A8\u09C7 \u099F\u09CD\u09B0\u09C7\u0987\u09B2 \u0995\u09B0\u09C1\u09A8\u0964" : regime === "VOLATILE" ? "\u0989\u099A\u09CD\u099A-\u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF \u09B0\u09C7\u099C\u09BF\u09AE: \u099B\u09CB\u099F \u09AA\u099C\u09BF\u09B6\u09A8 \u09B8\u09BE\u0987\u099C \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09C1\u09A8 \u098F\u09AC\u0982 \u09AA\u09CD\u09B0\u09B6\u09B8\u09CD\u09A4 \u09B8\u09CD\u099F\u09AA \u09AE\u09C7\u09A8\u09C7 \u099A\u09B2\u09C1\u09A8\u0964" : "\u09B0\u09C7\u099E\u09CD\u099C-\u09AC\u09BE\u0989\u09A8\u09CD\u09A1 \u09B0\u09C7\u099C\u09BF\u09AE: \u0986\u0997\u09C7 \u0986\u0982\u09B6\u09BF\u0995 \u09B2\u09BE\u09AD \u09A4\u09C1\u09B2\u09C1\u09A8 \u098F\u09AC\u0982 \u09AE\u09C1\u09AD\u09C7 \u09AC\u09C7\u09B6\u09BF \u09B8\u09AE\u09AF\u09BC \u09A5\u09BE\u0995\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964";
+  const slEn = slBasis === "STRUCTURE" ? "Stop is placed just beyond the nearest structure level (support/resistance) plus an ATR buffer." : "Stop is ATR-based (volatility-adjusted).";
+  const slBn = slBasis === "STRUCTURE" ? "\u09B8\u09CD\u099F\u09AA \u09A8\u09BF\u0995\u099F\u09A4\u09AE \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 \u09B2\u09C7\u09AD\u09C7\u09B2 (\u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F/\u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8)-\u098F\u09B0 \u09A0\u09BF\u0995 \u09AC\u09BE\u0987\u09B0\u09C7 ATR \u09AC\u09BE\u09AB\u09BE\u09B0\u09B8\u09B9 \u09B0\u09BE\u0996\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" : "\u09B8\u09CD\u099F\u09AA ATR-\u09AD\u09BF\u09A4\u09CD\u09A4\u09BF\u0995 (\u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF-\u09B8\u09AE\u09A8\u09CD\u09AC\u09BF\u09A4)\u0964";
+  return {
+    managementEn: `Risk only 1\u20132% of your account. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. ${slEn} ${regimeEn}`,
+    managementBn: `\u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09AF\u09BC\u0964 TP1-\u098F ~\u09EB\u09E6% \u09AA\u099C\u09BF\u09B6\u09A8 \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C7 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09A4\u09C7 (\u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8) \u0986\u09A8\u09C1\u09A8\u0964 \u09AC\u09BE\u0995\u09BF\u099F\u09BE TP2 \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u099A\u09BE\u09B2\u09BE\u09A8\u0964 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u0995\u0996\u09A8\u09CB \u09AC\u09BE\u09A1\u09BC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 ${slBn} ${regimeBn}`
+  };
+}
+function ruleBasedSuggestion(asset, snap, candles) {
+  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib } = snap;
+  const a = atr && atr > 0 ? atr : price * 4e-3;
+  const p = asset.precision;
+  let buy = 0;
+  let sell = 0;
+  const factors = [];
+  const addFactor = (side, weight, labelEn, labelBn) => {
+    factors.push({ side, weight, labelEn, labelBn });
+    if (side === "BUY") buy += weight;
+    else if (side === "SELL") sell += weight;
+  };
+  if (ema20 !== null && ema50 !== null && ema200 !== null) {
+    if (ema20 > ema50 && ema50 > ema200) {
+      addFactor("BUY", 2, "EMAs are stacked bullishly (20 > 50 > 200)", "EMA \u09AC\u09C1\u09B2\u09BF\u09B6\u09AD\u09BE\u09AC\u09C7 \u09B8\u09BE\u099C\u09BE\u09A8\u09CB (\u09E8\u09E6 > \u09EB\u09E6 > \u09E8\u09E6\u09E6)");
+    } else if (ema20 < ema50 && ema50 < ema200) {
+      addFactor("SELL", 2, "EMAs are stacked bearishly (20 < 50 < 200)", "EMA \u09AC\u09C7\u09AF\u09BC\u09BE\u09B0\u09BF\u09B6\u09AD\u09BE\u09AC\u09C7 \u09B8\u09BE\u099C\u09BE\u09A8\u09CB (\u09E8\u09E6 < \u09EB\u09E6 < \u09E8\u09E6\u09E6)");
+    } else {
+      addFactor("NEUTRAL", 0, "EMAs are mixed \u2014 no clear trend", "EMA \u09AE\u09BF\u09B6\u09CD\u09B0 \u2014 \u09B8\u09CD\u09AA\u09B7\u09CD\u099F \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09A8\u09C7\u0987");
+    }
+    if (price > ema200) addFactor("BUY", 1, "Price is above the 200 EMA (long-term bias up)", "\u09A6\u09BE\u09AE \u09E8\u09E6\u09E6 EMA-\u098F\u09B0 \u0989\u09AA\u09B0\u09C7 (\u09A6\u09C0\u09B0\u09CD\u0998\u09AE\u09C7\u09AF\u09BC\u09BE\u09A6\u09C0 \u099D\u09CB\u0981\u0995 \u098A\u09B0\u09CD\u09A7\u09CD\u09AC\u09AE\u09C1\u0996\u09C0)");
+    else addFactor("SELL", 1, "Price is below the 200 EMA (long-term bias down)", "\u09A6\u09BE\u09AE \u09E8\u09E6\u09E6 EMA-\u098F\u09B0 \u09A8\u09BF\u099A\u09C7 (\u09A6\u09C0\u09B0\u09CD\u0998\u09AE\u09C7\u09AF\u09BC\u09BE\u09A6\u09C0 \u099D\u09CB\u0981\u0995 \u09A8\u09BF\u09AE\u09CD\u09A8\u09AE\u09C1\u0996\u09C0)");
+  }
+  if (rsi !== null) {
+    if (rsi < 32) addFactor("BUY", 1, `RSI ${rsi.toFixed(1)} is near oversold`, `RSI ${rsi.toFixed(1)} \u0993\u09AD\u09BE\u09B0\u09B8\u09CB\u09B2\u09CD\u09A1\u09C7\u09B0 \u0995\u09BE\u099B\u09BE\u0995\u09BE\u099B\u09BF`);
+    else if (rsi > 68) addFactor("SELL", 1, `RSI ${rsi.toFixed(1)} is near overbought`, `RSI ${rsi.toFixed(1)} \u0993\u09AD\u09BE\u09B0\u09AC\u099F\u09C7\u09B0 \u0995\u09BE\u099B\u09BE\u0995\u09BE\u099B\u09BF`);
+    else addFactor("NEUTRAL", 0, `RSI ${rsi.toFixed(1)} is neutral`, `RSI ${rsi.toFixed(1)} \u09A8\u09BF\u09B0\u09AA\u09C7\u0995\u09CD\u09B7`);
+  }
+  if (macdHist !== null && macdHistPrev !== null) {
+    if (macdHist > 0 && macdHist >= macdHistPrev) addFactor("BUY", 1, "MACD momentum is positive and rising", "MACD \u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE \u09AA\u099C\u09BF\u099F\u09BF\u09AD \u0993 \u09AC\u09BE\u09A1\u09BC\u099B\u09C7");
+    else if (macdHist < 0 && macdHist <= macdHistPrev) addFactor("SELL", 1, "MACD momentum is negative and falling", "MACD \u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE \u09A8\u09C7\u0997\u09C7\u099F\u09BF\u09AD \u0993 \u0995\u09AE\u099B\u09C7");
+    else addFactor("NEUTRAL", 0, "MACD momentum is fading", "MACD \u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE \u09A6\u09C1\u09B0\u09CD\u09AC\u09B2 \u09B9\u099A\u09CD\u099B\u09C7");
+  }
+  if (bbLower !== null && bbUpper !== null) {
+    if (price <= bbLower * 1.001) addFactor("BUY", 1, "Price is testing the lower Bollinger Band", "\u09A6\u09BE\u09AE \u09B2\u09CB\u09AF\u09BC\u09BE\u09B0 \u09AC\u09B2\u09BF\u099E\u09CD\u099C\u09BE\u09B0 \u09AC\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u099B\u09C7");
+    else if (price >= bbUpper * 0.999) addFactor("SELL", 1, "Price is testing the upper Bollinger Band", "\u09A6\u09BE\u09AE \u0986\u09AA\u09BE\u09B0 \u09AC\u09B2\u09BF\u099E\u09CD\u099C\u09BE\u09B0 \u09AC\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u099B\u09C7");
+  }
+  const support = levels.filter((l) => l.type === "SUPPORT" && l.price < price).sort((x, y) => y.price - x.price)[0];
+  const resistance = levels.filter((l) => l.type === "RESISTANCE" && l.price > price).sort((x, y) => x.price - y.price)[0];
+  if (support && price - support.price <= a * 0.9) {
+    addFactor("BUY", 1, `Price is near support ${round(support.price, p)}`, `\u09A6\u09BE\u09AE \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F ${round(support.price, p)}-\u098F\u09B0 \u0995\u09BE\u099B\u09C7`);
+  }
+  if (resistance && resistance.price - price <= a * 0.9) {
+    addFactor("SELL", 1, `Price is near resistance ${round(resistance.price, p)}`, `\u09A6\u09BE\u09AE \u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 ${round(resistance.price, p)}-\u098F\u09B0 \u0995\u09BE\u099B\u09C7`);
+  }
+  if (adx !== null && plusDI !== null && minusDI !== null) {
+    if (adx >= 25) {
+      if (plusDI > minusDI) addFactor("BUY", 1, `ADX ${adx.toFixed(0)}: strong trend, buyers in control (+DI > -DI)`, `ADX ${adx.toFixed(0)}: \u09B6\u0995\u09CD\u09A4\u09BF\u09B6\u09BE\u09B2\u09C0 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1, \u0995\u09CD\u09B0\u09C7\u09A4\u09BE\u09A6\u09C7\u09B0 \u09A8\u09BF\u09AF\u09BC\u09A8\u09CD\u09A4\u09CD\u09B0\u09A3 (+DI > -DI)`);
+      else addFactor("SELL", 1, `ADX ${adx.toFixed(0)}: strong trend, sellers in control (-DI > +DI)`, `ADX ${adx.toFixed(0)}: \u09B6\u0995\u09CD\u09A4\u09BF\u09B6\u09BE\u09B2\u09C0 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1, \u09AC\u09BF\u0995\u09CD\u09B0\u09C7\u09A4\u09BE\u09A6\u09C7\u09B0 \u09A8\u09BF\u09AF\u09BC\u09A8\u09CD\u09A4\u09CD\u09B0\u09A3 (-DI > +DI)`);
+    } else if (adx < 18) {
+      addFactor("NEUTRAL", 0, `ADX ${adx.toFixed(0)}: choppy/range-bound market \u2014 signals are less reliable`, `ADX ${adx.toFixed(0)}: \u098F\u09B2\u09CB\u09AE\u09C7\u09B2\u09CB/\u09B0\u09C7\u099E\u09CD\u099C \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u2014 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u0995\u09AE \u09A8\u09BF\u09B0\u09CD\u09AD\u09B0\u09AF\u09CB\u0997\u09CD\u09AF`);
+    }
+  }
+  const lastCandle = candles[candles.length - 1];
+  if (volumeRatio !== null && volumeRatio >= 1.5 && lastCandle) {
+    if (lastCandle.close > lastCandle.open) addFactor("BUY", 1, `Volume spike (${volumeRatio.toFixed(1)}\xD7 average) on a bullish candle`, `\u09AC\u09C1\u09B2\u09BF\u09B6 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2\u09C7 \u09AD\u09B2\u09BF\u0989\u09AE \u09B8\u09CD\u09AA\u09BE\u0987\u0995 (\u0997\u09A1\u09BC\u09C7\u09B0 ${volumeRatio.toFixed(1)}\xD7)`);
+    else if (lastCandle.close < lastCandle.open) addFactor("SELL", 1, `Volume spike (${volumeRatio.toFixed(1)}\xD7 average) on a bearish candle`, `\u09AC\u09C7\u09AF\u09BC\u09BE\u09B0\u09BF\u09B6 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2\u09C7 \u09AD\u09B2\u09BF\u0989\u09AE \u09B8\u09CD\u09AA\u09BE\u0987\u0995 (\u0997\u09A1\u09BC\u09C7\u09B0 ${volumeRatio.toFixed(1)}\xD7)`);
+  }
+  if (pattern && pattern.bias !== "NEUTRAL") {
+    if (pattern.bias === "BULLISH") addFactor("BUY", 1, `Candlestick pattern: ${pattern.nameEn}`, `\u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2\u09B8\u09CD\u099F\u09BF\u0995 \u09AA\u09CD\u09AF\u09BE\u099F\u09BE\u09B0\u09CD\u09A8: ${pattern.nameBn}`);
+    else addFactor("SELL", 1, `Candlestick pattern: ${pattern.nameEn}`, `\u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2\u09B8\u09CD\u099F\u09BF\u0995 \u09AA\u09CD\u09AF\u09BE\u099F\u09BE\u09B0\u09CD\u09A8: ${pattern.nameBn}`);
+  }
+  if (fib) {
+    const golden = fib.levels.filter((l) => l.ratio === 0.5 || l.ratio === 0.618);
+    const near = golden.find((l) => Math.abs(l.price - price) <= 0.3 * a);
+    if (near) {
+      if (fib.direction === "UP") addFactor("BUY", 1, `Price is in the golden retracement zone (${near.ratio}) of the last up-swing`, `\u09A6\u09BE\u09AE \u09B6\u09C7\u09B7 \u098A\u09B0\u09CD\u09A7\u09CD\u09AC-\u09B8\u09C1\u0987\u0982\u09AF\u09BC\u09C7\u09B0 \u0997\u09CB\u09B2\u09CD\u09A1\u09C7\u09A8 \u09B0\u09BF\u099F\u09CD\u09B0\u09C7\u09B8\u09AE\u09C7\u09A8\u09CD\u099F \u099C\u09CB\u09A8\u09C7 (${near.ratio})`);
+      else addFactor("SELL", 1, `Price is in the golden retracement zone (${near.ratio}) of the last down-swing`, `\u09A6\u09BE\u09AE \u09B6\u09C7\u09B7 \u09A8\u09BF\u09AE\u09CD\u09A8-\u09B8\u09C1\u0987\u0982\u09AF\u09BC\u09C7\u09B0 \u0997\u09CB\u09B2\u09CD\u09A1\u09C7\u09A8 \u09B0\u09BF\u099F\u09CD\u09B0\u09C7\u09B8\u09AE\u09C7\u09A8\u09CD\u099F \u099C\u09CB\u09A8\u09C7 (${near.ratio})`);
+    }
+  }
+  let htfConflict = false;
+  if (htf && htf.trend !== "MIXED") {
+    if (htf.trend === "UP") addFactor("BUY", 1, `Higher timeframe (${htf.timeframe}) trend is UP \u2014 confluence`, `\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE (${htf.timeframe}) \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u098A\u09B0\u09CD\u09A7\u09CD\u09AC\u09AE\u09C1\u0996\u09C0 \u2014 \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09AF\u09BC\u09C7\u09A8\u09CD\u09B8`);
+    else addFactor("SELL", 1, `Higher timeframe (${htf.timeframe}) trend is DOWN \u2014 confluence`, `\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE (${htf.timeframe}) \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09A8\u09BF\u09AE\u09CD\u09A8\u09AE\u09C1\u0996\u09C0 \u2014 \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09AF\u09BC\u09C7\u09A8\u09CD\u09B8`);
+  }
+  const regimeLabelEn = regime === "TRENDING" ? "Trending" : regime === "VOLATILE" ? "High volatility" : "Range-bound";
+  const regimeLabelBn = regime === "TRENDING" ? "\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09BF\u0982" : regime === "VOLATILE" ? "\u0989\u099A\u09CD\u099A \u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF" : "\u09B0\u09C7\u099E\u09CD\u099C-\u09AC\u09BE\u0989\u09A8\u09CD\u09A1";
+  addFactor("NEUTRAL", 0, `Market regime: ${regimeLabelEn} (ADX ${adx != null ? adx.toFixed(0) : "n/a"}, BB-width ${snap.bbWidthPct != null ? snap.bbWidthPct + "th pct" : "n/a"})`, `\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09B0\u09C7\u099C\u09BF\u09AE: ${regimeLabelBn} (ADX ${adx != null ? adx.toFixed(0) : "n/a"}, BB-\u09AA\u09CD\u09B0\u09B8\u09CD\u09A5 ${snap.bbWidthPct != null ? snap.bbWidthPct + "%" : "n/a"})`);
+  addFactor("NEUTRAL", 0, `Session: ${session.nameEn} \u2014 liquidity ${session.quality}`, `\u09B8\u09C7\u09B6\u09A8: ${session.nameBn} \u2014 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF ${session.quality === "HIGH" ? "\u0989\u099A\u09CD\u099A" : session.quality === "MEDIUM" ? "\u09AE\u09BE\u099D\u09BE\u09B0\u09BF" : "\u0995\u09AE"}`);
+  const net = buy - sell;
+  let signal = "NEUTRAL";
+  let confidence = "low";
+  if (net >= 3) {
+    signal = "BUY";
+    confidence = net >= 6 ? "high" : "medium";
+  } else if (net <= -3) {
+    signal = "SELL";
+    confidence = net <= -6 ? "high" : "medium";
+  }
+  if (adx !== null && adx < 18 && signal !== "NEUTRAL") {
+    if (Math.abs(net) < 5) {
+      signal = "NEUTRAL";
+      confidence = "low";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `ADX ${adx.toFixed(0)} \u2014 market is choppy, standing aside`, labelBn: `ADX ${adx.toFixed(0)} \u2014 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u098F\u09B2\u09CB\u09AE\u09C7\u09B2\u09CB, \u099F\u09CD\u09B0\u09C7\u09A1 \u09A5\u09C7\u0995\u09C7 \u09AC\u09BF\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE \u09B9\u099A\u09CD\u099B\u09C7` });
+    } else if (confidence === "high") {
+      confidence = "medium";
+    }
+  }
+  if (htf && signal !== "NEUTRAL") {
+    const against = signal === "BUY" && htf.trend === "DOWN" || signal === "SELL" && htf.trend === "UP";
+    if (against) {
+      htfConflict = true;
+      if (Math.abs(net) < 6) {
+        signal = "NEUTRAL";
+        confidence = "low";
+        factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Signal conflicts with the ${htf.timeframe} trend \u2014 standing aside`, labelBn: `\u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 ${htf.timeframe} \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09C7\u09B0 \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4 \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A5\u09C7\u0995\u09C7 \u09AC\u09BF\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE \u09B9\u099A\u09CD\u099B\u09C7` });
+      } else {
+        confidence = confidence === "high" ? "medium" : "low";
+        factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Counter-trend vs ${htf.timeframe} \u2014 reduced confidence, extra caution`, labelBn: `${htf.timeframe} \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09C7\u09B0 \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4 \u099F\u09CD\u09B0\u09C7\u09A1 \u2014 \u0995\u09A8\u09AB\u09BF\u09A1\u09C7\u09A8\u09CD\u09B8 \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB, \u09AC\u09BE\u09A1\u09BC\u09A4\u09BF \u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE` });
+      }
+    }
+  }
+  if (rsi !== null) {
+    if (signal === "BUY" && rsi > 78) {
+      signal = "NEUTRAL";
+      confidence = "low";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `RSI ${rsi.toFixed(1)} is extremely overbought \u2014 chasing here is risky`, labelBn: `RSI ${rsi.toFixed(1)} \u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u0993\u09AD\u09BE\u09B0\u09AC\u099F \u2014 \u098F\u0996\u09A8 \u0995\u09C7\u09A8\u09BE \u099D\u09C1\u0981\u0995\u09BF\u09AA\u09C2\u09B0\u09CD\u09A3` });
+    } else if (signal === "SELL" && rsi < 22) {
+      signal = "NEUTRAL";
+      confidence = "low";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `RSI ${rsi.toFixed(1)} is extremely oversold \u2014 shorting here is risky`, labelBn: `RSI ${rsi.toFixed(1)} \u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u0993\u09AD\u09BE\u09B0\u09B8\u09CB\u09B2\u09CD\u09A1 \u2014 \u098F\u0996\u09A8 \u09AC\u09C7\u099A\u09BE \u099D\u09C1\u0981\u0995\u09BF\u09AA\u09C2\u09B0\u09CD\u09A3` });
+    }
+  }
+  const score = Math.max(0, Math.min(100, Math.round(50 + net / 10 * 50)));
+  const topFactors = (side) => factors.filter((f) => f.side === side).sort((x, y) => y.weight - x.weight);
+  const reasonEn = signal === "NEUTRAL" ? `Signals are mixed on ${asset.symbol} (${factors.slice(0, 3).map((f) => f.labelEn).join("; ")}). No high-quality setup right now \u2014 waiting is the better trade.` : `${signal} case on ${asset.symbol}: ${topFactors(signal).slice(0, 5).map((f) => f.labelEn).join("; ")}. Levels are volatility- and structure-adjusted; risk only 1\u20132% of your account.${htfConflict ? " Counter-trend trade: be extra careful." : ""}`;
+  const reasonBn = signal === "NEUTRAL" ? `${asset.symbol}-\u098F \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09AE\u09BF\u09B6\u09CD\u09B0 (${factors.slice(0, 3).map((f) => f.labelBn).join("; ")})\u0964 \u098F\u0996\u09A8 \u0995\u09CB\u09A8\u09CB \u0989\u099A\u09CD\u099A\u09AE\u09BE\u09A8\u09C7\u09B0 \u09B8\u09C7\u099F\u0986\u09AA \u09A8\u09C7\u0987 \u2014 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09BE\u0987 \u09AD\u09BE\u09B2\u09CB \u099F\u09CD\u09B0\u09C7\u09A1\u0964` : `${asset.symbol}-\u098F ${signal === "BUY" ? "\u0995\u09C7\u09A8\u09BE\u09B0 (BUY)" : "\u09AC\u09C7\u099A\u09BE\u09B0 (SELL)"} \u09AA\u0995\u09CD\u09B7\u09C7 \u09AF\u09C1\u0995\u09CD\u09A4\u09BF: ${topFactors(signal).slice(0, 5).map((f) => f.labelBn).join("; ")}\u0964 \u09B2\u09C7\u09AD\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF \u0993 \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0-\u09B8\u09AE\u09A8\u09CD\u09AC\u09BF\u09A4; \u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964${htfConflict ? " \u098F\u099F\u09BF \u0995\u09BE\u0989\u09A8\u09CD\u099F\u09BE\u09B0-\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u099F\u09CD\u09B0\u09C7\u09A1: \u09AC\u09BE\u09A1\u09BC\u09A4\u09BF \u09B8\u09A4\u09B0\u09CD\u0995 \u09A5\u09BE\u0995\u09C1\u09A8\u0964" : ""}`;
+  if (signal === "NEUTRAL") {
+    return {
+      signal,
+      confidence,
+      score,
+      entryLow: null,
+      entryHigh: null,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      riskReward: null,
+      reasonEn,
+      reasonBn,
+      factors,
+      rr2: null,
+      ...managementPlan(signal, regime, "ATR")
+    };
+  }
+  const slMult = regime === "VOLATILE" ? 2 : regime === "RANGING" ? 1.2 : 1.5;
+  const tp1R = regime === "RANGING" ? 1.6 : regime === "VOLATILE" ? 1.8 : 2;
+  const tp2R = regime === "TRENDING" ? 3.5 : regime === "VOLATILE" ? 3 : 2.5;
+  const entryMid = price;
+  let risk = slMult * a;
+  let slBasis = "ATR";
+  if (signal === "BUY" && support) {
+    const dist = entryMid - support.price;
+    if (dist >= 0.4 * a && dist <= 2.2 * a) {
+      const structRisk = dist + 0.25 * a;
+      if (structRisk >= 0.9 * a && structRisk <= 2.5 * a) {
+        risk = structRisk;
+        slBasis = "STRUCTURE";
+      }
+    }
+  } else if (signal === "SELL" && resistance) {
+    const dist = resistance.price - entryMid;
+    if (dist >= 0.4 * a && dist <= 2.2 * a) {
+      const structRisk = dist + 0.25 * a;
+      if (structRisk >= 0.9 * a && structRisk <= 2.5 * a) {
+        risk = structRisk;
+        slBasis = "STRUCTURE";
+      }
+    }
+  }
+  const entryLow = signal === "BUY" ? price - 0.35 * a : price - 0.15 * a;
+  const entryHigh = signal === "BUY" ? price + 0.15 * a : price + 0.35 * a;
+  const stopLoss = signal === "BUY" ? entryMid - risk : entryMid + risk;
+  const tp1 = signal === "BUY" ? entryMid + tp1R * risk : entryMid - tp1R * risk;
+  const tp2 = signal === "BUY" ? entryMid + tp2R * risk : entryMid - tp2R * risk;
+  return {
+    signal,
+    confidence,
+    score,
+    entryLow: round(entryLow, p),
+    entryHigh: round(entryHigh, p),
+    stopLoss: round(stopLoss, p),
+    takeProfit1: round(tp1, p),
+    takeProfit2: round(tp2, p),
+    riskReward: Number(tp1R.toFixed(2)),
+    reasonEn,
+    reasonBn,
+    factors,
+    rr2: Number(tp2R.toFixed(2)),
+    ...managementPlan(signal, regime, slBasis)
+  };
+}
+var geminiClient = null;
+var geminiInitTried = false;
+function getGeminiClient() {
+  if (!geminiInitTried) {
+    geminiInitTried = true;
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        geminiClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      } catch {
+        geminiClient = null;
+      }
+    }
+  }
+  return geminiClient;
+}
+function validSuggestion(s, snap, asset) {
+  if (!s || !["BUY", "SELL", "NEUTRAL"].includes(s.signal)) return false;
+  if (!["low", "medium", "high"].includes(s.confidence)) return false;
+  if (typeof s.reasonEn !== "string" || typeof s.reasonBn !== "string") return false;
+  if (snap.rsi !== null) {
+    if (s.signal === "BUY" && snap.rsi > 78) return false;
+    if (s.signal === "SELL" && snap.rsi < 22) return false;
+  }
+  if (snap.htf && snap.htf.trend !== "MIXED") {
+    if (s.signal === "BUY" && snap.htf.trend === "DOWN" && s.confidence === "high") return false;
+    if (s.signal === "SELL" && snap.htf.trend === "UP" && s.confidence === "high") return false;
+  }
+  if (s.signal === "NEUTRAL") return true;
+  const nums = [s.entryLow, s.entryHigh, s.stopLoss, s.takeProfit1, s.takeProfit2, s.riskReward];
+  if (!nums.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) return false;
+  const a = snap.atr && snap.atr > 0 ? snap.atr : snap.price * 4e-3;
+  const mid = (s.entryLow + s.entryHigh) / 2;
+  if (Math.abs(mid - snap.price) > 4 * a) return false;
+  if (s.entryLow > s.entryHigh) return false;
+  if (s.riskReward < 0.5 || s.riskReward > 10) return false;
+  if (s.signal === "BUY") {
+    return s.stopLoss < mid && s.takeProfit1 > mid && s.takeProfit2 > mid;
+  }
+  return s.stopLoss > mid && s.takeProfit1 < mid && s.takeProfit2 < mid;
+}
+async function geminiSuggestion(asset, tfKey, snap, candles, fallback) {
+  const client = getGeminiClient();
+  if (!client) return { suggestion: fallback, engine: "rules" };
+  const p = asset.precision;
+  const prompt = `You are a disciplined technical analyst for the Tradebd educational platform.
+Analyze this market snapshot and produce ONE trade suggestion. Prefer NEUTRAL when signals conflict \u2014 never force a trade.
+
+Asset: ${asset.symbol} (${asset.category})
+Timeframe: ${TIMEFRAMES[tfKey].label}
+Last price: ${round(snap.price, p)}
+24-candle change: ${snap.changePct.toFixed(2)}%
+RSI(14): ${snap.rsi?.toFixed(2) ?? "n/a"}
+MACD(12,26,9): line ${snap.macd?.toFixed(6) ?? "n/a"}, signal ${snap.macdSignal?.toFixed(6) ?? "n/a"}, histogram ${snap.macdHist?.toFixed(6) ?? "n/a"} (prev ${snap.macdHistPrev?.toFixed(6) ?? "n/a"})
+EMA20: ${snap.ema20?.toFixed(p) ?? "n/a"}, EMA50: ${snap.ema50?.toFixed(p) ?? "n/a"}, EMA200: ${snap.ema200?.toFixed(p) ?? "n/a"}
+Bollinger(20,2): upper ${snap.bbUpper?.toFixed(p) ?? "n/a"}, middle ${snap.bbMiddle?.toFixed(p) ?? "n/a"}, lower ${snap.bbLower?.toFixed(p) ?? "n/a"}
+ATR(14): ${snap.atr?.toFixed(6) ?? "n/a"}
+EMA trend: ${snap.trend}
+ADX(14): ${snap.adx?.toFixed(1) ?? "n/a"} (+DI ${snap.plusDI?.toFixed(1) ?? "n/a"}, -DI ${snap.minusDI?.toFixed(1) ?? "n/a"})
+Volume ratio (last vs 20-avg): ${snap.volumeRatio?.toFixed(2) ?? "n/a"}
+Candlestick pattern: ${snap.pattern ? `${snap.pattern.nameEn} (${snap.pattern.bias})` : "none"}
+Higher timeframe (${snap.htf?.timeframe ?? "n/a"}): trend ${snap.htf?.trend ?? "n/a"}, RSI ${snap.htf?.rsi?.toFixed(1) ?? "n/a"}
+Support/Resistance: ${snap.levels.map((l) => `${l.type} ${round(l.price, p)} (strength ${l.strength})`).join(", ") || "none detected"}
+Market regime: ${snap.regime} (BB-width percentile ${snap.bbWidthPct ?? "n/a"})
+Trading session: ${snap.session.nameEn} (liquidity ${snap.session.quality})
+Fibonacci (${snap.fib ? snap.fib.direction + " swing " + snap.fib.swingLow + "\u2192" + snap.fib.swingHigh : "n/a"}): ${snap.fib ? snap.fib.levels.map((l) => `${l.ratio}=${l.price}`).join(", ") : "n/a"}
+Last 20 closes: ${candles.slice(-20).map((c) => round(c.close, p)).join(", ")}
+
+Rules:
+- Entry zone must be near the last price (within ~2 ATR). Stop-loss distance should be roughly 1\u20132.5 ATR.
+- BUY: stop-loss below entry, take-profits above entry. SELL: the opposite.
+- takeProfit1 should give risk:reward of at least 1.5; takeProfit2 further out. In a TRENDING regime let TP2 run (3R+); in a RANGING regime take profits earlier.
+- Prefer NEUTRAL when ADX < 18 (choppy) or when the signal fights the higher-timeframe trend.
+- Never BUY with RSI > 78 or SELL with RSI < 22. Never call a high-confidence counter-trend trade vs the higher timeframe.
+- reasonEn: 2 short sentences in English. reasonBn: the same meaning in natural Bengali (\u09AC\u09BE\u0982\u09B2\u09BE). Keep terms like RSI, MACD, EMA, Stop Loss in English script.
+- This is educational, not financial advice.
+
+Return ONLY JSON:
+{"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","score":0-100,"entryLow":number|null,"entryHigh":number|null,"stopLoss":number|null,"takeProfit1":number|null,"takeProfit2":number|null,"riskReward":number|null,"rr2":number|null,"reasonEn":"...","reasonBn":"..."}`;
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("AI timeout")), 9e3);
+    });
+    const response = await Promise.race([
+      client.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: prompt,
+        config: { responseMimeType: "application/json", temperature: 0.2 }
+      }),
+      timeout
+    ]);
+    const text = response?.text;
+    if (text) {
+      const parsed = JSON.parse(text);
+      if (validSuggestion(parsed, snap, asset)) {
+        const p2 = asset.precision;
+        const aiScore = typeof parsed.score === "number" && Number.isFinite(parsed.score) ? Math.max(0, Math.min(100, Math.round(parsed.score))) : fallback.score;
+        const score = Math.max(fallback.score - 10, Math.min(fallback.score + 10, aiScore));
+        const mgmt = managementPlan(parsed.signal, snap.regime, "ATR");
+        const entryLow = parsed.entryLow != null ? round(parsed.entryLow, p2) : null;
+        const entryHigh = parsed.entryHigh != null ? round(parsed.entryHigh, p2) : null;
+        const stopLoss = parsed.stopLoss != null ? round(parsed.stopLoss, p2) : null;
+        const takeProfit1 = parsed.takeProfit1 != null ? round(parsed.takeProfit1, p2) : null;
+        const takeProfit2 = parsed.takeProfit2 != null ? round(parsed.takeProfit2, p2) : null;
+        let riskReward = parsed.riskReward != null ? Number(parsed.riskReward.toFixed(2)) : null;
+        let rr2 = parsed.rr2 != null ? Number(parsed.rr2.toFixed(2)) : fallback.rr2;
+        if (entryLow != null && entryHigh != null && stopLoss != null && takeProfit1 != null) {
+          const mid = (entryLow + entryHigh) / 2;
+          const riskDist = Math.abs(mid - stopLoss);
+          if (riskDist > 0) {
+            riskReward = Number((Math.abs(takeProfit1 - mid) / riskDist).toFixed(2));
+            if (takeProfit2 != null) rr2 = Number((Math.abs(takeProfit2 - mid) / riskDist).toFixed(2));
+          }
+        }
+        const clean = {
+          signal: parsed.signal,
+          confidence: parsed.confidence,
+          score,
+          entryLow,
+          entryHigh,
+          stopLoss,
+          takeProfit1,
+          takeProfit2,
+          riskReward,
+          reasonEn: parsed.reasonEn.slice(0, 600),
+          reasonBn: parsed.reasonBn.slice(0, 600),
+          // Keep the rule engine's transparent factor breakdown for the UI.
+          factors: fallback.factors,
+          rr2,
+          ...mgmt
+        };
+        return { suggestion: clean, engine: "gemini" };
+      }
+    }
+  } catch {
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return { suggestion: fallback, engine: "rules" };
+}
+var analysisCache = /* @__PURE__ */ new Map();
+var inflight = /* @__PURE__ */ new Map();
+var historyFile = path2.resolve(__dirname2, "market-analysis-history.json");
+var history = [];
+try {
+  if (fs2.existsSync(historyFile)) {
+    const parsed = JSON.parse(fs2.readFileSync(historyFile, "utf-8"));
+    if (Array.isArray(parsed)) history = parsed.slice(0, 60);
+  }
+} catch {
+  history = [];
+}
+function saveHistory() {
+  try {
+    fs2.writeFileSync(historyFile, JSON.stringify(history), "utf-8");
+  } catch {
+  }
+}
+function pushHistory(a) {
+  const actionable = a.suggestion.signal !== "NEUTRAL";
+  history.unshift({
+    id: a.id,
+    at: a.at,
+    assetId: a.asset.id,
+    symbol: a.asset.symbol,
+    timeframe: a.timeframe,
+    signal: a.suggestion.signal,
+    confidence: a.suggestion.confidence,
+    engine: a.engine,
+    dataSource: a.dataSource,
+    price: round(a.snapshot.price, a.asset.precision),
+    score: a.suggestion.score,
+    riskReward: a.suggestion.riskReward,
+    reasonBn: a.suggestion.reasonBn,
+    reasonEn: a.suggestion.reasonEn,
+    stopLoss: a.suggestion.stopLoss,
+    takeProfit1: a.suggestion.takeProfit1,
+    takeProfit2: a.suggestion.takeProfit2,
+    rr1: a.suggestion.riskReward,
+    rr2: a.suggestion.rr2,
+    regime: a.snapshot.regime,
+    outcome: actionable ? "PENDING" : void 0
+  });
+  history = history.slice(0, 60);
+  saveHistory();
+}
+function evaluateOutcomes(asset, tfKey, candles) {
+  const now = Date.now();
+  const tfMs = TIMEFRAMES[tfKey]?.ms ?? 36e5;
+  let changed = false;
+  for (const h of history) {
+    if (h.assetId !== asset.id || h.timeframe !== tfKey) continue;
+    if (h.outcome !== "PENDING") continue;
+    if (h.signal !== "BUY" && h.signal !== "SELL") continue;
+    if (h.stopLoss == null || h.takeProfit1 == null) continue;
+    if (now - h.at > 7 * 24 * 60 * 6e4) {
+      h.outcome = "EXPIRED";
+      h.outcomeAt = now;
+      changed = true;
+      continue;
+    }
+    const after = candles.filter((c) => c.time >= h.at + tfMs);
+    for (const c of after) {
+      let hit = null;
+      if (h.signal === "BUY") {
+        if (c.low <= h.stopLoss) hit = "SL";
+        else if (h.takeProfit2 != null && c.high >= h.takeProfit2) hit = "TP2";
+        else if (c.high >= h.takeProfit1) hit = "TP1";
+      } else {
+        if (c.high >= h.stopLoss) hit = "SL";
+        else if (h.takeProfit2 != null && c.low <= h.takeProfit2) hit = "TP2";
+        else if (c.low <= h.takeProfit1) hit = "TP1";
+      }
+      if (hit) {
+        h.outcome = hit;
+        h.outcomeAt = c.time;
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (changed) saveHistory();
+}
+function outcomeR(h) {
+  const rr1 = h.rr1 ?? h.riskReward ?? 2;
+  const rr2 = h.rr2 ?? 3;
+  if (h.outcome === "SL") return -1;
+  if (h.outcome === "TP1") return 0.5 * rr1;
+  if (h.outcome === "TP2") return 0.5 * rr1 + 0.5 * rr2;
+  return null;
+}
+function performanceStats() {
+  const actionable = history.filter((h) => h.signal === "BUY" || h.signal === "SELL");
+  const wins = actionable.filter((h) => h.outcome === "TP1" || h.outcome === "TP2").length;
+  const losses = actionable.filter((h) => h.outcome === "SL").length;
+  const pending = actionable.filter((h) => h.outcome === "PENDING").length;
+  const expired = actionable.filter((h) => h.outcome === "EXPIRED").length;
+  const decided = wins + losses;
+  const decidedEntries = actionable.filter((h) => h.outcome === "TP1" || h.outcome === "TP2" || h.outcome === "SL").slice().reverse();
+  const rs = decidedEntries.map((h) => outcomeR(h) ?? 0);
+  const grossWin = rs.filter((r) => r > 0).reduce((s, r) => s + r, 0);
+  const grossLoss = Math.abs(rs.filter((r) => r < 0).reduce((s, r) => s + r, 0));
+  const expectancyR = rs.length > 0 ? rs.reduce((s, r) => s + r, 0) / rs.length : null;
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null;
+  const winRs = rs.filter((r) => r > 0);
+  const lossRs = rs.filter((r) => r < 0);
+  const avgWinR = winRs.length ? winRs.reduce((s, r) => s + r, 0) / winRs.length : null;
+  const avgLossR = lossRs.length ? lossRs.reduce((s, r) => s + r, 0) / lossRs.length : null;
+  let cum = 0;
+  const equityCurve = rs.map((r) => Number((cum += r).toFixed(2)));
+  let streak = null;
+  for (let i = decidedEntries.length - 1; i >= 0; i--) {
+    const isWin = decidedEntries[i].outcome === "TP1" || decidedEntries[i].outcome === "TP2";
+    const type = isWin ? "WIN" : "LOSS";
+    if (!streak) streak = { type, count: 1 };
+    else if (streak.type === type) streak.count += 1;
+    else break;
+  }
+  const byConfidence = ["high", "medium", "low"].map((tier) => {
+    const subset = actionable.filter((h) => h.confidence === tier);
+    const w = subset.filter((h) => h.outcome === "TP1" || h.outcome === "TP2").length;
+    const l = subset.filter((h) => h.outcome === "SL").length;
+    return { tier, decided: w + l, wins: w, winRate: w + l > 0 ? Math.round(w / (w + l) * 100) : null };
+  });
+  return {
+    totalSignals: actionable.length,
+    wins,
+    losses,
+    pending,
+    expired,
+    winRate: decided > 0 ? Math.round(wins / decided * 100) : null,
+    expectancyR: expectancyR != null ? Number(expectancyR.toFixed(2)) : null,
+    profitFactor: profitFactor != null && Number.isFinite(profitFactor) ? Number(profitFactor.toFixed(2)) : null,
+    avgWinR: avgWinR != null ? Number(avgWinR.toFixed(2)) : null,
+    avgLossR: avgLossR != null ? Number(avgLossR.toFixed(2)) : null,
+    streak,
+    equityCurve,
+    byConfidence,
+    note: "R-multiples follow the management plan (SL = \u22121R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source the signal used (simulated data produces simulated outcomes). Educational only."
+  };
+}
+var MTF_TIMEFRAMES = ["5m", "15m", "1h", "4h", "1d"];
+async function buildMtfMatrix(asset, tfKey, currentCandles) {
+  return Promise.all(
+    MTF_TIMEFRAMES.map(async (tf) => {
+      try {
+        let candles;
+        if (tf === tfKey) candles = currentCandles;
+        else if (asset.category === "crypto") candles = (await fetchCandles(asset, tf)).candles;
+        else candles = cachedCandlesOnly(asset, tf);
+        if (!candles || candles.length < 60) return { timeframe: tf, trend: "MIXED", rsi: null, adx: null };
+        const e20 = last(calculateEMA(candles, 20));
+        const e50 = last(calculateEMA(candles, 50));
+        const price = candles[candles.length - 1].close;
+        let trend = "MIXED";
+        if (e20 != null && e50 != null) {
+          if (e20 > e50 && price > e20) trend = "UP";
+          else if (e20 < e50 && price < e20) trend = "DOWN";
+        }
+        return {
+          timeframe: tf,
+          trend,
+          rsi: last(calculateRSI(candles, 14)),
+          adx: last(calculateADX(candles, 14).adx)
+        };
+      } catch {
+        return { timeframe: tf, trend: "MIXED", rsi: null, adx: null };
+      }
+    })
+  );
+}
+async function runAnalysis(asset, tfKey) {
+  const [{ candles: allCandles, dataSource, note }, htf] = await Promise.all([
+    fetchCandles(asset, tfKey),
+    readHigherTimeframe(asset, tfKey)
+  ]);
+  evaluateOutcomes(asset, tfKey, allCandles);
+  const snapshot = buildSnapshot(allCandles, asset.precision, htf);
+  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles);
+  const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
+  if (engine === "gemini") {
+    suggestion.factors.unshift({
+      side: "NEUTRAL",
+      weight: 0,
+      labelEn: "Refined by Gemini AI \u2014 score kept within \xB110 of the rule engine",
+      labelBn: "Gemini AI \u09A6\u09CD\u09AC\u09BE\u09B0\u09BE \u09AA\u09B0\u09BF\u09AE\u09BE\u09B0\u09CD\u099C\u09BF\u09A4 \u2014 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u09C7\u09B0 \xB1\u09E7\u09E6 \u098F\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B0\u09BE\u0996\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7"
+    });
+  }
+  const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
+  const tfMs = TIMEFRAMES[tfKey]?.ms ?? 36e5;
+  const nextCandleAt = allCandles[allCandles.length - 1].time + tfMs;
+  const chartCandles = allCandles.slice(-CHART_CANDLES);
+  const ema20 = calculateEMA(allCandles, 20).slice(-CHART_CANDLES);
+  const ema50 = calculateEMA(allCandles, 50).slice(-CHART_CANDLES);
+  const ema200 = calculateEMA(allCandles, 200).slice(-CHART_CANDLES);
+  const bb = calculateBollingerBands(allCandles, 20, 2);
+  const macdRes = calculateMACD(allCandles);
+  const rsi = calculateRSI(allCandles, 14).slice(-CHART_CANDLES);
+  const adxRes = calculateADX(allCandles, 14);
+  const analysis = {
+    id: `${asset.id}-${tfKey}-${Date.now()}`,
+    at: Date.now(),
+    asset,
+    timeframe: tfKey,
+    dataSource,
+    dataNote: note,
+    engine,
+    snapshot,
+    suggestion,
+    candles: chartCandles,
+    series: {
+      ema20,
+      ema50,
+      ema200,
+      bbUpper: bb.upper.slice(-CHART_CANDLES),
+      bbMiddle: bb.middle.slice(-CHART_CANDLES),
+      bbLower: bb.lower.slice(-CHART_CANDLES),
+      rsi,
+      macd: macdRes.macd.slice(-CHART_CANDLES),
+      macdSignal: macdRes.signal.slice(-CHART_CANDLES),
+      macdHist: macdRes.histogram.slice(-CHART_CANDLES),
+      adx: adxRes.adx.slice(-CHART_CANDLES),
+      plusDI: adxRes.plusDI.slice(-CHART_CANDLES),
+      minusDI: adxRes.minusDI.slice(-CHART_CANDLES)
+    },
+    mtf,
+    nextCandleAt
+  };
+  pushHistory(analysis);
+  return analysis;
+}
+async function getAnalysis(asset, tfKey, force) {
+  const key = `${asset.id}|${tfKey}`;
+  const hit = analysisCache.get(key);
+  const now = Date.now();
+  if (hit && (!force || now - hit.at < FORCE_MIN_AGE_MS) && now - hit.at < CACHE_TTL_MS) {
+    return { analysis: hit.analysis, cached: true };
+  }
+  const existing = inflight.get(key);
+  if (existing) {
+    return { analysis: await existing, cached: true };
+  }
+  const promise = runAnalysis(asset, tfKey).then((analysis) => {
+    analysisCache.set(key, { analysis, at: Date.now() });
+    return analysis;
+  }).finally(() => {
+    inflight.delete(key);
+  });
+  inflight.set(key, promise);
+  return { analysis: await promise, cached: false };
+}
+function makeRateLimiter(maxPerMinute) {
+  const store = /* @__PURE__ */ new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of store.entries()) if (now > v.resetAt) store.delete(k);
+  }, 5 * 6e4).unref();
+  return (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const rec = store.get(ip);
+    if (!rec || now > rec.resetAt) {
+      store.set(ip, { count: 1, resetAt: now + 6e4 });
+      return true;
+    }
+    if (rec.count >= maxPerMinute) {
+      res.status(429).json({ status: "error", error: "Too many analysis requests. Please wait a minute." });
+      return false;
+    }
+    rec.count += 1;
+    return true;
+  };
+}
+function registerMarketAnalysisRoutes(app2, getBlogPassword) {
+  registerAnalysisAuthRoutes(app2, getBlogPassword);
+  const analyzeLimiter = makeRateLimiter(20);
+  const scanLimiter = makeRateLimiter(6);
+  const resolveAsset = (req, res) => {
+    const id = String(req.query.asset || "").toLowerCase();
+    const asset = ANALYSIS_ASSETS.find((a) => a.id === id);
+    if (!asset) {
+      res.status(400).json({ status: "error", error: "Unknown asset. Use /api/analysis/assets for the list." });
+      return null;
+    }
+    return asset;
+  };
+  const resolveTf = (req, res) => {
+    const tf = String(req.query.tf || "1h").toLowerCase();
+    if (!TIMEFRAMES[tf]) {
+      res.status(400).json({ status: "error", error: "Invalid timeframe. Use 5m, 15m, 1h, 4h or 1d." });
+      return null;
+    }
+    return tf;
+  };
+  app2.get("/api/analysis/assets", requireAnalysisAdmin, (_req, res) => {
+    res.json({
+      status: "success",
+      assets: ANALYSIS_ASSETS.map(({ id, symbol, name, nameBn, category, precision }) => ({
+        id,
+        symbol,
+        name,
+        nameBn,
+        category,
+        precision
+      })),
+      timeframes: Object.keys(TIMEFRAMES).filter((t) => t !== "1w"),
+      scanAssets: SCAN_ASSET_IDS,
+      aiEnabled: Boolean(getGeminiClient()),
+      forexLiveEnabled: Boolean(process.env.TWELVE_DATA_API_KEY)
+    });
+  });
+  app2.get("/api/analysis/analyze", requireAnalysisAdmin, async (req, res) => {
+    if (!analyzeLimiter(req, res)) return;
+    const asset = resolveAsset(req, res);
+    if (!asset) return;
+    const tf = resolveTf(req, res);
+    if (!tf) return;
+    const force = req.query.force === "1";
+    try {
+      const { analysis, cached } = await getAnalysis(asset, tf, force);
+      res.json({ status: "success", cached, analysis });
+    } catch (err) {
+      console.error("Market analysis failed:", err);
+      res.status(500).json({ status: "error", error: "Analysis failed. Please try again." });
+    }
+  });
+  app2.get("/api/analysis/scan", requireAnalysisAdmin, async (req, res) => {
+    if (!scanLimiter(req, res)) return;
+    const tf = resolveTf(req, res);
+    if (!tf) return;
+    try {
+      const assets = SCAN_ASSET_IDS.map((id) => ANALYSIS_ASSETS.find((a) => a.id === id)).filter(Boolean);
+      const results = await Promise.all(assets.map((a) => getAnalysis(a, tf, false)));
+      res.json({
+        status: "success",
+        timeframe: tf,
+        at: Date.now(),
+        aiEnabled: Boolean(getGeminiClient()),
+        items: results.map(({ analysis, cached }) => ({
+          asset: {
+            id: analysis.asset.id,
+            symbol: analysis.asset.symbol,
+            name: analysis.asset.name,
+            nameBn: analysis.asset.nameBn,
+            category: analysis.asset.category,
+            precision: analysis.asset.precision
+          },
+          at: analysis.at,
+          cached,
+          price: round(analysis.snapshot.price, analysis.asset.precision),
+          changePct: Number(analysis.snapshot.changePct.toFixed(2)),
+          trend: analysis.snapshot.trend,
+          rsi: analysis.snapshot.rsi != null ? Number(analysis.snapshot.rsi.toFixed(1)) : null,
+          signal: analysis.suggestion.signal,
+          confidence: analysis.suggestion.confidence,
+          score: analysis.suggestion.score,
+          riskReward: analysis.suggestion.riskReward,
+          reasonBn: analysis.suggestion.reasonBn,
+          reasonEn: analysis.suggestion.reasonEn,
+          dataSource: analysis.dataSource,
+          engine: analysis.engine
+        }))
+      });
+    } catch (err) {
+      console.error("Market scan failed:", err);
+      res.status(500).json({ status: "error", error: "Market scan failed. Please try again." });
+    }
+  });
+  app2.get("/api/analysis/history", requireAnalysisAdmin, (_req, res) => {
+    res.json({ status: "success", history, performance: performanceStats() });
+  });
+  app2.get("/api/analysis/performance", requireAnalysisAdmin, (_req, res) => {
+    res.json({ status: "success", performance: performanceStats() });
+  });
+  app2.post("/api/analysis/history/clear", requireAnalysisAdmin, (req, res) => {
+    const s = requireAnalysisCsrf(req, res);
+    if (!s) return;
+    history = [];
+    saveHistory();
+    res.json({ status: "success", message: "Analysis history cleared." });
+  });
+}
+
+// server.ts
+dotenv.config();
+var __filename = fileURLToPath3(import.meta.url);
+var __dirname3 = path3.dirname(__filename);
+var app = express();
+var PORT = Number(process.env.PORT) || 3e3;
+app.disable("x-powered-by");
+app.use(express.json({ limit: "5mb" }));
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-XSS-Protection", "1; mode=block");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+var rateLimitStore = /* @__PURE__ */ new Map();
+var RATE_LIMIT_WINDOW_MS = 60 * 1e3;
+var RATE_LIMIT_MAX = 30;
+function apiRateLimiter(req, res, next) {
+  const ip = req.ip || req.socket.remoteAddress || "unknown";
+  const now = Date.now();
+  const record = rateLimitStore.get(ip);
+  if (!record || now > record.resetAt) {
+    rateLimitStore.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return next();
+  }
+  if (record.count >= RATE_LIMIT_MAX) {
+    return res.status(429).json({
+      status: "error",
+      error: "Too many requests. Please wait a moment and try again."
+    });
+  }
+  record.count += 1;
+  return next();
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, val] of rateLimitStore.entries()) {
+    if (now > val.resetAt) {
+      rateLimitStore.delete(key);
+    }
+  }
+}, 5 * 60 * 1e3).unref();
+function sanitizeString(input, maxLength, fallback = "") {
+  if (typeof input !== "string") return fallback;
+  return input.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, maxLength);
+}
+var geminiApiKey = process.env.GEMINI_API_KEY;
+var aiClient = null;
+if (geminiApiKey) {
+  try {
+    aiClient = new GoogleGenAI2({
+      apiKey: geminiApiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build"
+        }
+      }
+    });
+  } catch (err) {
+    console.error("Failed to initialize GoogleGenAI client:", err);
+  }
+}
+function evaluateSetupLocally(data) {
+  const { symbol, side, entryPrice, stopLoss, takeProfit, indicators = [] } = data;
+  const isBn = data.language === "bn";
+  const precision = entryPrice > 0 && entryPrice < 10 ? 4 : 2;
+  if (!Number.isFinite(entryPrice) || !Number.isFinite(stopLoss) || !Number.isFinite(takeProfit) || entryPrice <= 0 || stopLoss <= 0 || takeProfit <= 0) {
+    return {
+      riskRewardRatio: 0,
+      verdict: "INVALID",
+      score: 0,
+      feedback: isBn ? "\u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09CD\u09B0\u09BE\u0987\u09B8, \u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u098F\u09AC\u0982 \u099F\u09C7\u0995 \u09AA\u09CD\u09B0\u09AB\u09BF\u099F \u09B8\u09A0\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09AA\u09CD\u09B0\u09A6\u09BE\u09A8 \u0995\u09B0\u09C1\u09A8\u0964" : "Please provide valid positive Entry Price, Stop Loss, and Take Profit values.",
+      checklist: [
+        { item: isBn ? "\u09B8\u09A0\u09BF\u0995 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u0993 \u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09A3" : "Valid Entry & Stop Loss", passed: false },
+        { item: isBn ? "\u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09E7:\u09E8 \u09B0\u09BF\u09B8\u09CD\u0995-\u09B0\u09BF\u0993\u09DF\u09BE\u09B0\u09CD\u09A1" : "Minimum 1:2 Risk to Reward", passed: false },
+        { item: isBn ? "\u099F\u09C7\u0995\u09A8\u09BF\u0995\u09CD\u09AF\u09BE\u09B2 \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09DF\u09C7\u09A8\u09CD\u09B8 (\u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F)" : "Technical Confluence", passed: false }
+      ],
+      riskAdvice: isBn ? "\u0995\u0996\u09A8\u0993 \u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u099B\u09BE\u09DC\u09BE \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964" : "Never enter a trade without an active Stop Loss.",
+      psychologyTip: isBn ? "\u09AA\u09CD\u09B2\u09CD\u09AF\u09BE\u09A8 \u09AE\u09C7\u09A8\u09C7 \u099A\u09B2\u09C1\u09A8, \u0986\u09AC\u09C7\u0997\u09C7\u09B0 \u09AC\u09B6\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964" : "Trade your plan, not your emotions."
+    };
+  }
+  let riskPerUnit = 0;
+  let rewardPerUnit = 0;
+  let isValid = true;
+  let logicError = "";
+  if (side === "LONG") {
+    if (stopLoss >= entryPrice) {
+      isValid = false;
+      logicError = isBn ? "\u09B2\u0982 (BUY) \u099F\u09CD\u09B0\u09C7\u09A1\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09CD\u09B0\u09BE\u0987\u09B8\u09C7\u09B0 \u09A8\u09BF\u099A\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" : "For a LONG trade, Stop Loss must be strictly below Entry Price.";
+    }
+    if (takeProfit <= entryPrice) {
+      isValid = false;
+      logicError = isBn ? "\u09B2\u0982 (BUY) \u099F\u09CD\u09B0\u09C7\u09A1\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u099F\u09C7\u0995 \u09AA\u09CD\u09B0\u09AB\u09BF\u099F \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09CD\u09B0\u09BE\u0987\u09B8\u09C7\u09B0 \u0989\u09AA\u09B0\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" : "For a LONG trade, Take Profit must be strictly above Entry Price.";
+    }
+    riskPerUnit = entryPrice - stopLoss;
+    rewardPerUnit = takeProfit - entryPrice;
+  } else {
+    if (stopLoss <= entryPrice) {
+      isValid = false;
+      logicError = isBn ? "\u09B6\u09B0\u09CD\u099F (SELL) \u099F\u09CD\u09B0\u09C7\u09A1\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09CD\u09B0\u09BE\u0987\u09B8\u09C7\u09B0 \u0989\u09AA\u09B0\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" : "For a SHORT trade, Stop Loss must be strictly above Entry Price.";
+    }
+    if (takeProfit >= entryPrice) {
+      isValid = false;
+      logicError = isBn ? "\u09B6\u09B0\u09CD\u099F (SELL) \u099F\u09CD\u09B0\u09C7\u09A1\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u099F\u09C7\u0995 \u09AA\u09CD\u09B0\u09AB\u09BF\u099F \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09CD\u09B0\u09BE\u0987\u09B8\u09C7\u09B0 \u09A8\u09BF\u099A\u09C7 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" : "For a SHORT trade, Take Profit must be strictly below Entry Price.";
+    }
+    riskPerUnit = stopLoss - entryPrice;
+    rewardPerUnit = entryPrice - takeProfit;
+  }
+  if (!isValid || riskPerUnit <= 0) {
+    return {
+      riskRewardRatio: 0,
+      verdict: "INVALID",
+      score: 25,
+      feedback: logicError || (isBn ? "\u09AA\u09CD\u09B0\u09BE\u0987\u09B8 \u09B2\u09C7\u09AD\u09C7\u09B2 \u09B2\u099C\u09BF\u0995 \u09B8\u09A0\u09BF\u0995 \u09A8\u09DF\u0964" : "Invalid price level hierarchy."),
+      checklist: [
+        { item: isBn ? "\u09B2\u099C\u09BF\u0995\u09CD\u09AF\u09BE\u09B2 \u09AA\u09CD\u09B0\u09BE\u0987\u09B8 \u09B8\u09BF\u0995\u09CB\u09AF\u09BC\u09C7\u09A8\u09CD\u09B8" : "Logical Price Sequence", passed: false },
+        { item: isBn ? "\u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09E7:\u09E8 \u09B0\u09BF\u09B8\u09CD\u0995-\u09B0\u09BF\u0993\u09DF\u09BE\u09B0\u09CD\u09A1" : "Min 1:2 Risk to Reward", passed: false },
+        { item: isBn ? "\u09AE\u09BE\u09B2\u09CD\u099F\u09BF\u09AA\u09B2 \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09DF\u09C7\u09A8\u09CD\u09B8" : "Multiple Confluences", passed: indicators.length >= 2 }
+      ],
+      riskAdvice: isBn ? "\u09B2\u0982 \u099F\u09CD\u09B0\u09C7\u09A1\u09C7 SL \u09B8\u09AC\u09B8\u09AE\u09DF \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09B0 \u09A8\u09BF\u099A\u09C7 \u098F\u09AC\u0982 \u09B6\u09B0\u09CD\u099F \u099F\u09CD\u09B0\u09C7\u09A1\u09C7 SL \u09B8\u09AC\u09B8\u09AE\u09DF \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09B0 \u0989\u09AA\u09B0\u09C7 \u09A5\u09BE\u0995\u09AC\u09C7\u0964" : "For Long, SL is below Entry; for Short, SL is above Entry.",
+      psychologyTip: isBn ? "\u09AD\u09C1\u09B2 \u09B8\u09C7\u099F\u0986\u09AA\u09C7 \u09AA\u09CD\u09B0\u09AC\u09C7\u09B6\u09C7\u09B0 \u099A\u09C7\u09DF\u09C7 \u09B8\u09C1\u09AF\u09CB\u0997 \u09AE\u09BF\u09B8 \u09B9\u0993\u09DF\u09BE \u09AD\u09BE\u09B2\u09CB\u0964" : "Missing an opportunity is far better than entering a flawed setup."
+    };
+  }
+  const rrRatio = Number((rewardPerUnit / riskPerUnit).toFixed(2));
+  let score = 50;
+  const checklist = [
+    {
+      item: isBn ? "\u09B2\u099C\u09BF\u0995\u09CD\u09AF\u09BE\u09B2 \u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u0993 \u099F\u09C7\u0995 \u09AA\u09CD\u09B0\u09AB\u09BF\u099F \u09B8\u09C7\u099F" : "Logical SL and TP Configuration",
+      passed: true
+    },
+    {
+      item: isBn ? "\u09B0\u09BF\u09B8\u09CD\u0995-\u09B0\u09BF\u0993\u09DF\u09BE\u09B0\u09CD\u09A1 \u09B0\u09C7\u09B6\u09BF\u0993 \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09E7:\u09E8" : "Risk:Reward Ratio >= 1:2",
+      passed: rrRatio >= 2
+    },
+    {
+      item: isBn ? "\u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09E8\u099F\u09BF \u099F\u09C7\u0995\u09A8\u09BF\u0995\u09CD\u09AF\u09BE\u09B2 \u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09DF\u09C7\u09A8\u09CD\u09B8" : "At least 2 technical confluences",
+      passed: indicators.length >= 2
+    },
+    {
+      item: isBn ? "\u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u09A1\u09BF\u09B8\u09BF\u09AA\u09CD\u09B2\u09BF\u09A8 (Tight but not suffocated)" : "Stop Loss Discipline",
+      passed: riskPerUnit / entryPrice <= 0.08
+    }
+  ];
+  if (rrRatio >= 2) score += 25;
+  else if (rrRatio >= 1.5) score += 15;
+  else score -= 10;
+  if (indicators.length >= 3) score += 20;
+  else if (indicators.length >= 1) score += 10;
+  score = Math.min(95, Math.max(30, score));
+  let verdict = "MODERATE";
+  if (score >= 75) verdict = "STRONG";
+  else if (score < 55) verdict = "HIGH_RISK";
+  let feedback = "";
+  if (isBn) {
+    feedback = `${symbol} \u09AA\u09C7\u09DF\u09BE\u09B0\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 ${side} \u09B8\u09C7\u099F\u0986\u09AA\u099F\u09BF \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u0995\u09B0\u09BE \u09B9\u09DF\u09C7\u099B\u09C7\u0964 \u0986\u09AA\u09A8\u09BE\u09B0 \u09B0\u09BF\u09B8\u09CD\u0995-\u09B0\u09BF\u0993\u09DF\u09BE\u09B0\u09CD\u09A1 \u09B0\u09C7\u09B6\u09BF\u0993 \u09E7:${rrRatio}\u0964 `;
+    if (rrRatio >= 2) {
+      feedback += `\u098F\u0987 R:R \u09B0\u09C7\u09B6\u09BF\u0993 \u099A\u09AE\u09CE\u0995\u09BE\u09B0, \u09AF\u09BE \u09A6\u09C0\u09B0\u09CD\u0998\u09AE\u09C7\u09DF\u09BE\u09A6\u09C7 \u09B2\u09BE\u09AD\u099C\u09A8\u0995 \u099F\u09CD\u09B0\u09C7\u09A1\u09BF\u0982\u09DF\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u0986\u09A6\u09B0\u09CD\u09B6\u0964 `;
+    } else {
+      feedback += `\u0986\u09AA\u09A8\u09BE\u09B0 \u099F\u09BE\u09B0\u09CD\u0997\u09C7\u099F \u09AA\u09CD\u09B0\u09AB\u09BF\u099F \u09B8\u09CD\u099F\u09AA \u09B2\u09B8\u09C7\u09B0 \u09A4\u09C1\u09B2\u09A8\u09BE\u09DF \u0995\u09AE\u0964 \u099F\u09C7\u0995 \u09AA\u09CD\u09B0\u09AB\u09BF\u099F \u098F\u0995\u099F\u09C1 \u09AC\u09BE\u09DC\u09BF\u09DF\u09C7 \u0985\u09A8\u09CD\u09A4\u09A4 \u09E7:\u09E8 \u09B0\u09C7\u09B6\u09BF\u0993 \u09A8\u09BF\u09B6\u09CD\u099A\u09BF\u09A4 \u0995\u09B0\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8\u0964 `;
+    }
+    if (indicators.length >= 2) {
+      feedback += `\u0986\u09AA\u09A8\u09BF ${indicators.length}\u099F\u09BF \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09DF\u09C7\u09A8\u09CD\u09B8 \u09AF\u09C1\u0995\u09CD\u09A4 \u0995\u09B0\u09C7\u099B\u09C7\u09A8 (${indicators.join(", ")}), \u09AF\u09BE \u099F\u09CD\u09B0\u09C7\u09A1\u09C7\u09B0 \u09B8\u09AE\u09CD\u09AD\u09BE\u09AC\u09CD\u09AF \u09B8\u09AB\u09B2\u09A4\u09BE\u09B0 \u09B9\u09BE\u09B0 \u09AC\u09BE\u09DC\u09BE\u09DF\u0964`;
+    } else {
+      feedback += `\u0995\u09AE\u09AA\u0995\u09CD\u09B7\u09C7 \u09E8\u099F\u09BF \u09AA\u09C3\u09A5\u0995 \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09DF\u09C7\u09A8\u09CD\u09B8 (\u09AF\u09C7\u09AE\u09A8 \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F \u09AC\u09BE\u0989\u09A8\u09CD\u09B8 + RSI \u0993\u09AD\u09BE\u09B0\u09B8\u09CB\u09B2\u09CD\u09A1) \u09A8\u09BF\u09B6\u09CD\u099A\u09BF\u09A4 \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1\u09C7 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09A8\u09BF\u09A8\u0964`;
+    }
+  } else {
+    feedback = `Analysis for ${symbol} ${side}: Risk:Reward is 1:${rrRatio}. `;
+    if (rrRatio >= 2) {
+      feedback += `Excellent R:R ratio, aligning with professional risk management standards. `;
+    } else {
+      feedback += `R:R ratio is below the recommended 1:2 threshold. Consider adjusting Take Profit or tightening Stop Loss. `;
+    }
+    feedback += `Confluences tracked: ${indicators.length > 0 ? indicators.join(", ") : "None specified"}.`;
+  }
+  const riskAdvice = isBn ? `\u0986\u09AA\u09A8\u09BE\u09B0 \u09AE\u09CB\u099F \u0995\u09CD\u09AF\u09BE\u09AA\u09BF\u099F\u09BE\u09B2\u09C7\u09B0 \u09E7% \u09AC\u09BE \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8 \u09B0\u09BF\u09B8\u09CD\u0995 \u09AA\u09CD\u09B0\u09A4\u09BF \u0987\u0989\u09A8\u09BF\u099F\u09C7 $${riskPerUnit.toFixed(precision)}\u0964` : `Risk strictly 1% to 2% of your total balance. Your current risk per unit is $${riskPerUnit.toFixed(precision)}.`;
+  const psychologyTip = isBn ? "\u099F\u09CD\u09B0\u09C7\u09A1 \u0993\u09AA\u09C7\u09A8 \u0995\u09B0\u09BE\u09B0 \u09AA\u09B0 \u09AC\u09BE\u09B0\u09AC\u09BE\u09B0 \u099A\u09BE\u09B0\u09CD\u099F \u09A6\u09C7\u0996\u09C7 \u0985\u09A7\u09C8\u09B0\u09CD\u09AF \u09B9\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u09B8\u09CD\u099F\u09AA \u09B2\u09B8 \u09AC\u09BE \u099F\u09C7\u0995 \u09AA\u09CD\u09B0\u09AB\u09BF\u099F \u09B9\u09BF\u099F \u09B9\u0993\u09DF\u09BE \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u099F\u09CD\u09B0\u09C7\u09A1\u0995\u09C7 \u09A4\u09BE\u09B0 \u0997\u09A4\u09BF\u09A4\u09C7 \u099A\u09B2\u09A4\u09C7 \u09A6\u09BF\u09A8\u0964" : "Once entered, avoid micromanaging the trade. Let the market hit your TP or SL without emotional intervention.";
+  return {
+    riskRewardRatio: rrRatio,
+    verdict,
+    score,
+    feedback,
+    checklist,
+    riskAdvice,
+    psychologyTip
+  };
+}
+app.post("/api/analyze-trade", apiRateLimiter, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const symbol = sanitizeString(body.symbol, 20, "BTC/USDT");
+    const side = body.side === "SHORT" ? "SHORT" : "LONG";
+    const entryPrice = Number(body.entryPrice) || 0;
+    const stopLoss = Number(body.stopLoss) || 0;
+    const takeProfit = Number(body.takeProfit) || 0;
+    const timeframe = sanitizeString(body.timeframe, 10, "1h");
+    const notes = sanitizeString(body.notes, 500, "");
+    const language = sanitizeString(body.language, 10, "en");
+    const indicators = Array.isArray(body.indicators) ? body.indicators.slice(0, 10).map((item) => sanitizeString(item, 100)).filter(Boolean) : [];
+    const baseLocalEval = evaluateSetupLocally({
+      symbol,
+      side,
+      entryPrice,
+      stopLoss,
+      takeProfit,
+      timeframe,
+      indicators,
+      notes,
+      language
+    });
+    const languageMap = {
+      en: "English",
+      bn: "Bengali (\u09AC\u09BE\u0982\u09B2\u09BE)",
+      hi: "Hindi (\u0939\u093F\u0928\u094D\u0926\u0940)",
+      ur: "Urdu (\u0627\u0631\u062F\u0648)",
+      ar: "Arabic (\u0627\u0644\u0639\u0631\u0628\u064A\u0629)",
+      es: "Spanish (Espa\xF1ol)",
+      fr: "French (Fran\xE7ais)",
+      de: "German (Deutsch)",
+      pt: "Portuguese (Portugu\xEAs)",
+      id: "Indonesian (Bahasa Indonesia)",
+      ms: "Malay (Bahasa Melayu)",
+      ru: "Russian (\u0420\u0443\u0441\u0441\u043A\u0438\u0439)",
+      tr: "Turkish (T\xFCrk\xE7e)",
+      "zh-CN": "Simplified Chinese (\u7B80\u4F53\u4E2D\u6587)",
+      ja: "Japanese (\u65E5\u672C\u8A9E)",
+      ko: "Korean (\uD55C\uAD6D\uC5B4)",
+      vi: "Vietnamese (Ti\u1EBFng Vi\u1EC7t)"
+    };
+    const targetLangName = languageMap[language] || "English";
+    if (aiClient && baseLocalEval.verdict !== "INVALID") {
+      let timer;
+      try {
+        const prompt = `You are a world-class institutional trading mentor and technical analyst at Tradebd.
+Analyze this user trade setup and provide structured, actionable advice.
+
+Trade Setup Details:
+- Symbol: ${symbol}
+- Direction: ${side}
+- Timeframe: ${timeframe}
+- Entry Price: $${entryPrice}
+- Stop Loss: $${stopLoss}
+- Take Profit: $${takeProfit}
+- Calculated Risk:Reward: 1:${baseLocalEval.riskRewardRatio}
+- Technical Indicators & Confluences: ${indicators.join(", ") || "None provided"}
+- User Notes/Strategy: ${notes || "None"}
+
+Target Language: ${targetLangName} (Keep standard trading terms like Stop Loss, Support, Resistance, RSI, Breakout where natural).
+
+Provide a JSON response with the following schema:
+{
+  "score": number between 30 and 95,
+  "verdict": "STRONG" | "MODERATE" | "HIGH_RISK",
+  "feedback": "2-3 comprehensive sentences explaining the setup strength, validity of SL/TP, and confluence",
+  "riskAdvice": "Clear advice on position sizing and stop loss discipline for this specific trade",
+  "psychologyTip": "An actionable mindset/psychology reminder to prevent FOMO or revenge trading"
+}`;
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("AI timeout")), 4500);
+        });
+        const response = await Promise.race([
+          aiClient.models.generateContent({
+            model: "gemini-3-flash-preview",
+            contents: prompt,
+            config: {
+              responseMimeType: "application/json",
+              temperature: 0.2
+            }
+          }),
+          timeoutPromise
+        ]);
+        const text = response?.text;
+        if (text) {
+          const parsed = JSON.parse(text);
+          const validVerdicts = ["STRONG", "MODERATE", "HIGH_RISK"];
+          return res.json({
+            status: "success",
+            evaluation: {
+              ...baseLocalEval,
+              score: typeof parsed.score === "number" && Number.isFinite(parsed.score) ? Math.min(95, Math.max(30, Math.round(parsed.score))) : baseLocalEval.score,
+              verdict: validVerdicts.includes(parsed.verdict) ? parsed.verdict : baseLocalEval.verdict,
+              feedback: typeof parsed.feedback === "string" && parsed.feedback.trim() ? parsed.feedback.trim() : baseLocalEval.feedback,
+              riskAdvice: typeof parsed.riskAdvice === "string" && parsed.riskAdvice.trim() ? parsed.riskAdvice.trim() : baseLocalEval.riskAdvice,
+              psychologyTip: typeof parsed.psychologyTip === "string" && parsed.psychologyTip.trim() ? parsed.psychologyTip.trim() : baseLocalEval.psychologyTip
+            }
+          });
+        }
+      } catch (geminiError) {
+        console.warn("Gemini API call failed, falling back to local evaluator");
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return res.json({
+      status: "success",
+      evaluation: baseLocalEval
+    });
+  } catch (error) {
+    console.error("Error analyzing trade setup:", error);
+    res.status(500).json({
+      status: "error",
+      message: "Internal server error while analyzing trade setup"
+    });
+  }
+});
+app.post("/api/ask-mentor", apiRateLimiter, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const question = sanitizeString(body.question, 500, "");
+    const language = sanitizeString(body.language, 10, "en");
+    if (!question) {
+      return res.status(400).json({ error: "Question is required" });
+    }
+    const isBn = language === "bn";
+    const languageMap = {
+      en: "English",
+      bn: "Bengali (\u09AC\u09BE\u0982\u09B2\u09BE)",
+      hi: "Hindi (\u0939\u093F\u0928\u094D\u0926\u0940)",
+      ur: "Urdu (\u0627\u0631\u062F\u0648)",
+      ar: "Arabic (\u0627\u0644\u0639\u0631\u0628\u064A\u0629)",
+      es: "Spanish (Espa\xF1ol)",
+      fr: "French (Fran\xE7ais)",
+      de: "German (Deutsch)",
+      pt: "Portuguese (Portugu\xEAs)",
+      id: "Indonesian (Bahasa Indonesia)",
+      ms: "Malay (Bahasa Melayu)",
+      ru: "Russian (\u0420\u0443\u0441\u0441\u043A\u0438\u0439)",
+      tr: "Turkish (T\xFCrk\xE7e)",
+      "zh-CN": "Simplified Chinese (\u7B80\u4F53\u4E2D\u6587)",
+      ja: "Japanese (\u65E5\u672C\u8A9E)",
+      ko: "Korean (\uD55C\uAD6D\uC5B4)",
+      vi: "Vietnamese (Ti\u1EBFng Vi\u1EC7t)"
+    };
+    const targetLangName = languageMap[language] || "English";
+    if (aiClient) {
+      let timer;
+      try {
+        const prompt = `You are a senior institutional trading coach at Tradebd.
+Answer this trader's question directly, clearly, and practically.
+Question: "${question}"
+Language: ${targetLangName} (with standard trading terminology e.g. Risk:Reward, Stop Loss, RSI, Breakout).
+Keep the answer under 120 words, structured with 2-3 bullet points if helpful.`;
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("AI timeout")), 4500);
+        });
+        const response = await Promise.race([
+          aiClient.models.generateContent({
+            model: "gemini-3-flash-preview",
+            contents: prompt
+          }),
+          timeoutPromise
+        ]);
+        const answer = response?.text;
+        if (typeof answer === "string" && answer.trim()) {
+          return res.json({ answer: answer.trim() });
+        }
+      } catch (err) {
+        console.warn("Gemini chat failed, fallback response used");
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    const fallbackAnswers = {
+      default: isBn ? "\u099F\u09CD\u09B0\u09C7\u09A1\u09BF\u0982\u09DF\u09C7 \u09B8\u09AC\u099A\u09C7\u09DF\u09C7 \u0997\u09C1\u09B0\u09C1\u09A4\u09CD\u09AC\u09AA\u09C2\u09B0\u09CD\u09A3 \u09AC\u09BF\u09B7\u09DF \u09B9\u09B2\u09CB \u0995\u09CD\u09AF\u09BE\u09AA\u09BF\u099F\u09BE\u09B2 \u09AA\u09CD\u09B0\u09BF\u099C\u09BE\u09B0\u09CD\u09AD\u09C7\u09B6\u09A8 \u09AC\u09BE \u09AE\u09C2\u09B2\u09A7\u09A8 \u09B8\u09C1\u09B0\u0995\u09CD\u09B7\u09BE\u0964 \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BF \u099F\u09CD\u09B0\u09C7\u09A1\u09C7 \u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7-\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u099D\u09C1\u0981\u0995\u09BF \u09A8\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE \u098F\u09AC\u0982 \u09B8\u09B0\u09CD\u09AC\u09A6\u09BE \u09E7:\u09E8 \u09AC\u09BE \u09A4\u09BE\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995-\u09B0\u09BF\u0993\u09DF\u09BE\u09B0\u09CD\u09A1 \u09AE\u09C7\u09A8\u09C7 \u099A\u09B2\u09C1\u09A8\u0964" : "The core of trading is capital preservation. Never risk more than 1-2% per trade and always maintain at least a 1:2 Risk:Reward ratio."
+    };
+    return res.json({ answer: fallbackAnswers.default });
+  } catch (err) {
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+app.use(["/analysis", "/ai-analysis", "/signals"], (_req, res, next) => {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  next();
+});
+registerMarketAnalysisRoutes(app, () => serverAdminPassword);
+var blogsDataFile = fs3.existsSync(path3.resolve(__dirname3, "public")) ? path3.resolve(__dirname3, "public", "blogs-data.json") : path3.resolve(__dirname3, "blogs-data.json");
+function loadStoredBlogs() {
+  try {
+    if (fs3.existsSync(blogsDataFile)) {
+      const raw = fs3.readFileSync(blogsDataFile, "utf-8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+  }
+  return [];
+}
+function saveStoredBlogs(articles) {
+  try {
+    fs3.writeFileSync(blogsDataFile, JSON.stringify(articles, null, 2), "utf-8");
+  } catch {
+  }
+}
+var serverCustomBlogs = loadStoredBlogs();
+var serverAdminPassword = process.env.BLOG_ADMIN_PASSWORD || "Tradebd@2026";
+app.get(["/api/blogs", "/api-blogs.php"], (_req, res) => {
+  res.json({
+    status: "success",
+    articles: serverCustomBlogs
+  });
+});
+app.post(["/api/blogs", "/api-blogs.php"], apiRateLimiter, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const action = body.action;
+    const adminKey = typeof body.adminKey === "string" ? body.adminKey : "";
+    if (action === "translate") {
+      const text = typeof body.text === "string" ? body.text : "";
+      const sourceLang = typeof body.sourceLang === "string" ? body.sourceLang : "auto";
+      const targetLang = typeof body.targetLang === "string" ? body.targetLang : "en";
+      if (!text.trim()) {
+        return res.json({ status: "success", translatedText: text });
+      }
+      try {
+        const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+          sourceLang
+        )}&tl=${encodeURIComponent(targetLang)}&dt=t`;
+        const gtxRes = await fetch(gtxUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "User-Agent": "Mozilla/5.0"
+          },
+          body: `q=${encodeURIComponent(text)}`
+        });
+        if (gtxRes.ok) {
+          const gtxJson = await gtxRes.json();
+          if (Array.isArray(gtxJson) && Array.isArray(gtxJson[0])) {
+            const out = gtxJson[0].map((seg) => Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : "").join("");
+            if (out.trim()) {
+              return res.json({ status: "success", translatedText: out });
+            }
+          }
+        }
+      } catch {
+      }
+      return res.json({ status: "success", translatedText: text });
+    }
+    if (action === "verify") {
+      if (adminKey && adminKey === serverAdminPassword) {
+        return res.json({ status: "success", authenticated: true });
+      }
+      return res.status(401).json({
+        status: "error",
+        authenticated: false,
+        message: "Invalid Admin Password"
+      });
+    }
+    if (!adminKey || adminKey !== serverAdminPassword) {
+      return res.status(403).json({
+        status: "error",
+        message: "Unauthorized: Valid Admin Password is required."
+      });
+    }
+    if (action === "change_password") {
+      const nextPass = sanitizeString(body.newPassword, 100, "");
+      if (nextPass.length < 6) {
+        return res.status(400).json({
+          status: "error",
+          message: "Password must be at least 6 characters."
+        });
+      }
+      serverAdminPassword = nextPass;
+      return res.json({ status: "success", message: "Password updated successfully" });
+    }
+    if (action === "save" && body.article && typeof body.article === "object") {
+      const art = body.article;
+      const id = sanitizeString(art.id, 80, `custom-${Date.now()}`);
+      const existingIdx = serverCustomBlogs.findIndex((b) => b.id === id);
+      if (existingIdx !== -1) {
+        serverCustomBlogs.splice(existingIdx, 1);
+      }
+      serverCustomBlogs.unshift({ ...art, id });
+      saveStoredBlogs(serverCustomBlogs);
+      return res.json({
+        status: "success",
+        articles: serverCustomBlogs
+      });
+    }
+    if (action === "delete" && body.id) {
+      const delId = String(body.id);
+      const idx = serverCustomBlogs.findIndex((b) => b.id === delId);
+      if (idx !== -1) {
+        serverCustomBlogs.splice(idx, 1);
+      }
+      saveStoredBlogs(serverCustomBlogs);
+      return res.json({
+        status: "success",
+        articles: serverCustomBlogs
+      });
+    }
+    return res.status(400).json({ status: "error", message: "Invalid blog action" });
+  } catch (err) {
+    return res.status(500).json({ status: "error", message: "Failed to process blog request" });
+  }
+});
+app.get(["/.well-known/ai-catalog.json", "/ai-catalog.json"], (_req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  const catalogPath = fs3.existsSync(path3.resolve(__dirname3, "public", "ai-catalog.json")) ? path3.resolve(__dirname3, "public", "ai-catalog.json") : path3.resolve(__dirname3, "ai-catalog.json");
+  if (fs3.existsSync(catalogPath)) {
+    return res.sendFile(catalogPath);
+  }
+  return res.status(404).json({ error: "Not found" });
+});
+async function start() {
+  if (process.env.NODE_ENV === "production") {
+    const staticDir = fs3.existsSync(path3.resolve(__dirname3, "dist", "index.html")) ? path3.resolve(__dirname3, "dist") : __dirname3;
+    app.use(express.static(staticDir, { dotfiles: "allow" }));
+    app.use((req, res) => {
+      const cleanRoute = req.path.replace(/^\/+|\/+$/g, "");
+      if (cleanRoute && /^[a-zA-Z0-9\-_/]+$/.test(cleanRoute)) {
+        const prerenderFile = path3.resolve(staticDir, "prerender", `${cleanRoute}.html`);
+        if (fs3.existsSync(prerenderFile)) {
+          return res.sendFile(prerenderFile);
+        }
+        if (cleanRoute.startsWith("blog/")) {
+          const slug = cleanRoute.slice(5);
+          const customArt = serverCustomBlogs.find((b) => b && b.slug === slug);
+          const indexHtmlPath = path3.resolve(staticDir, "index.html");
+          if (customArt && fs3.existsSync(indexHtmlPath)) {
+            try {
+              let html = fs3.readFileSync(indexHtmlPath, "utf-8");
+              const canonicalUrl = `https://tradebd.online/blog/${slug}`;
+              const rawTitle = String(customArt.titleEn || customArt.titleBn || "Trading Guide");
+              const safeTitle = `${rawTitle} \u2013 Tradebd`.replace(/"/g, "&quot;");
+              const safeDesc = String(customArt.excerptEn || customArt.excerptBn || rawTitle).replace(/"/g, "&quot;");
+              html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${safeTitle}</title>`);
+              html = html.replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/>/, `<meta name="description" content="${safeDesc}" />`);
+              html = html.replace(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/>/, `<link rel="canonical" href="${canonicalUrl}" />`);
+              html = html.replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/>/, `<meta property="og:url" content="${canonicalUrl}" />`);
+              html = html.replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/, `<meta property="og:title" content="${safeTitle}" />`);
+              html = html.replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/, `<meta property="og:description" content="${safeDesc}" />`);
+              res.setHeader("Content-Type", "text/html; charset=utf-8");
+              return res.send(html);
+            } catch {
+            }
+          }
+        }
+      }
+      res.sendFile(path3.resolve(staticDir, "index.html"));
+    });
+  } else {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa"
+    });
+    app.use(vite.middlewares);
+  }
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Tradebd server running on http://0.0.0.0:${PORT}`);
+  });
+}
+start();

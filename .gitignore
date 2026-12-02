@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 server.js
+!cpanel-build/server.js
 public/assets/aistudio/
 public/tradebd-cpanel.tar.gz
 coverage/
