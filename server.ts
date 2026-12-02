@@ -504,7 +504,11 @@ app.use(['/analysis', '/ai-analysis', '/signals'], (_req, res, next) => {
 registerMarketAnalysisRoutes(app, () => serverAdminPassword);
 
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles
-const blogsDataFile = path.resolve(__dirname, 'public', 'blogs-data.json');
+// Blog storage lives in public/ in the repo layout, but at the deploy root in
+// the cPanel artifact (where api-blogs.php also reads/writes it).
+const blogsDataFile = fs.existsSync(path.resolve(__dirname, 'public'))
+  ? path.resolve(__dirname, 'public', 'blogs-data.json')
+  : path.resolve(__dirname, 'blogs-data.json');
 function loadStoredBlogs(): any[] {
   try {
     if (fs.existsSync(blogsDataFile)) {
@@ -644,7 +648,9 @@ app.post(['/api/blogs', '/api-blogs.php'], apiRateLimiter, async (req, res) => {
 app.get(['/.well-known/ai-catalog.json', '/ai-catalog.json'], (_req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  const catalogPath = path.resolve(__dirname, 'public', 'ai-catalog.json');
+  const catalogPath = fs.existsSync(path.resolve(__dirname, 'public', 'ai-catalog.json'))
+    ? path.resolve(__dirname, 'public', 'ai-catalog.json')
+    : path.resolve(__dirname, 'ai-catalog.json');
   if (fs.existsSync(catalogPath)) {
     return res.sendFile(catalogPath);
   }
@@ -653,11 +659,16 @@ app.get(['/.well-known/ai-catalog.json', '/ai-catalog.json'], (_req, res) => {
 
 async function start() {
   if (process.env.NODE_ENV === 'production') {
-    app.use(express.static(path.resolve(__dirname, 'dist'), { dotfiles: 'allow' }));
+    // The built frontend lives in dist/ in the repo layout, but at the root of
+    // the cPanel deploy artifact (cpanel-build). Support both.
+    const staticDir = fs.existsSync(path.resolve(__dirname, 'dist', 'index.html'))
+      ? path.resolve(__dirname, 'dist')
+      : __dirname;
+    app.use(express.static(staticDir, { dotfiles: 'allow' }));
     app.use((req, res) => {
       const cleanRoute = req.path.replace(/^\/+|\/+$/g, '');
       if (cleanRoute && /^[a-zA-Z0-9\-_/]+$/.test(cleanRoute)) {
-        const prerenderFile = path.resolve(__dirname, 'dist', 'prerender', `${cleanRoute}.html`);
+        const prerenderFile = path.resolve(staticDir, 'prerender', `${cleanRoute}.html`);
         if (fs.existsSync(prerenderFile)) {
           return res.sendFile(prerenderFile);
         }
@@ -665,7 +676,7 @@ async function start() {
         if (cleanRoute.startsWith('blog/')) {
           const slug = cleanRoute.slice(5);
           const customArt = serverCustomBlogs.find((b) => b && b.slug === slug);
-          const indexHtmlPath = path.resolve(__dirname, 'dist', 'index.html');
+          const indexHtmlPath = path.resolve(staticDir, 'index.html');
           if (customArt && fs.existsSync(indexHtmlPath)) {
             try {
               let html = fs.readFileSync(indexHtmlPath, 'utf-8');
@@ -687,7 +698,7 @@ async function start() {
           }
         }
       }
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      res.sendFile(path.resolve(staticDir, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
