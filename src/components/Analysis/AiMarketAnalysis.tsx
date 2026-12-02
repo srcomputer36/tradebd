@@ -26,6 +26,13 @@ import {
   X,
   Calculator,
   ClipboardList,
+  Copy,
+  Check,
+  Clock,
+  Globe2,
+  Ruler,
+  BarChart3,
+  ChevronDown,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
@@ -38,6 +45,10 @@ import {
   type HistoryEntry,
   type PerformanceStats,
   type ScanItem,
+  type SignalFactor,
+  type MtfCell,
+  type FibInfo,
+  type MarketRegime,
 } from './types';
 
 const AUTO_SCAN_SECONDS = 300; // 5 minutes
@@ -72,6 +83,210 @@ function signalStyles(signal: string) {
     text: 'text-amber-300',
     Icon: Minus,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* World-class presentational helpers                                  */
+/* ------------------------------------------------------------------ */
+
+/** Radial conviction gauge (SVG donut). */
+const ScoreGauge: React.FC<{ score: number; signal: string; isBn: boolean }> = ({ score, signal, isBn }) => {
+  const r = 30;
+  const c = 2 * Math.PI * r;
+  const pct = Math.max(0, Math.min(100, score));
+  const color = signal === 'BUY' ? '#059669' : signal === 'SELL' ? '#dc2626' : '#d97706';
+  return (
+    <div className="relative w-[84px] h-[84px] shrink-0">
+      <svg viewBox="0 0 80 80" className="w-full h-full -rotate-90">
+        <circle cx="40" cy="40" r={r} fill="none" stroke="#e2e8f0" strokeWidth="7" />
+        <circle
+          cx="40" cy="40" r={r} fill="none" stroke={color} strokeWidth="7" strokeLinecap="round"
+          strokeDasharray={c} strokeDashoffset={c * (1 - pct / 100)}
+          style={{ transition: 'stroke-dashoffset 0.6s ease' }}
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="text-lg font-extrabold font-mono text-slate-900">{Math.round(pct)}</span>
+        <span className="text-[8px] text-slate-500 font-bold">{isBn ? 'স্কোর' : 'SCORE'}</span>
+      </div>
+    </div>
+  );
+};
+
+function regimeMeta(regime: MarketRegime, isBn: boolean) {
+  if (regime === 'TRENDING') return { label: isBn ? 'ট্রেন্ডিং' : 'Trending', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' };
+  if (regime === 'VOLATILE') return { label: isBn ? 'উচ্চ ভোলাটিলিটি' : 'High Volatility', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40' };
+  return { label: isBn ? 'রেঞ্জ-বাউন্ড' : 'Range-bound', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40' };
+}
+
+/** Multi-timeframe alignment matrix. */
+const MtfStrip: React.FC<{ mtf: MtfCell[]; current: string; isBn: boolean }> = ({ mtf, current, isBn }) => (
+  <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3">
+    <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1.5 mb-2">
+      <Layers className="w-3.5 h-3.5" /> {isBn ? 'মাল্টি-টাইমফ্রেম অ্যালাইনমেন্ট' : 'Multi-timeframe alignment'}
+    </div>
+    <div className="grid grid-cols-5 gap-1.5">
+      {mtf.map((cell) => {
+        const up = cell.trend === 'UP';
+        const down = cell.trend === 'DOWN';
+        return (
+          <div
+            key={cell.timeframe}
+            className={`rounded-lg border px-1 py-2 text-center ${
+              cell.timeframe === current ? 'border-cyan-500/60 bg-cyan-500/10' : 'border-slate-700 bg-slate-800/50'
+            }`}
+          >
+            <div className="text-[10px] font-bold text-slate-300">{cell.timeframe}</div>
+            <div className={`my-1 flex justify-center ${up ? 'text-emerald-500' : down ? 'text-rose-500' : 'text-slate-400'}`}>
+              {up ? <TrendingUp className="w-4 h-4" /> : down ? <TrendingDown className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
+            </div>
+            <div className="text-[8px] font-mono text-slate-500">{cell.rsi != null ? `RSI ${cell.rsi.toFixed(0)}` : '—'}</div>
+            <div className="text-[8px] font-mono text-slate-500">{cell.adx != null ? `ADX ${cell.adx.toFixed(0)}` : '—'}</div>
+          </div>
+        );
+      })}
+    </div>
+    <p className="mt-1.5 text-[8px] text-slate-500">
+      {isBn ? 'সব টাইমফ্রেম একই দিকে হলে সেটআপ শক্তিশালী হয়। ফরেক্সে কিছু ঘর ক্যাশ-এর অভাবে খালি থাকতে পারে।' : 'A setup is stronger when all timeframes point the same way. Some forex cells may be empty when not cached.'}
+    </p>
+  </div>
+);
+
+/** Transparent weighted factor breakdown behind the signal. */
+const FactorBreakdown: React.FC<{ factors: SignalFactor[]; isBn: boolean }> = ({ factors, isBn }) => {
+  const [open, setOpen] = useState(true);
+  const buyW = factors.filter((f) => f.side === 'BUY').reduce((s, f) => s + f.weight, 0);
+  const sellW = factors.filter((f) => f.side === 'SELL').reduce((s, f) => s + f.weight, 0);
+  const ordered = [...factors].sort((a, b) => {
+    const rank = (s: string) => (s === 'BUY' ? 0 : s === 'SELL' ? 1 : 2);
+    return rank(a.side) - rank(b.side) || b.weight - a.weight;
+  });
+  return (
+    <div className="rounded-lg bg-slate-900 border border-slate-800 px-3 py-2">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="w-full flex items-center justify-between gap-2 cursor-pointer"
+      >
+        <span className="text-[10px] font-bold text-cyan-300 flex items-center gap-1">
+          <ClipboardList className="w-3 h-3" /> {isBn ? 'সিগন্যালের ফ্যাক্টর ব্রেকডাউন' : 'Signal factor breakdown'}
+        </span>
+        <span className="flex items-center gap-2 text-[9px] font-mono font-bold">
+          <span className="text-emerald-400">+{buyW}</span>
+          <span className="text-rose-400">−{sellW}</span>
+          <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${open ? '' : '-rotate-90'}`} />
+        </span>
+      </button>
+      {open && (
+        <ul className="mt-2 flex flex-col gap-1">
+          {ordered.map((f, i) => (
+            <li key={i} className="flex items-start gap-2 text-[10px] leading-snug">
+              <span
+                className={`shrink-0 mt-0.5 px-1.5 py-0.5 rounded font-mono font-bold text-[9px] ${
+                  f.side === 'BUY'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : f.side === 'SELL'
+                      ? 'bg-rose-500/15 text-rose-300'
+                      : 'bg-slate-700/50 text-slate-400'
+                }`}
+              >
+                {f.side === 'BUY' ? `+${f.weight}` : f.side === 'SELL' ? `−${f.weight}` : '•'}
+              </span>
+              <span className="text-slate-300">{isBn ? f.labelBn : f.labelEn}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+/** Fibonacci retracement panel with the golden zone highlighted. */
+const FibPanel: React.FC<{ fib: FibInfo; precision: number; price: number; isBn: boolean }> = ({ fib, precision, price, isBn }) => {
+  const nearest = fib.levels.reduce((best, l) =>
+    Math.abs(l.price - price) < Math.abs(best.price - price) ? l : best
+  );
+  return (
+    <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3">
+      <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1.5 mb-2">
+        <Ruler className="w-3.5 h-3.5" />
+        {isBn ? 'ফিবোনাচি রিট্রেসমেন্ট' : 'Fibonacci retracement'}
+        <span className="ml-auto font-mono text-[9px] text-slate-500">
+          {isBn ? (fib.direction === 'UP' ? 'ঊর্ধ্ব-সুইং' : 'নিম্ন-সুইং') : fib.direction === 'UP' ? 'Up-swing' : 'Down-swing'} {fmt(fib.swingLow, precision)} → {fmt(fib.swingHigh, precision)}
+        </span>
+      </div>
+      <div className="grid grid-cols-5 gap-1.5">
+        {fib.levels.map((l) => {
+          const golden = l.ratio === 0.5 || l.ratio === 0.618;
+          const isNear = l === nearest;
+          return (
+            <div
+              key={l.ratio}
+              className={`rounded-lg border px-1 py-1.5 text-center ${
+                isNear
+                  ? 'border-cyan-500/60 bg-cyan-500/10'
+                  : golden
+                    ? 'border-amber-500/40 bg-amber-500/10'
+                    : 'border-slate-700 bg-slate-800/50'
+              }`}
+            >
+              <div className={`text-[9px] font-bold ${golden ? 'text-amber-300' : 'text-slate-400'}`}>{l.ratio}</div>
+              <div className="text-[9px] font-mono font-bold text-slate-200">{fmt(l.price, precision)}</div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[8px] text-slate-500">
+        {isBn ? '০.৫–০.৬১৮ গোল্ডেন জোন; দামের সবচেয়ে কাছে থাকা লেভেলটি হাইলাইট করা।' : '0.5–0.618 is the golden zone; the level nearest to price is highlighted.'}
+      </p>
+    </div>
+  );
+};
+
+/** Cumulative-R equity sparkline for the performance scorecard. */
+const EquitySparkline: React.FC<{ curve: number[] }> = ({ curve }) => {
+  if (curve.length < 2) return null;
+  const w = 260;
+  const h = 52;
+  const pad = 4;
+  const min = Math.min(0, ...curve);
+  const max = Math.max(0, ...curve);
+  const span = max - min || 1;
+  const x = (i: number) => pad + (i / (curve.length - 1)) * (w - pad * 2);
+  const y = (v: number) => h - pad - ((v - min) / span) * (h - pad * 2);
+  const points = curve.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const last = curve[curve.length - 1];
+  const up = last >= 0;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[52px]" preserveAspectRatio="none">
+      <line x1={pad} y1={y(0)} x2={w - pad} y2={y(0)} stroke="#cbd5e1" strokeWidth="1" strokeDasharray="3 3" />
+      <polyline points={points} fill="none" stroke={up ? '#059669' : '#dc2626'} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
+};
+
+/** Build a plain-text bilingual report for clipboard export. */
+function buildReport(a: FullAnalysis, isBn: boolean): string {
+  const s = a.suggestion;
+  const p = a.asset.precision;
+  const L: string[] = [];
+  L.push(`Tradebd AI Market Analysis — ${a.asset.symbol} (${a.timeframe})`);
+  L.push(new Date(a.at).toLocaleString());
+  L.push(`${isBn ? 'সিগন্যাল' : 'Signal'}: ${s.signal} | ${isBn ? 'স্কোর' : 'Score'}: ${s.score}/100 | ${isBn ? 'কনফিডেন্স' : 'Confidence'}: ${s.confidence}`);
+  L.push(`${isBn ? 'রেজিম' : 'Regime'}: ${a.snapshot.regime} | ${isBn ? 'সেশন' : 'Session'}: ${isBn ? a.snapshot.session.nameBn : a.snapshot.session.nameEn}`);
+  if (s.signal !== 'NEUTRAL') {
+    L.push(`${isBn ? 'এন্ট্রি' : 'Entry'}: ${fmt(s.entryLow, p)}–${fmt(s.entryHigh, p)} | SL: ${fmt(s.stopLoss, p)} | TP1: ${fmt(s.takeProfit1, p)} (+${s.riskReward}R) | TP2: ${fmt(s.takeProfit2, p)} (+${s.rr2}R)`);
+  }
+  L.push('');
+  L.push(isBn ? s.reasonBn : s.reasonEn);
+  L.push('');
+  L.push(isBn ? 'ফ্যাক্টর:' : 'Factors:');
+  s.factors.forEach((f) => L.push(`  [${f.side === 'BUY' ? '+' + f.weight : f.side === 'SELL' ? '−' + f.weight : '•'}] ${isBn ? f.labelBn : f.labelEn}`));
+  L.push('');
+  L.push(isBn ? s.managementBn : s.managementEn);
+  L.push('');
+  L.push(isBn ? 'শুধুমাত্র শিক্ষামূলক — আর্থিক পরামর্শ নয়। ১–২% এর বেশি রিস্ক নয়।' : 'Educational only — not financial advice. Risk no more than 1–2%.');
+  return L.join('\n');
 }
 
 /* ------------------------------------------------------------------ */
@@ -297,6 +512,9 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'BUY' | 'SELL' | 'NEUTRAL'>('ALL');
   const [showChangePw, setShowChangePw] = useState(false);
   const [sessionLeft, setSessionLeft] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [copied, setCopied] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const requestSeq = useRef(0);
 
   const selectedAsset = assets.find((a) => a.id === selectedAssetId) || null;
@@ -401,21 +619,54 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeframe, selectedAssetId]);
 
-  // 1-second countdown clock (scan, cooldown, session expiry)
+  // 1-second countdown clock (scan, cooldown, session expiry, candle close)
   useEffect(() => {
     const timer = setInterval(() => {
       setCountdown((c) => (c > 0 ? c - 1 : 0));
       setCooldown((c) => (c > 0 ? c - 1 : 0));
+      setNow(Date.now());
       if (auth.expiresAt) setSessionLeft(Math.max(0, Math.ceil((auth.expiresAt - Date.now()) / 1000)));
     }, 1000);
     return () => clearInterval(timer);
   }, [auth.expiresAt]);
+
+  // Auto-refresh the detail the moment the current candle closes (opt-in).
+  useEffect(() => {
+    if (!autoRefresh || !detail || detailLoading || cooldown > 0) return;
+    if (now >= detail.nextCandleAt) {
+      setCooldown(REFRESH_COOLDOWN_SECONDS);
+      loadDetail(selectedAssetId, timeframe, true);
+    }
+  }, [now, autoRefresh, detail, detailLoading, cooldown, selectedAssetId, timeframe, loadDetail]);
 
   const handleManualRefresh = () => {
     if (cooldown > 0 || detailLoading) return;
     setCooldown(REFRESH_COOLDOWN_SECONDS);
     loadDetail(selectedAssetId, timeframe, true);
     loadScan(timeframe);
+  };
+
+  const handleCopyReport = async () => {
+    if (!detail) return;
+    const text = buildReport(detail, isBn);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
   };
 
   const handleSelectScanCard = (id: string) => {
@@ -703,6 +954,39 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 : 'Refresh analysis'}
           </button>
           {detail && (
+            <button
+              onClick={handleCopyReport}
+              className="flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+              title={isBn ? 'সম্পূর্ণ রিপোর্ট কপি করুন' : 'Copy the full report'}
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? (isBn ? 'কপি হয়েছে' : 'Copied') : isBn ? 'রিপোর্ট কপি' : 'Copy report'}
+            </button>
+          )}
+          {detail && (
+            <label className="flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 rounded-lg text-[10px] font-bold bg-slate-900 border border-slate-700 text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(e) => setAutoRefresh(e.target.checked)}
+                className="accent-cyan-500 cursor-pointer"
+              />
+              {isBn ? 'ক্লোজে অটো-রিফ্রেশ' : 'Auto-refresh at close'}
+            </label>
+          )}
+          {detail && (
+            <span
+              className="flex items-center gap-1 min-h-[34px] px-2.5 py-1.5 rounded-lg text-[10px] font-mono font-bold bg-slate-900 border border-slate-700 text-slate-300"
+              title={isBn ? 'বর্তমান ক্যান্ডেল ক্লোজ হতে বাকি সময়' : 'Time until the current candle closes'}
+            >
+              <Clock className="w-3 h-3" />
+              {(() => {
+                const s = Math.max(0, Math.ceil((detail.nextCandleAt - now) / 1000));
+                return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+              })()}
+            </span>
+          )}
+          {detail && (
             <span className="text-[10px] text-slate-500 font-mono">
               {isBn ? 'আপডেট:' : 'Updated:'} {new Date(detail.at).toLocaleTimeString()}
               {detail.dataSource === 'simulated' && (
@@ -743,42 +1027,39 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               precision={detail.asset.precision}
               symbol={detail.asset.symbol}
               timeframe={detail.timeframe}
+              fib={detail.snapshot.fib}
             />
 
             {/* Signal card */}
             <div className="flex flex-col gap-2.5 rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className={`flex items-center gap-1.5 text-sm font-extrabold px-3 py-1.5 rounded-lg ${sStyle.solid}`}>
-                  <sStyle.Icon className="w-4 h-4" />
-                  {sug?.signal}
-                </span>
-                <div className="text-right">
-                  <div className="text-[10px] text-slate-400">{isBn ? 'কনফিডেন্স' : 'Confidence'}</div>
-                  <div className={`text-xs font-extrabold ${sStyle.text}`}>{confidenceLabel(sug?.confidence || 'low')}</div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <span className={`inline-flex items-center gap-1.5 text-sm font-extrabold px-3 py-1.5 rounded-lg w-fit ${sStyle.solid}`}>
+                    <sStyle.Icon className="w-4 h-4" />
+                    {sug?.signal}
+                  </span>
+                  <div>
+                    <div className="text-[10px] text-slate-400">{isBn ? 'কনফিডেন্স' : 'Confidence'}</div>
+                    <div className={`text-xs font-extrabold ${sStyle.text}`}>{confidenceLabel(sug?.confidence || 'low')}</div>
+                  </div>
                 </div>
+                {sug && <ScoreGauge score={sug.score} signal={sug.signal} isBn={isBn} />}
               </div>
 
-              {/* Conviction score bar */}
-              {sug && (
-                <div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
-                    <span className="flex items-center gap-1 font-bold">
-                      <Gauge className="w-3 h-3" /> {isBn ? 'কনভিকশন স্কোর' : 'Conviction score'}
-                    </span>
-                    <span className={`font-mono font-extrabold ${sStyle.text}`}>{sug.score}/100</span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        sug.signal === 'BUY' ? 'bg-emerald-400' : sug.signal === 'SELL' ? 'bg-rose-400' : 'bg-amber-400'
-                      }`}
-                      style={{ width: `${Math.max(3, Math.min(100, sug.score))}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between text-[8px] text-slate-600 mt-0.5">
-                    <span>{isBn ? 'দুর্বল' : 'Weak'}</span>
-                    <span>{isBn ? 'শক্তিশালী' : 'Strong'}</span>
-                  </div>
+              {/* Regime + live session badges */}
+              {snap && (
+                <div className="flex flex-wrap gap-1.5 text-[9px] font-bold">
+                  <span className={`px-2 py-1 rounded-full border ${regimeMeta(snap.regime, isBn).cls}`}>
+                    {regimeMeta(snap.regime, isBn).label}
+                  </span>
+                  <span
+                    className="px-2 py-1 rounded-full border border-slate-600 bg-slate-800/60 text-slate-300 flex items-center gap-1"
+                    title={isBn ? snap.session.noteBn : snap.session.noteEn}
+                  >
+                    <Globe2 className="w-2.5 h-2.5" />
+                    {isBn ? snap.session.nameBn : snap.session.nameEn}
+                    <span className={`w-1.5 h-1.5 rounded-full ${snap.session.quality === 'HIGH' ? 'bg-emerald-500' : snap.session.quality === 'MEDIUM' ? 'bg-amber-500' : 'bg-slate-400'}`} />
+                  </span>
                 </div>
               )}
 
@@ -803,11 +1084,15 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                     <div className="font-mono font-bold text-slate-100">1:{sug.riskReward ?? '—'}</div>
                   </div>
                   <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-2">
-                    <div className="text-[10px] text-emerald-300 font-bold">TP1</div>
+                    <div className="text-[10px] text-emerald-300 font-bold flex items-center justify-between">
+                      TP1 <span className="font-mono text-emerald-400">+{sug.riskReward ?? '—'}R</span>
+                    </div>
                     <div className="font-mono font-bold text-slate-100">{fmt(sug.takeProfit1, precision)}</div>
                   </div>
                   <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-2">
-                    <div className="text-[10px] text-emerald-300 font-bold">TP2</div>
+                    <div className="text-[10px] text-emerald-300 font-bold flex items-center justify-between">
+                      TP2 <span className="font-mono text-emerald-400">+{sug.rr2 ?? '—'}R</span>
+                    </div>
                     <div className="font-mono font-bold text-slate-100">{fmt(sug.takeProfit2, precision)}</div>
                   </div>
                 </div>
@@ -916,6 +1201,11 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 </div>
               )}
 
+              {/* Transparent factor breakdown */}
+              {sug && sug.factors && sug.factors.length > 0 && (
+                <FactorBreakdown factors={sug.factors} isBn={isBn} />
+              )}
+
               {/* Trade management plan */}
               {sug && sug.signal !== 'NEUTRAL' && (
                 <div className="rounded-lg bg-violet-500/10 border border-violet-500/30 px-3 py-2 text-[10px] leading-relaxed text-violet-200">
@@ -938,6 +1228,16 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             </div>
           </div>
         ) : null}
+
+        {/* Multi-timeframe alignment matrix */}
+        {detail && detail.mtf && detail.mtf.length > 0 && (
+          <MtfStrip mtf={detail.mtf} current={detail.timeframe} isBn={isBn} />
+        )}
+
+        {/* Fibonacci retracement of the last swing */}
+        {snap && snap.fib && (
+          <FibPanel fib={snap.fib} precision={precision} price={snap.price} isBn={isBn} />
+        )}
 
         {/* Key levels */}
         {snap && snap.levels.length > 0 && (
@@ -993,10 +1293,77 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               </div>
             </div>
           </div>
+
+          {/* Advanced R-based metrics */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center mt-2">
+            <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-2">
+              <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'এক্সপেক্টেন্সি' : 'Expectancy'}</div>
+              <div className={`text-sm font-mono font-extrabold ${performance.expectancyR != null && performance.expectancyR >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                {performance.expectancyR != null ? `${performance.expectancyR >= 0 ? '+' : ''}${performance.expectancyR}R` : '—'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-2">
+              <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'প্রফিট ফ্যাক্টর' : 'Profit factor'}</div>
+              <div className={`text-sm font-mono font-extrabold ${performance.profitFactor != null && performance.profitFactor >= 1 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                {performance.profitFactor != null ? performance.profitFactor : '—'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2 py-2">
+              <div className="text-[9px] text-emerald-300 font-bold">{isBn ? 'গড় জয়' : 'Avg win'}</div>
+              <div className="text-sm font-mono font-extrabold text-emerald-300">
+                {performance.avgWinR != null ? `+${performance.avgWinR}R` : '—'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-2 py-2">
+              <div className="text-[9px] text-rose-300 font-bold">{isBn ? 'গড় পরাজয়' : 'Avg loss'}</div>
+              <div className="text-sm font-mono font-extrabold text-rose-300">
+                {performance.avgLossR != null ? `${performance.avgLossR}R` : '—'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-2">
+              <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'বর্তমান ধারা' : 'Streak'}</div>
+              <div className={`text-sm font-mono font-extrabold ${performance.streak?.type === 'WIN' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                {performance.streak ? `${performance.streak.count}${performance.streak.type === 'WIN' ? (isBn ? ' জয়' : 'W') : (isBn ? ' পরাজয়' : 'L')}` : '—'}
+              </div>
+            </div>
+          </div>
+
+          {/* Equity curve (cumulative R) */}
+          {performance.equityCurve && performance.equityCurve.length >= 2 && (
+            <div className="mt-3 rounded-lg bg-slate-800/40 border border-slate-700 px-3 py-2">
+              <div className="flex items-center justify-between text-[9px] font-bold text-slate-400 mb-1">
+                <span className="flex items-center gap-1"><BarChart3 className="w-3 h-3" /> {isBn ? 'ইকুইটি কার্ভ (ক্রমপুঞ্জিত R)' : 'Equity curve (cumulative R)'}</span>
+                <span className={`font-mono ${performance.equityCurve[performance.equityCurve.length - 1] >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {performance.equityCurve[performance.equityCurve.length - 1] >= 0 ? '+' : ''}
+                  {performance.equityCurve[performance.equityCurve.length - 1]}R
+                </span>
+              </div>
+              <EquitySparkline curve={performance.equityCurve} />
+            </div>
+          )}
+
+          {/* Win rate by confidence tier */}
+          {performance.byConfidence && performance.byConfidence.some((c) => c.decided > 0) && (
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              {performance.byConfidence.map((c) => (
+                <div key={c.tier} className="rounded-lg bg-slate-800/40 border border-slate-700 px-2 py-1.5">
+                  <div className="flex items-center justify-between text-[9px] font-bold text-slate-400">
+                    <span>{c.tier === 'high' ? (isBn ? 'উচ্চ' : 'High') : c.tier === 'medium' ? (isBn ? 'মাঝারি' : 'Medium') : (isBn ? 'নিম্ন' : 'Low')}</span>
+                    <span className="font-mono text-slate-300">{c.winRate != null ? `${c.winRate}%` : '—'}</span>
+                  </div>
+                  <div className="mt-1 h-1 rounded-full bg-slate-700 overflow-hidden">
+                    <div className="h-full rounded-full bg-cyan-500" style={{ width: `${c.winRate ?? 0}%` }} />
+                  </div>
+                  <div className="text-[8px] text-slate-500 mt-0.5 font-mono">{c.wins}/{c.decided}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <p className="mt-2 text-[9px] text-slate-500">
             {isBn
-              ? 'পূর্বের BUY/SELL সিগন্যালগুলোর TP1/TP2/SL হিট পরবর্তী ক্যান্ডেল থেকে ট্র্যাক করা হয় (SL আগে ধরা হয় — রক্ষণশীল হিসাব)। সিমুলেটেড ডেটার ফলাফলও সিমুলেটেড। শুধুমাত্র শিক্ষামূলক।'
-              : 'TP1/TP2/SL hits of earlier BUY/SELL signals are tracked from subsequent candles (SL checked first — conservative). Simulated data produces simulated outcomes. Educational only.'}
+              ? 'R-মাল্টিপল ম্যানেজমেন্ট প্ল্যান অনুসরণ করে (SL = −1R; TP1 = অর্ধেক TP1-এ + অর্ধেক ব্রেক-ইভন; TP2 = অর্ধেক TP1-এ + অর্ধেক TP2-তে)। ফলাফল একই ডেটা সোর্সে ট্র্যাক করা হয় (সিমুলেটেড ডেটার ফলাফলও সিমুলেটেড)। শুধুমাত্র শিক্ষামূলক।'
+              : 'R-multiples follow the management plan (SL = −1R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source (simulated data produces simulated outcomes). Educational only.'}
           </p>
         </div>
       )}
