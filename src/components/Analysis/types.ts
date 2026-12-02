@@ -12,6 +12,7 @@ export interface AnalysisAssetMeta {
 export interface TradeSuggestion {
   signal: 'BUY' | 'SELL' | 'NEUTRAL';
   confidence: 'low' | 'medium' | 'high';
+  score: number;
   entryLow: number | null;
   entryHigh: number | null;
   stopLoss: number | null;
@@ -20,12 +21,27 @@ export interface TradeSuggestion {
   riskReward: number | null;
   reasonEn: string;
   reasonBn: string;
+  managementEn: string;
+  managementBn: string;
 }
 
 export interface KeyLevel {
   price: number;
   type: 'SUPPORT' | 'RESISTANCE';
   strength: number;
+}
+
+export interface CandlePattern {
+  id: string;
+  nameEn: string;
+  nameBn: string;
+  bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+}
+
+export interface HtfInfo {
+  timeframe: string;
+  trend: 'UP' | 'DOWN' | 'MIXED';
+  rsi: number | null;
 }
 
 export interface IndicatorSnapshot {
@@ -45,6 +61,12 @@ export interface IndicatorSnapshot {
   bbLower: number | null;
   trend: 'UP' | 'DOWN' | 'MIXED';
   levels: KeyLevel[];
+  adx: number | null;
+  plusDI: number | null;
+  minusDI: number | null;
+  volumeRatio: number | null;
+  pattern: CandlePattern | null;
+  htf: HtfInfo | null;
 }
 
 export interface AnalysisSeries {
@@ -58,6 +80,9 @@ export interface AnalysisSeries {
   macd: (number | null)[];
   macdSignal: (number | null)[];
   macdHist: (number | null)[];
+  adx: (number | null)[];
+  plusDI: (number | null)[];
+  minusDI: (number | null)[];
 }
 
 export interface FullAnalysis {
@@ -84,12 +109,15 @@ export interface ScanItem {
   rsi: number | null;
   signal: 'BUY' | 'SELL' | 'NEUTRAL';
   confidence: 'low' | 'medium' | 'high';
+  score: number;
   riskReward: number | null;
   reasonBn: string;
   reasonEn: string;
   dataSource: 'live' | 'simulated';
   engine: 'gemini' | 'rules';
 }
+
+export type SignalOutcome = 'PENDING' | 'TP1' | 'TP2' | 'SL' | 'EXPIRED';
 
 export interface HistoryEntry {
   id: string;
@@ -102,9 +130,25 @@ export interface HistoryEntry {
   engine: string;
   dataSource: string;
   price: number;
+  score?: number;
   riskReward: number | null;
   reasonBn: string;
   reasonEn: string;
+  stopLoss?: number | null;
+  takeProfit1?: number | null;
+  takeProfit2?: number | null;
+  outcome?: SignalOutcome;
+  outcomeAt?: number;
+}
+
+export interface PerformanceStats {
+  totalSignals: number;
+  wins: number;
+  losses: number;
+  pending: number;
+  expired: number;
+  winRate: number | null;
+  note: string;
 }
 
 export const ANALYSIS_TIMEFRAMES = ['5m', '15m', '1h', '4h', '1d'] as const;

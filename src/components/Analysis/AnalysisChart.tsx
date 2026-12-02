@@ -24,6 +24,7 @@ const COLORS = {
   bb: 'rgba(148, 163, 184, 0.45)',
   bbFill: 'rgba(148, 163, 184, 0.05)',
   rsi: '#e879f9',
+  adx: '#fbbf24',
   macd: '#38bdf8',
   macdSignal: '#f59e0b',
   support: 'rgba(16, 185, 129, 0.55)',
@@ -285,10 +286,26 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         ctx.fillText(String(guide), 8 + plotW + 6, yRsi(guide));
       }
       drawLine(series.rsi, COLORS.rsi, yRsi, 1.3);
+      // ADX overlay (same 0–100 scale) with the 25 "strong trend" guide.
+      if (series.adx && series.adx.some((v) => v !== null)) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(8, yRsi(25));
+        ctx.lineTo(8 + plotW, yRsi(25));
+        ctx.stroke();
+        ctx.setLineDash([]);
+        drawLine(series.adx, COLORS.adx, yRsi, 1.1);
+      }
       ctx.fillStyle = COLORS.rsi;
       ctx.textAlign = 'left';
       const lastRsi = [...series.rsi].reverse().find((v) => v !== null);
+      const lastAdx = series.adx ? [...series.adx].reverse().find((v) => v !== null) : null;
       ctx.fillText(`RSI ${lastRsi != null ? lastRsi.toFixed(1) : '—'}`, 12, rsiTop + 9);
+      if (lastAdx != null) {
+        ctx.fillStyle = COLORS.adx;
+        ctx.fillText(`ADX ${lastAdx.toFixed(0)}`, 90, rsiTop + 9);
+      }
 
       // ---- MACD pane
       ctx.strokeStyle = COLORS.grid;
