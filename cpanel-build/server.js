@@ -2301,6 +2301,12 @@ app.get(["/.well-known/ai-catalog.json", "/ai-catalog.json"], (_req, res) => {
 async function start() {
   if (process.env.NODE_ENV === "production") {
     const staticDir = fs3.existsSync(path3.resolve(__dirname3, "dist", "index.html")) ? path3.resolve(__dirname3, "dist") : __dirname3;
+    app.use((req, res, next) => {
+      const p = req.path.toLowerCase();
+      const blocked = p.endsWith(".php") && p !== "/api-blogs.php" || p.includes(".tradebd-admin-hash") || p === "/blogs-data.json" || p.endsWith("/blogs-data.json") || p === "/.env" || p.includes("/.env") || p.endsWith("analysis-admin.json") || p.endsWith("market-analysis-history.json");
+      if (blocked) return res.status(403).json({ error: "Forbidden" });
+      next();
+    });
     app.use(express.static(staticDir, { dotfiles: "allow" }));
     app.use((req, res) => {
       const cleanRoute = req.path.replace(/^\/+|\/+$/g, "");
