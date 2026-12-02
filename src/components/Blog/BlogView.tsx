@@ -2719,14 +2719,14 @@ Traders starting with $50 or $100 often try to double their balance overnight. H
           )}
 
           {/* Interactive Practice CTA Banner inside Article */}
-          <div className="p-5 rounded-2xl bg-gradient-to-r from-emerald-950/60 via-slate-900 to-cyan-950/60 border border-emerald-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="text-sm sm:text-base font-extrabold text-white">
+              <div className="text-sm sm:text-base font-bold text-emerald-900">
                 {isBn
                   ? 'এখনই যা শিখলেন তা লাইভ মার্কেটে ঝুঁকি ছাড়া অনুশীলন করুন!'
                   : 'Practice What You Just Learned Risk-Free!'}
               </div>
-              <p className="text-xs text-slate-300">
+              <p className="text-xs text-emerald-800">
                 {isBn
                   ? 'কোনো ডিপোজিট বা সাইন-আপ ছাড়াই কাস্টম ডেমো ফান্ড নিয়ে লাইভ চার্টে ট্রেড প্র্যাকটিস করুন।'
                   : 'Open virtual positions on live candlestick charts with customizable demo funds.'}
@@ -2736,7 +2736,7 @@ Traders starting with $50 or $100 often try to double their balance overnight. H
               onClick={() =>
                 onNavigateTab?.(activeArticle.ctaTab || 'SIMULATOR')
               }
-              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-2 shrink-0 cursor-pointer shadow-md"
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 shrink-0 cursor-pointer shadow-sm"
             >
               <TrendingUp className="w-4 h-4" />
               <span>
@@ -2857,9 +2857,9 @@ Traders starting with $50 or $100 often try to double their balance overnight. H
       )}
 
       {/* Hero Header */}
-      <div className="bg-gradient-to-br from-[#0b1324] via-[#0b0f19] to-[#09191f] border border-slate-800 rounded-2xl p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-xl">
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-sm">
         <div className="space-y-2 max-w-3xl">
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold">
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
             <BookOpen className="w-3.5 h-3.5" />
             <span>
               {isBn
@@ -2867,12 +2867,12 @@ Traders starting with $50 or $100 often try to double their balance overnight. H
                 : 'Tradebd Financial Education & Market Guides'}
             </span>
           </div>
-          <h1 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight">
+          <h1 className="text-xl sm:text-3xl font-bold text-slate-900 tracking-tight">
             {isBn
               ? 'শিক্ষণীয় ট্রেডিং ব্লগ, গাইড ও মার্কেট অ্যানালাইসিস আর্টিকেল'
               : 'Educational Trading Blog, Strategy Guides & Market Analysis'}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
             {isBn
               ? 'ফরেক্স, ক্রিপ্টোকারেন্সি, ক্যান্ডেলস্টিক চার্ট প্যাটার্ন, বাংলাদেশ সময় অনুযায়ী ট্রেডিং সেশন এবং মানি ম্যানেজমেন্টের বিস্তারিত বাংলা ও ইংরেজি আর্টিকেল।'
               : 'In-depth tutorials on Forex, Crypto, Candlestick Patterns, Global Sessions, and Risk Management in both English and Bengali.'}

@@ -587,7 +587,7 @@ export const PaperTradingPanel: React.FC<PaperTradingPanelProps> = ({
                       : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
                   }`}
                 >
-                  {currentAsset.category === 'crypto' ? '🪙 CRYPTO SECTION' : '💱 FOREX SECTION'}
+                  {currentAsset.category === 'crypto' ? 'CRYPTO SECTION' : 'FOREX SECTION'}
                 </span>
                 <div>
                   <span className="font-bold text-white font-mono">{currentAsset.symbol}</span>

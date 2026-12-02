@@ -21,8 +21,6 @@ import {
   ChevronRight,
   PenTool,
   Globe,
-  Sun,
-  Moon,
   Radar,
 } from 'lucide-react';
 
@@ -61,43 +59,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isBn = language === 'bn';
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [isLightMode, setIsLightMode] = useState<boolean>(() => {
-    try {
-      if (typeof document !== 'undefined') {
-        const saved = localStorage.getItem('tradebd_theme_v2');
-        if (saved === 'dark') return false;
-      }
-      return true;
-    } catch {
-      return true;
-    }
-  });
   const langMenuRef = useRef<HTMLDivElement>(null);
 
+  // Light theme only — dark mode has been removed from the site.
   useEffect(() => {
-    if (isLightMode) {
-      document.documentElement.classList.add('light-mode');
-    } else {
-      document.documentElement.classList.remove('light-mode');
-    }
-    window.dispatchEvent(new CustomEvent('tradebd:theme-change', { detail: { isLightMode } }));
-  }, [isLightMode]);
-
-  const toggleThemeMode = () => {
-    const nextLight = !isLightMode;
-    setIsLightMode(nextLight);
-    if (nextLight) {
-      document.documentElement.classList.add('light-mode');
-    } else {
-      document.documentElement.classList.remove('light-mode');
-    }
+    document.documentElement.classList.add('light-mode');
     try {
-      localStorage.setItem('tradebd_theme_v2', nextLight ? 'light' : 'dark');
+      localStorage.removeItem('tradebd_theme_v2');
     } catch {
       // ignore storage error
     }
-    window.dispatchEvent(new CustomEvent('tradebd:theme-change', { detail: { isLightMode: nextLight } }));
-  };
+  }, []);
 
   // Close language dropdown on click outside
   useEffect(() => {
@@ -150,8 +122,6 @@ export const Navbar: React.FC<NavbarProps> = ({
       label: isBn ? 'ক্যালেন্ডার, সেশন ও নিউজ' : 'Calendar, Sessions & News',
       subtitle: isBn ? 'বাংলাদেশ সময় (BST) সেশন, অর্থনৈতিক ক্যালেন্ডার ও নিউজ' : 'BST Forex Sessions, Economic Calendar & News',
       icon: Calendar,
-      badge: 'LIVE',
-      badgeColor: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
     },
     {
       id: 'ACADEMY',
@@ -166,8 +136,6 @@ export const Navbar: React.FC<NavbarProps> = ({
         ? 'ফরেক্স, ক্রিপ্টো ও চার্ট অ্যানালাইসিস নিয়ে বিস্তারিত ব্লগ'
         : 'In-depth Forex, Crypto & Chart Analysis guides',
       icon: PenTool,
-      badge: 'SEO',
-      badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
     },
     {
       id: 'PATTERNS',
@@ -272,48 +240,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* Zone 2: Theme Toggle, Language Selector, Demo Balance & CTA */}
+        {/* Zone 2: Language Selector, Demo Balance & CTA */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-          {/* Light (Default) / Dark Mode Segmented Toggle Pill */}
-          <div
-            role="group"
-            aria-label="Theme Mode Toggle"
-            className="min-h-[34px] flex items-center p-0.5 bg-slate-900 border border-slate-700/90 rounded-lg text-xs font-bold"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (!isLightMode) toggleThemeMode();
-              }}
-              aria-label="Switch to Light Mode"
-              title={isBn ? 'লাইট মোড (ডিফল্ট)' : 'Light Mode (Default)'}
-              className={`min-h-[28px] flex items-center gap-1 px-2 py-1 rounded-md transition-all cursor-pointer ${
-                isLightMode
-                  ? 'bg-cyan-400 text-slate-950 font-extrabold shadow-xs'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Sun className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline text-[11px]">{isBn ? 'লাইট' : 'Light'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (isLightMode) toggleThemeMode();
-              }}
-              aria-label="Switch to Dark Mode"
-              title={isBn ? 'ডার্ক মোড চালু করুন' : 'Switch to Dark Mode'}
-              className={`min-h-[28px] flex items-center gap-1 px-2 py-1 rounded-md transition-all cursor-pointer ${
-                !isLightMode
-                  ? 'bg-cyan-400 text-slate-950 font-extrabold shadow-xs'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Moon className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline text-[11px]">{isBn ? 'ডার্ক' : 'Dark'}</span>
-            </button>
-          </div>
-
           {/* Language & Translate Selector Dropdown */}
           <div className="relative" ref={langMenuRef}>
             <button
@@ -675,35 +603,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* Bottom Drawer Theme, Language & Virtual Balance Card */}
+        {/* Bottom Drawer Language & Virtual Balance Card */}
         <div className="p-3.5 border-t border-slate-800 bg-slate-950/80 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
-            <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
-              {isLightMode ? (
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-              ) : (
-                <Moon className="w-3.5 h-3.5 text-cyan-400" />
-              )}
-              <span>{isBn ? 'থিম মোড (Theme):' : 'Theme Mode:'}</span>
-            </span>
-            <button
-              type="button"
-              onClick={toggleThemeMode}
-              className="bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200 font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              {isLightMode ? (
-                <>
-                  <Moon className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>{isBn ? 'ডার্ক মোড (Dark)' : 'Switch to Dark'}</span>
-                </>
-              ) : (
-                <>
-                  <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{isBn ? 'লাইট মোড (Light)' : 'Switch to Light'}</span>
-                </>
-              )}
-            </button>
-          </div>
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
             <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
               <Globe className="w-3.5 h-3.5 text-cyan-400" />

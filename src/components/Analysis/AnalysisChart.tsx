@@ -12,27 +12,28 @@ interface AnalysisChartProps {
   timeframe: string;
 }
 
+// Light-theme palette (the site is light-only) — readable on a white canvas.
 const COLORS = {
-  bg: '#0a0f1a',
-  grid: 'rgba(148, 163, 184, 0.08)',
-  axisText: '#64748b',
-  up: '#10b981',
-  down: '#f43f5e',
-  ema20: '#f59e0b',
-  ema50: '#38bdf8',
-  ema200: '#a78bfa',
-  bb: 'rgba(148, 163, 184, 0.45)',
-  bbFill: 'rgba(148, 163, 184, 0.05)',
-  rsi: '#e879f9',
-  adx: '#fbbf24',
-  macd: '#38bdf8',
-  macdSignal: '#f59e0b',
-  support: 'rgba(16, 185, 129, 0.55)',
-  resistance: 'rgba(244, 63, 94, 0.55)',
-  entry: 'rgba(56, 189, 248, 0.16)',
-  entryLine: '#38bdf8',
-  sl: '#f43f5e',
-  tp: '#10b981',
+  bg: '#ffffff',
+  grid: 'rgba(15, 23, 42, 0.08)',
+  axisText: '#334155',
+  up: '#059669',
+  down: '#dc2626',
+  ema20: '#d97706',
+  ema50: '#0284c7',
+  ema200: '#7c3aed',
+  bb: 'rgba(100, 116, 139, 0.5)',
+  bbFill: 'rgba(100, 116, 139, 0.06)',
+  rsi: '#c026d3',
+  adx: '#ca8a04',
+  macd: '#0284c7',
+  macdSignal: '#d97706',
+  support: 'rgba(5, 150, 105, 0.75)',
+  resistance: 'rgba(220, 38, 38, 0.7)',
+  entry: 'rgba(2, 132, 199, 0.12)',
+  entryLine: '#0284c7',
+  sl: '#dc2626',
+  tp: '#059669',
 };
 
 function fmt(value: number, precision: number): string {
@@ -274,7 +275,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
       ctx.strokeRect(8, rsiTop, plotW, rsiH);
       const yRsi = (v: number) => rsiTop + ((100 - v) / 100) * rsiH;
       for (const guide of [30, 70]) {
-        ctx.strokeStyle = 'rgba(232, 121, 249, 0.22)';
+        ctx.strokeStyle = 'rgba(192, 38, 211, 0.25)';
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
         ctx.moveTo(8, yRsi(guide));
@@ -288,7 +289,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
       drawLine(series.rsi, COLORS.rsi, yRsi, 1.3);
       // ADX overlay (same 0–100 scale) with the 25 "strong trend" guide.
       if (series.adx && series.adx.some((v) => v !== null)) {
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.3)';
         ctx.setLineDash([2, 4]);
         ctx.beginPath();
         ctx.moveTo(8, yRsi(25));
@@ -315,7 +316,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         for (const v of arr) if (v !== null) mMax = Math.max(mMax, Math.abs(v));
       }
       const yMacd = (v: number) => macdTop + ((mMax - v) / (2 * mMax)) * macdH;
-      ctx.strokeStyle = 'rgba(148,163,184,0.2)';
+      ctx.strokeStyle = 'rgba(100,116,139,0.25)';
       ctx.beginPath();
       ctx.moveTo(8, yMacd(0));
       ctx.lineTo(8 + plotW, yMacd(0));
@@ -326,7 +327,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         const x = xAt(i);
         const y0 = yMacd(0);
         const y1 = yMacd(h);
-        ctx.fillStyle = h >= 0 ? 'rgba(16,185,129,0.55)' : 'rgba(244,63,94,0.55)';
+        ctx.fillStyle = h >= 0 ? 'rgba(5,150,105,0.55)' : 'rgba(220,38,38,0.55)';
         ctx.fillRect(x - candleW / 2, Math.min(y0, y1), candleW, Math.max(1, Math.abs(y1 - y0)));
       }
       drawLine(series.macd, COLORS.macd, yMacd, 1.2);
@@ -344,7 +345,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         ctx.fillText(fmtTime(candles[i].time, timeframe), xAt(i), height - padBottom / 2);
       }
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 11px "Plus Jakarta Sans", ui-sans-serif, sans-serif';
       ctx.fillText(`${symbol} · ${timeframe}`, 10, 11);
       ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
@@ -389,17 +390,17 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
   }, [candles, series, levels, suggestion, precision, symbol, timeframe]);
 
   return (
-    <div className="relative w-full h-[380px] sm:h-[440px] rounded-xl overflow-hidden border border-slate-800 bg-[#0a0f1a]">
+    <div className="relative w-full h-[380px] sm:h-[440px] rounded-xl overflow-hidden border border-slate-300 bg-white">
       <div ref={wrapRef} className="absolute inset-0">
         <canvas ref={canvasRef} className="w-full h-full block" />
       </div>
-      <div className="absolute bottom-6 left-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[9px] font-mono pointer-events-none bg-[#0a0f1a]/70 rounded px-1.5 py-0.5">
+      <div className="absolute bottom-6 left-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[9px] font-mono pointer-events-none bg-white/80 rounded px-1.5 py-0.5">
         <span style={{ color: COLORS.ema20 }}>EMA20</span>
         <span style={{ color: COLORS.ema50 }}>EMA50</span>
         <span style={{ color: COLORS.ema200 }}>EMA200</span>
-        <span className="text-slate-400">BB(20,2)</span>
-        <span className="text-emerald-400">S</span>
-        <span className="text-rose-400">R</span>
+        <span className="text-slate-600">BB(20,2)</span>
+        <span className="text-emerald-700">S</span>
+        <span className="text-rose-700">R</span>
       </div>
     </div>
   );

@@ -51,12 +51,12 @@ export const MarketSectionsBar: React.FC<MarketSectionsBarProps> = ({
         : 'Both Sections (FOREX + CRYPTO)',
     cryptoTab:
       language === 'bn'
-        ? '🪙 ক্রিপ্টো সেকশন (CRYPTO)'
-        : '🪙 CRYPTO Section',
+        ? 'ক্রিপ্টো সেকশন (CRYPTO)'
+        : 'CRYPTO Section',
     forexTab:
       language === 'bn'
-        ? '💱 ফরেক্স সেকশন (FOREX)'
-        : '💱 FOREX Section',
+        ? 'ফরেক্স সেকশন (FOREX)'
+        : 'FOREX Section',
     cryptoTitle:
       language === 'bn'
         ? 'CRYPTO মার্কেট সেকশন (ক্রিপ্টোকারেন্সি)'

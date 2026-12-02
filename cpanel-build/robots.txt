@@ -6,5 +6,7 @@ Allow: /
 
 User-agent: *
 Allow: /
+Disallow: /analysis
+Disallow: /api/analysis/
 
 Sitemap: https://tradebd.online/sitemap.xml
