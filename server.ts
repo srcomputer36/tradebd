@@ -499,7 +499,9 @@ app.use(['/analysis', '/ai-analysis', '/signals'], (_req, res, next) => {
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   next();
 });
-registerMarketAnalysisRoutes(app);
+// The blog admin password (declared below) also unlocks AI Market Analysis.
+// The getter is read lazily at request time, so blog password changes apply live.
+registerMarketAnalysisRoutes(app, () => serverAdminPassword);
 
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles
 const blogsDataFile = path.resolve(__dirname, 'public', 'blogs-data.json');

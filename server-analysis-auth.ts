@@ -304,7 +304,25 @@ function authPayload(s: AnalysisSession) {
 /* Routes                                                              */
 /* ------------------------------------------------------------------ */
 
-export function registerAnalysisAuthRoutes(app: Express) {
+export function registerAnalysisAuthRoutes(app: Express, getBlogPassword?: () => string) {
+  // The blog admin password is also accepted here, so one password opens both
+  // the blog editor and the AI Market Analysis section. Compared in constant
+  // time; reads the live blog password so a blog password change takes effect
+  // immediately.
+  const blogPasswordMatches = (password: string): boolean => {
+    if (!getBlogPassword || !password) return false;
+    const blog = getBlogPassword();
+    if (!blog) return false;
+    const a = Buffer.from(password);
+    const b = Buffer.from(blog);
+    if (a.length !== b.length) return false;
+    try {
+      return crypto.timingSafeEqual(a, b);
+    } catch {
+      return false;
+    }
+  };
+
   // Private section: never index, never cache.
   app.use('/api/analysis', (_req, res, next) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
@@ -331,6 +349,7 @@ export function registerAnalysisAuthRoutes(app: Express) {
       authenticated: false,
       setupRequired: !configured && process.env.ANALYSIS_DISABLE_SETUP !== '1',
       setupDisabled: !configured && process.env.ANALYSIS_DISABLE_SETUP === '1',
+      blogLoginAvailable: Boolean(getBlogPassword),
     });
   });
 
@@ -381,13 +400,35 @@ export function registerAnalysisAuthRoutes(app: Express) {
     }
     rec.windowCount += 1;
 
+    const body = req.body || {};
+    const password = typeof body.password === 'string' ? body.password.slice(0, MAX_PASSWORD_LEN) : '';
+
+    // The blog admin password opens this section too — even before a separate
+    // analysis password has been set up.
+    if (blogPasswordMatches(password)) {
+      rec.fails = 0;
+      const s = createSession();
+      setSessionCookie(res, req, s.token);
+      return res.json(authPayload(s));
+    }
+
     const record = loadPasswordRecord();
     if (!record) {
+      // With blog login enabled, the blog password is the credential; a
+      // non-match is a wrong password (retryable), not a setup redirect.
+      if (getBlogPassword) {
+        rec.fails += 1;
+        const left = Math.max(0, MAX_FAILED_ATTEMPTS - rec.fails);
+        if (rec.fails >= MAX_FAILED_ATTEMPTS) {
+          rec.lockedUntil = Date.now() + LOCKOUT_MS;
+          rec.fails = 0;
+          return res.status(429).json({ status: 'error', code: 'LOCKED', error: '5 wrong attempts — login locked for 15 minutes.', retryAfterSec: Math.ceil(LOCKOUT_MS / 1000) });
+        }
+        return res.status(401).json({ status: 'error', code: 'WRONG_PASSWORD', error: 'Wrong password.', attemptsLeft: left });
+      }
       return res.status(409).json({ status: 'error', code: 'SETUP_REQUIRED', error: 'No admin password configured yet. Use first-time setup.' });
     }
 
-    const body = req.body || {};
-    const password = typeof body.password === 'string' ? body.password.slice(0, MAX_PASSWORD_LEN) : '';
     if (!password || !verifyPassword(password, record)) {
       rec.fails += 1;
       const left = Math.max(0, MAX_FAILED_ATTEMPTS - rec.fails);

@@ -1452,10 +1452,11 @@ function makeRateLimiter(maxPerMinute: number) {
 /* Routes                                                              */
 /* ------------------------------------------------------------------ */
 
-export function registerMarketAnalysisRoutes(app: Express) {
+export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () => string) {
   // Admin auth (login / setup / logout / change-password / status) — public
   // endpoints, but every DATA route below requires a valid admin session.
-  registerAnalysisAuthRoutes(app);
+  // The blog admin password is accepted as a login credential too.
+  registerAnalysisAuthRoutes(app, getBlogPassword);
 
   const analyzeLimiter = makeRateLimiter(20);
   const scanLimiter = makeRateLimiter(6);
