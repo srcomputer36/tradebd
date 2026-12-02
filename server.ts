@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { registerMarketAnalysisRoutes } from './server-analysis';
 
 dotenv.config();
 
@@ -491,6 +492,9 @@ Keep the answer under 120 words, structured with 2-3 bullet points if helpful.`;
     res.status(500).json({ error: 'Internal server error' });
   }
 });
+
+// AI Market Analysis section: live market data + indicators + AI trade suggestions
+registerMarketAnalysisRoutes(app);
 
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles
 const blogsDataFile = path.resolve(__dirname, 'public', 'blogs-data.json');

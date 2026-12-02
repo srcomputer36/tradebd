@@ -108,6 +108,93 @@ export function calculateBollingerBands(
 }
 
 /**
+ * Calculate MACD (12, 26, 9) — line, signal and histogram
+ */
+export interface MacdResult {
+  macd: (number | null)[];
+  signal: (number | null)[];
+  histogram: (number | null)[];
+}
+
+export function calculateMACD(
+  candles: Candle[],
+  fastPeriod: number = 12,
+  slowPeriod: number = 26,
+  signalPeriod: number = 9
+): MacdResult {
+  const len = candles.length;
+  const macd: (number | null)[] = new Array(len).fill(null);
+  const signal: (number | null)[] = new Array(len).fill(null);
+  const histogram: (number | null)[] = new Array(len).fill(null);
+  if (len < slowPeriod + signalPeriod) return { macd, signal, histogram };
+
+  const emaFast = calculateEMA(candles, fastPeriod);
+  const emaSlow = calculateEMA(candles, slowPeriod);
+
+  for (let i = 0; i < len; i++) {
+    if (emaFast[i] !== null && emaSlow[i] !== null) {
+      macd[i] = (emaFast[i] as number) - (emaSlow[i] as number);
+    }
+  }
+
+  // Signal line = EMA of the MACD line (seeded with SMA of first signalPeriod values)
+  const firstMacdIdx = macd.findIndex((v) => v !== null);
+  if (firstMacdIdx === -1 || firstMacdIdx + signalPeriod > len) {
+    return { macd, signal, histogram };
+  }
+  const k = 2 / (signalPeriod + 1);
+  let seed = 0;
+  for (let i = firstMacdIdx; i < firstMacdIdx + signalPeriod; i++) {
+    seed += macd[i] as number;
+  }
+  let sig = seed / signalPeriod;
+  const sigIdx = firstMacdIdx + signalPeriod - 1;
+  signal[sigIdx] = sig;
+  histogram[sigIdx] = (macd[sigIdx] as number) - sig;
+  for (let i = sigIdx + 1; i < len; i++) {
+    const m = macd[i] as number;
+    sig = m * k + sig * (1 - k);
+    signal[i] = sig;
+    histogram[i] = m - sig;
+  }
+
+  return { macd, signal, histogram };
+}
+
+/**
+ * Calculate Average True Range (ATR) with Wilder smoothing
+ */
+export function calculateATR(candles: Candle[], period: number = 14): (number | null)[] {
+  const len = candles.length;
+  const result: (number | null)[] = new Array(len).fill(null);
+  if (len <= period) return result;
+
+  const trueRanges: number[] = new Array(len).fill(0);
+  trueRanges[0] = candles[0].high - candles[0].low;
+  for (let i = 1; i < len; i++) {
+    const c = candles[i];
+    const prevClose = candles[i - 1].close;
+    trueRanges[i] = Math.max(
+      c.high - c.low,
+      Math.abs(c.high - prevClose),
+      Math.abs(c.low - prevClose)
+    );
+  }
+
+  let sum = 0;
+  for (let i = 1; i <= period; i++) sum += trueRanges[i];
+  let atr = sum / period;
+  result[period] = atr;
+
+  for (let i = period + 1; i < len; i++) {
+    atr = (atr * (period - 1) + trueRanges[i]) / period;
+    result[i] = atr;
+  }
+
+  return result;
+}
+
+/**
  * Identify Key Support & Resistance Price Levels from local pivots
  */
 export interface KeyLevel {

@@ -11,6 +11,7 @@ export const TRANSLATIONS: Partial<Record<Language, Record<string, string>>> = {
     navPatterns: 'Pattern Gallery',
     navCalculator: 'Risk Calculator',
     navMentor: 'AI Mentor',
+    navAnalysis: 'AI Market Analysis',
     demoFund: 'Demo Balance',
     resetDemo: 'Reset Demo',
     practiceTrading: 'Practice Trading',
@@ -22,6 +23,7 @@ export const TRANSLATIONS: Partial<Record<Language, Record<string, string>>> = {
     navPatternsShort: 'Patterns',
     navCalculatorShort: 'Calculator',
     navMentorShort: 'AI Mentor',
+    navAnalysisShort: 'AI Signals',
 
     // Quick Order & Checklist (App.tsx)
     quickTradeTitle: 'Quick Trade Execution',
@@ -222,6 +224,7 @@ export const TRANSLATIONS: Partial<Record<Language, Record<string, string>>> = {
     navPatterns: 'প্যাটার্ন গ্যালারি',
     navCalculator: 'রিস্ক ক্যালকুলেটর',
     navMentor: 'এআই মেন্টর',
+    navAnalysis: 'এআই মার্কেট অ্যানালাইসিস',
     demoFund: 'ডেমো ফান্ড',
     resetDemo: 'রিসেট ডেমো',
     practiceTrading: 'ট্রেড প্র্যাকটিস করুন',
@@ -233,6 +236,7 @@ export const TRANSLATIONS: Partial<Record<Language, Record<string, string>>> = {
     navPatternsShort: 'প্যাটার্ন',
     navCalculatorShort: 'ক্যালকুলেটর',
     navMentorShort: 'এআই',
+    navAnalysisShort: 'সিগন্যাল',
 
     // Quick Order & Checklist (App.tsx)
     quickTradeTitle: 'দ্রুত ট্রেড এক্সিকিউট',

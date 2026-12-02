@@ -23,6 +23,7 @@ import {
   Globe,
   Sun,
   Moon,
+  Radar,
 } from 'lucide-react';
 
 export type NavTab =
@@ -34,6 +35,7 @@ export type NavTab =
   | 'PATTERNS'
   | 'CALCULATOR'
   | 'MENTOR'
+  | 'ANALYSIS'
   | 'LEGAL';
 
 interface NavbarProps {
@@ -185,6 +187,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       subtitle: isBn ? 'ট্রেড সেটআপ ও রিস্ক-রিওয়ার্ড মূল্যায়ন' : 'Trade setup & risk-reward analyzer',
       icon: BrainCircuit,
     },
+    {
+      id: 'ANALYSIS',
+      label: t('navAnalysis'),
+      subtitle: isBn ? 'এআই নিজে থেকে মার্কেট স্ক্যান করে ট্রেড সাজেশন দেয়' : 'AI auto-scans markets & suggests trades',
+      icon: Radar,
+      badge: 'AI',
+      badgeColor: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30',
+    },
   ];
 
   const tabPathMap: Record<NavTab, string> = {
@@ -196,6 +206,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     PATTERNS: '/patterns',
     CALCULATOR: '/calculator',
     MENTOR: '/mentor',
+    ANALYSIS: '/analysis',
     LEGAL: '/about',
   };
 
