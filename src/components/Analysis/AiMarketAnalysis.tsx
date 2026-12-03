@@ -50,6 +50,7 @@ import {
   type MtfCell,
   type FibInfo,
   type MarketRegime,
+  type TradeSuggestion,
 } from './types';
 
 const AUTO_SCAN_SECONDS = 300; // 5 minutes
@@ -240,6 +241,94 @@ const FibPanel: React.FC<{ fib: FibInfo; precision: number; price: number; isBn:
       <p className="mt-1.5 text-[8px] text-slate-500">
         {isBn ? '০.৫–০.৬১৮ গোল্ডেন জোন; দামের সবচেয়ে কাছে থাকা লেভেলটি হাইলাইট করা।' : '0.5–0.618 is the golden zone; the level nearest to price is highlighted.'}
       </p>
+    </div>
+  );
+};
+
+/** Visual price ladder: SL / entry / TP1 / TP2 placed on a horizontal price axis. */
+const TradeLadder: React.FC<{ sug: TradeSuggestion; precision: number; isBn: boolean }> = ({ sug, precision, isBn }) => {
+  if (sug.signal === 'NEUTRAL' || sug.entryLow == null || sug.entryHigh == null || sug.stopLoss == null || sug.takeProfit1 == null || sug.takeProfit2 == null) return null;
+  const entry = (sug.entryLow + sug.entryHigh) / 2;
+  const levels = [
+    { key: 'sl', label: isBn ? 'স্টপ-লস' : 'Stop-loss', price: sug.stopLoss, color: '#b23a48' },
+    { key: 'entry', label: isBn ? 'এন্ট্রি' : 'Entry', price: entry, color: '#0d7680' },
+    { key: 'tp1', label: 'TP1', price: sug.takeProfit1, color: '#217a46' },
+    { key: 'tp2', label: 'TP2', price: sug.takeProfit2, color: '#196238' },
+  ].sort((a, b) => a.price - b.price);
+  const min = levels[0].price;
+  const max = levels[levels.length - 1].price;
+  const span = max - min || 1;
+  const pos = (p: number) => 6 + ((p - min) / span) * 88;
+  return (
+    <div className="rounded-xl border border-slate-800 bg-[#0b0f19] px-4 py-3">
+      <div className="text-[10px] font-extrabold text-slate-300 flex items-center gap-1 mb-1">
+        <Ruler className="w-3 h-3" /> {isBn ? 'ট্রেড ম্যাপ — দামের সিঁড়ি' : 'Trade map — price ladder'}
+      </div>
+      <p className="text-[9px] text-slate-500 mb-3">
+        {isBn ? 'লাভের দূরত্ব (সবুজ) ঝুঁকির দূরত্বের (লাল) চেয়ে বড় হলে ট্রেডটি লাভজনক।' : 'A trade is worthwhile when the reward distance (green) is larger than the risk distance (red).'}
+      </p>
+      <div className="relative h-16 mx-1">
+        <div className="absolute top-1/2 left-0 right-0 h-1 -translate-y-1/2 rounded bg-slate-700" />
+        {levels.map((l) => (
+          <div key={l.key} className="absolute top-0 bottom-0 flex flex-col items-center justify-between" style={{ left: `${pos(l.price)}%`, transform: 'translateX(-50%)' }}>
+            <div className="text-[9px] font-bold whitespace-nowrap" style={{ color: l.color }}>{l.label}</div>
+            <div className="w-3 h-3 rounded-full border-2" style={{ background: l.color, borderColor: '#fffdf8' }} />
+            <div className="text-[9px] font-mono font-bold whitespace-nowrap" style={{ color: l.color }}>{fmt(l.price, precision)}</div>
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-between text-[9px] text-slate-500 mt-1">
+        <span>{isBn ? '← কম দাম' : '← lower price'}</span>
+        <span>{isBn ? 'বেশি দাম →' : 'higher price →'}</span>
+      </div>
+    </div>
+  );
+};
+
+/** Collapsible plain-language guide to every indicator shown on the dashboard. */
+const IndicatorGlossary: React.FC<{ isBn: boolean }> = ({ isBn }) => {
+  const [open, setOpen] = useState(false);
+  const items: { term: string; bn: string; en: string }[] = [
+    { term: 'RSI', bn: 'দাম কত দ্রুত বাড়ছে/কমছে তা ০–১০০ স্কেলে মাপে। ৩০-এর নিচে = অতিরিক্ত বিক্রি (সস্তা), ৭০-এর উপরে = অতিরিক্ত কেনা (মহার্ঘ)।', en: 'Measures how fast price rises/falls on a 0–100 scale. Below 30 = oversold (cheap), above 70 = overbought (expensive).' },
+    { term: 'EMA', bn: 'এক্সপোনেনশিয়াল মুভিং এভারেজ — সাম্প্রতিক দামকে বেশি গুরুত্ব দিয়ে গড় বের করে। ২০ > ৫০ > ২০০ হলে আপট্রেন্ড, উল্টো হলে ডাউনট্রেন্ড।', en: 'Exponential Moving Average — a trend line weighting recent prices more. 20 > 50 > 200 means uptrend; the reverse means downtrend.' },
+    { term: 'MACD', bn: 'দুই EMA-এর পার্থক্য দিয়ে মোমেন্টাম দেখায়। হিস্টোগ্রাম পজিটিভ ও বাড়লে ক্রেতারা শক্তিশালী।', en: 'Shows momentum from the gap between two EMAs. A positive, rising histogram means buyers are strengthening.' },
+    { term: 'Bollinger Bands', bn: 'দামের চারপাশে একটি ব্যান্ড। দাম নিচের ব্যান্ড ছুঁলে সস্তা, উপরের ব্যান্ড ছুঁলে মহার্ঘ বলে ধরা হয়।', en: 'A band around price. Touching the lower band suggests cheap; the upper band suggests expensive.' },
+    { term: 'ATR', bn: 'গড় ভোলাটিলিটি — দাম সাধারণত কতটা ওঠানামা করে। স্টপ-লস কত দূরে রাখবেন তা ঠিক করতে সাহায্য করে।', en: 'Average True Range — how much price typically swings. Helps set a sensible stop-loss distance.' },
+    { term: 'ADX', bn: 'ট্রেন্ড কত শক্তিশালী তা মাপে (দিক নয়)। ২৫-এর উপরে = শক্তিশালী ট্রেন্ড, ১৮-এর নিচে = এলোমেলো মার্কেট।', en: 'Measures trend strength (not direction). Above 25 = strong trend; below 18 = choppy market.' },
+    { term: 'Stochastic', bn: 'দাম তার সাম্প্রতিক রেঞ্জের কোথায় আছে তা দেখায়। ২০-এর নিচে ওভারসোল্ড, ৮০-এর উপরে ওভারবট।', en: 'Shows where price sits in its recent range. Below 20 = oversold, above 80 = overbought.' },
+    { term: 'Supertrend', bn: 'একটি ট্রেন্ড ফিল্টার। দাম লাইনের উপরে থাকলে সবুজ (আপট্রেন্ড), নিচে থাকলে লাল (ডাউনট্রেন্ড)।', en: 'A trend filter. Price above the line = green (uptrend); below = red (downtrend).' },
+    { term: 'VWAP', bn: 'ভলিউম-ওয়েটেড গড় দাম — প্রতিষ্ঠানগুলোর বেঞ্চমার্ক। দাম এর উপরে থাকলে ক্রেতারা নিয়ন্ত্রণে।', en: 'Volume-Weighted Average Price — an institutional benchmark. Price above it means buyers are in control.' },
+    { term: 'Divergence', bn: 'দাম নতুন লো/হাই বানালেও RSI বানাতে না পারলে সম্ভাব্য রিভার্সাল সংকেত।', en: 'When price makes a new low/high but RSI does not, a reversal may be near.' },
+    { term: 'Donchian', bn: 'গত ২০ ক্যান্ডেলের হাই/লো চ্যানেল। দাম চ্যানেল ভাঙলে ব্রেকআউট সংকেত।', en: 'The high/low channel of the last 20 candles. A break of the channel signals a breakout.' },
+    { term: 'Pivot Points', bn: 'আগের ক্যান্ডেল থেকে হিসাব করা সাপোর্ট (S) ও রেজিস্ট্যান্স (R) লেভেল — দাম কোথায় থামতে পারে।', en: 'Support (S) and resistance (R) levels computed from the prior candle — where price may pause.' },
+    { term: 'Fibonacci', bn: 'সুইং-এর ০.৫–০.৬১৮ রিট্রেসমেন্ট জোন — পুলব্যাকে সম্ভাব্য এন্ট্রি এলাকা।', en: 'The 0.5–0.618 retracement zone of a swing — a potential entry area on pullbacks.' },
+  ];
+  return (
+    <div className="rounded-xl border border-slate-800 bg-[#0b0f19] overflow-hidden">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center justify-between px-4 py-3 text-xs font-extrabold text-slate-200 hover:bg-slate-800/40 cursor-pointer"
+        aria-expanded={open}
+      >
+        <span className="flex items-center gap-2">
+          <BarChart3 className="w-4 h-4 text-[#0d7680]" />
+          {isBn ? 'ইন্ডিকেটর সহজ গাইড — প্রতিটি সংকেতের মানে কী?' : 'Indicator guide — what does each signal mean?'}
+        </span>
+        <ChevronDown className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {items.map((it) => (
+            <div key={it.term} className="rounded-lg bg-slate-900 border border-slate-800 px-3 py-2">
+              <div className="text-[11px] font-extrabold text-[#0b5d66] mb-0.5">{it.term}</div>
+              <p className="text-[10px] leading-relaxed text-slate-300">{isBn ? it.bn : it.en}</p>
+            </div>
+          ))}
+          <p className="sm:col-span-2 text-[9px] text-slate-500 leading-relaxed">
+            {isBn ? 'এগুলো শিক্ষামূলক ব্যাখ্যা — কোনোটিই লাভের নিশ্চয়তা নয়। ট্রেড করার আগে নিজে যাচাই করুন ও রিস্ক ম্যানেজমেন্ট মানুন।' : 'These are educational explanations — none guarantees profit. Verify yourself and follow risk management before trading.'}
+          </p>
+        </div>
+      )}
     </div>
   );
 };
@@ -1088,6 +1177,15 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
             {/* Signal card */}
             <div className="flex flex-col gap-2.5 rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
+              {/* Plain-language summary — the easiest way to read the signal */}
+              {sug && (
+                <div className="rounded-lg bg-[#e3efef] border border-[#bcd8d8] px-3 py-2.5">
+                  <div className="text-[10px] font-extrabold text-[#0b5d66] flex items-center gap-1 mb-1">
+                    <Sparkles className="w-3 h-3" /> {isBn ? 'সহজ ভাষায়' : 'In simple words'}
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[#322e26]">{isBn ? sug.plainBn : sug.plainEn}</p>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-3">
                 <div className="flex flex-col gap-1.5">
                   <span className={`inline-flex items-center gap-1.5 text-sm font-extrabold px-3 py-1.5 rounded-lg w-fit ${sStyle.solid}`}>
@@ -1157,6 +1255,41 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   {isBn
                     ? 'এই মুহূর্তে পরিষ্কার সেটআপ নেই — ট্রেড না করাই ভালো সিদ্ধান্ত।'
                     : 'No clean setup right now — staying out is the better trade.'}
+                </div>
+              )}
+
+              {/* Setup-quality checklist — six plain conditions at a glance */}
+              {sug && sug.checks && sug.checks.length > 0 && (
+                <div className="rounded-lg border border-slate-700 bg-slate-900/50 px-3 py-2.5">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[10px] font-extrabold text-slate-300 flex items-center gap-1">
+                      <ClipboardList className="w-3 h-3" /> {isBn ? 'সেটআপ চেকলিস্ট' : 'Setup checklist'}
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-slate-400">
+                      {sug.checks.filter((c) => c.ok).length}/{sug.checks.length}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {sug.checks.map((c) => (
+                      <div
+                        key={c.id}
+                        title={isBn ? c.detailBn : c.detailEn}
+                        className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[10px] font-bold border ${
+                          c.ok
+                            ? 'bg-[#e6f0e4] border-[#bcd8c0] text-[#1c6b40]'
+                            : 'bg-[#f7e8ea] border-[#e3c2c8] text-[#8f1f35]'
+                        }`}
+                      >
+                        <span className="text-xs leading-none">{c.ok ? '✓' : '✗'}</span>
+                        {isBn ? c.labelBn : c.labelEn}
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[9px] text-slate-500 mt-1.5 leading-relaxed">
+                    {isBn
+                      ? '✓ = শর্তটি ট্রেডের পক্ষে। ৬টির মধ্যে ৪টি মিললে তবেই আস্থা "উচ্চ" ধরা হয়।'
+                      : '✓ = condition supports the trade. "High" confidence needs at least 4 of 6.'}
+                  </p>
                 </div>
               )}
 
@@ -1274,6 +1407,26 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                       {isBn ? 'ব্রেকআউট' : 'Breakout'} {snap.donchian.breakout === 'UP' ? '↑' : '↓'}
                     </span>
                   )}
+                  {snap.supertrend && (
+                    <span
+                      className={`px-2 py-1 rounded font-bold ${
+                        snap.supertrend.direction === 'UP' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                      }`}
+                      title={isBn ? 'সুপারট্রেন্ড (১০,৩) — ট্রেন্ড ফিল্টার। সবুজ = আপট্রেন্ড, লাল = ডাউনট্রেন্ড' : 'Supertrend (10,3) trend filter. Green = uptrend, red = downtrend'}
+                    >
+                      {isBn ? 'সুপারট্রেন্ড' : 'Supertrend'} {snap.supertrend.direction === 'UP' ? '↑' : '↓'}
+                    </span>
+                  )}
+                  {snap.vwap != null && (
+                    <span
+                      className={`px-2 py-1 rounded ${
+                        snap.price > snap.vwap ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                      }`}
+                      title={isBn ? 'VWAP — ভলিউম-ওয়েটেড গড় দাম। দাম এর উপরে থাকলে ক্রেতারা শক্তিশালী' : 'VWAP — volume-weighted average price. Above it, buyers are in control'}
+                    >
+                      VWAP {fmt(snap.vwap, precision)}
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -1319,9 +1472,31 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           </div>
         ) : null}
 
+        {/* Visual trade map — price ladder */}
+        {sug && <TradeLadder sug={sug} precision={precision} isBn={isBn} />}
+
         {/* Multi-timeframe alignment matrix */}
         {detail && detail.mtf && detail.mtf.length > 0 && (
-          <MtfStrip mtf={detail.mtf} current={detail.timeframe} isBn={isBn} />
+          <div className="flex flex-col gap-1.5">
+            <MtfStrip mtf={detail.mtf} current={detail.timeframe} isBn={isBn} />
+            {(() => {
+              const cells = detail.mtf.filter((c) => c.trend !== 'MIXED');
+              if (cells.length === 0) return null;
+              const up = cells.filter((c) => c.trend === 'UP').length;
+              const dir = up >= cells.length - up ? 'UP' : 'DOWN';
+              const agree = dir === 'UP' ? up : cells.length - up;
+              const pct = Math.round((agree / detail.mtf.length) * 100);
+              const strong = pct >= 80;
+              return (
+                <div className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[10px] font-bold ${strong ? 'bg-[#e6f0e4] border-[#bcd8c0] text-[#1c6b40]' : 'bg-[#f7edd8] border-[#e3d3a8] text-[#8f5e0a]'}`}>
+                  <Layers className="w-3 h-3" />
+                  {isBn
+                    ? `${detail.mtf.length}টি টাইমফ্রেমের ${agree}টি ${dir === 'UP' ? 'ঊর্ধ্বমুখী' : 'নিম্নমুখী'} (${pct}% সমন্বয়)${strong ? ' — শক্তিশালী সমন্বয়' : ' — মিশ্র, সতর্ক থাকুন'}`
+                    : `${agree} of ${detail.mtf.length} timeframes ${dir === 'UP' ? 'bullish' : 'bearish'} (${pct}% aligned)${strong ? ' — strong confluence' : ' — mixed, stay cautious'}`}
+                </div>
+              );
+            })()}
+          </div>
         )}
 
         {/* Fibonacci retracement of the last swing */}
@@ -1368,6 +1543,9 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
         {/* Position calculator */}
         {detail && <PositionCalculator analysis={detail} />}
+
+        {/* Plain-language indicator guide */}
+        {detail && <IndicatorGlossary isBn={isBn} />}
       </div>
 
       {/* Performance scorecard */}

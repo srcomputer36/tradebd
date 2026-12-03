@@ -78,6 +78,8 @@ check('analyze shape', !!an && an.asset.id === 'btc-usdt' && an.timeframe === '1
 check('suggestion shape', !!an && ['BUY', 'SELL', 'NEUTRAL'].includes(an.suggestion.signal) && Array.isArray(an.suggestion.factors) && an.suggestion.factors.length > 0 && typeof an.suggestion.score === 'number' && typeof an.suggestion.reasonBn === 'string' && typeof an.suggestion.managementBn === 'string');
 check('snapshot shape', !!an && typeof an.snapshot.price === 'number' && 'rsi' in an.snapshot && 'regime' in an.snapshot && 'session' in an.snapshot && 'fib' in an.snapshot && 'htf' in an.snapshot && Array.isArray(an.snapshot.levels));
 check('advanced indicators present', !!an && 'stochK' in an.snapshot && 'stochD' in an.snapshot && 'divergence' in an.snapshot && 'donchian' in an.snapshot && 'pivots' in an.snapshot && an.snapshot.pivots && typeof an.snapshot.pivots.p === 'number' && typeof an.snapshot.pivots.r1 === 'number' && typeof an.snapshot.pivots.s1 === 'number');
+check('supertrend + vwap present', !!an && an.snapshot.supertrend && ['UP', 'DOWN'].includes(an.snapshot.supertrend.direction) && typeof an.snapshot.supertrend.value === 'number' && typeof an.snapshot.vwap === 'number');
+check('setup checklist + plain summary', !!an && Array.isArray(an.suggestion.checks) && an.suggestion.checks.length === 6 && an.suggestion.checks.every(c => typeof c.ok === 'boolean' && typeof c.labelBn === 'string') && typeof an.suggestion.plainBn === 'string' && an.suggestion.plainBn.length > 10 && typeof an.suggestion.plainEn === 'string');
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
 check('analyze cached on 2nd call', r.status === 200 && r.json.cached === true);
@@ -215,7 +217,12 @@ try {
     check('pivot R1 matches Node', close(ns.pivots?.r1, ps.pivots?.r1), `${ns.pivots?.r1} vs ${ps.pivots?.r1}`);
     check('donchian upper matches Node', close(ns.donchian?.upper, ps.donchian?.upper), `${ns.donchian?.upper} vs ${ps.donchian?.upper}`);
     check('divergence type matches Node', (ns.divergence?.type ?? null) === (ps.divergence?.type ?? null), `${ns.divergence?.type} vs ${ps.divergence?.type}`);
+    check('supertrend value matches Node', close(ns.supertrend?.value, ps.supertrend?.value), `${ns.supertrend?.value} vs ${ps.supertrend?.value}`);
+    check('supertrend direction matches Node', (ns.supertrend?.direction ?? null) === (ps.supertrend?.direction ?? null), `${ns.supertrend?.direction} vs ${ps.supertrend?.direction}`);
+    check('VWAP matches Node', close(ns.vwap, ps.vwap), `${ns.vwap} vs ${ps.vwap}`);
     const nsg = nodeRes2.analysis.suggestion, psg = phpRes.json.analysis.suggestion;
+    check('setup checklist matches Node', Array.isArray(nsg.checks) && Array.isArray(psg.checks) && nsg.checks.length === psg.checks.length && nsg.checks.every((c, i) => c.id === psg.checks[i].id && c.ok === psg.checks[i].ok), `${JSON.stringify(nsg.checks?.map(c=>c.id+':'+c.ok))} vs ${JSON.stringify(psg.checks?.map(c=>c.id+':'+c.ok))}`);
+    check('plainBn matches Node', nsg.plainBn === psg.plainBn, `${nsg.plainBn} vs ${psg.plainBn}`);
     check('signal matches Node', nsg.signal === psg.signal, `${nsg.signal} vs ${psg.signal}`);
     check('score matches Node', nsg.score === psg.score, `${nsg.score} vs ${psg.score}`);
     check('stopLoss matches Node', close(nsg.stopLoss, psg.stopLoss), `${nsg.stopLoss} vs ${psg.stopLoss}`);

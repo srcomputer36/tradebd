@@ -25,11 +25,14 @@ import {
   detectRsiDivergence,
   calculateDonchian,
   calculatePivots,
+  calculateSupertrend,
+  calculateVWAP,
   detectKeyLevels,
   type KeyLevel,
   type DivergenceInfo,
   type DonchianInfo,
   type PivotPoints,
+  type SupertrendInfo,
 } from './src/utils/indicators';
 import type { Candle } from './src/types/trading';
 import {
@@ -408,6 +411,11 @@ export interface TradeSuggestion {
   factors: SignalFactor[];
   /** Reward:risk multiple of TP2 (TP1 multiple is `riskReward`). */
   rr2: number | null;
+  /** Six plain-language setup conditions (✓/✗ checklist). */
+  checks: SetupCheck[];
+  /** Jargon-free bilingual summary for beginners. */
+  plainBn: string;
+  plainEn: string;
 }
 
 export interface CandlePattern {
@@ -497,6 +505,10 @@ interface IndicatorSnapshot {
   donchian: DonchianInfo | null;
   /** Classic floor-trader pivot points from the previous candle. */
   pivots: PivotPoints | null;
+  /** Supertrend (10,3) trend filter line + direction. */
+  supertrend: SupertrendInfo | null;
+  /** Rolling VWAP (50) volume-weighted fair-value benchmark. */
+  vwap: number | null;
 }
 
 function last<T>(arr: T[]): T | null {
@@ -715,6 +727,8 @@ function buildSnapshot(
     divergence: detectRsiDivergence(candles, rsiArr),
     donchian: calculateDonchian(candles, 20),
     pivots: calculatePivots(candles, precision),
+    supertrend: calculateSupertrend(candles, 10, 3),
+    vwap: calculateVWAP(candles, 50),
   };
 }
 
@@ -780,8 +794,65 @@ function managementPlan(
   };
 }
 
+/** One plain-language setup condition shown as a ✓/✗ checklist in the UI. */
+export interface SetupCheck {
+  id: string;
+  ok: boolean;
+  labelEn: string;
+  labelBn: string;
+  detailEn: string;
+  detailBn: string;
+}
+
+/**
+ * Evaluate six independent setup conditions for a direction. Powers the
+ * easy-to-read checklist and gates "high" confidence (needs >= 4 of 6),
+ * which makes the conviction score more honest.
+ */
+function buildSetupChecks(snap: IndicatorSnapshot, dir: 'BUY' | 'SELL'): SetupCheck[] {
+  const { price, ema20, ema50, ema200, supertrend, macdHist, rsi, volumeRatio, adx, htf, levels, pivots, atr } = snap;
+  const a = atr && atr > 0 ? atr : price * 0.004;
+  const buy = dir === 'BUY';
+  const near = (lv: number) => Math.abs(price - lv) <= 0.6 * a;
+  const checks: SetupCheck[] = [];
+
+  const emaStack = ema20 != null && ema50 != null && ema200 != null
+    ? (buy ? ema20 > ema50 && ema50 > ema200 : ema20 < ema50 && ema50 < ema200)
+    : false;
+  const stOk = supertrend ? (buy ? supertrend.direction === 'UP' : supertrend.direction === 'DOWN') : false;
+  const trendOk = emaStack || stOk;
+  checks.push({ id: 'trend', ok: trendOk, labelEn: 'Trend', labelBn: 'ট্রেন্ড', detailEn: trendOk ? 'Trend is on your side' : 'Trend is against or unclear', detailBn: trendOk ? 'ট্রেন্ড আপনার পক্ষে' : 'ট্রেন্ড প্রতিকূল বা অস্পষ্ট' });
+
+  const macdOk = macdHist != null ? (buy ? macdHist > 0 : macdHist < 0) : false;
+  const rsiOk = rsi == null ? true : (buy ? rsi >= 50 : rsi <= 50);
+  const momOk = macdOk && rsiOk;
+  checks.push({ id: 'momentum', ok: momOk, labelEn: 'Momentum', labelBn: 'মোমেন্টাম', detailEn: momOk ? 'Momentum supports the move' : 'Momentum is weak or opposing', detailBn: momOk ? 'মোমেন্টাম পক্ষে' : 'মোমেন্টাম দুর্বল বা বিপরীত' });
+
+  const volOk = volumeRatio != null && volumeRatio >= 1.2;
+  checks.push({ id: 'volume', ok: volOk, labelEn: 'Volume', labelBn: 'ভলিউম', detailEn: volOk ? 'Volume is above average' : 'Volume is below average', detailBn: volOk ? 'ভলিউম গড়ের বেশি' : 'ভলিউম গড়ের কম' });
+
+  let levelOk = false;
+  for (const l of levels) {
+    if (buy && l.type === 'SUPPORT' && near(l.price)) levelOk = true;
+    if (!buy && l.type === 'RESISTANCE' && near(l.price)) levelOk = true;
+  }
+  if (pivots) {
+    if (buy && (near(pivots.s1) || near(pivots.s2) || near(pivots.p))) levelOk = true;
+    if (!buy && (near(pivots.r1) || near(pivots.r2) || near(pivots.p))) levelOk = true;
+  }
+  checks.push({ id: 'level', ok: levelOk, labelEn: 'Key level', labelBn: 'কী লেভেল', detailEn: levelOk ? 'Price is at a key level' : 'Price is away from key levels', detailBn: levelOk ? 'দাম একটি কী লেভেলে আছে' : 'দাম কী লেভেল থেকে দূরে' });
+
+  const clarityOk = adx != null && adx >= 18;
+  checks.push({ id: 'clarity', ok: clarityOk, labelEn: 'Market clarity', labelBn: 'মার্কেট স্পষ্টতা', detailEn: clarityOk ? 'Market has direction (not choppy)' : 'Market is choppy — hard to trade', detailBn: clarityOk ? 'মার্কেটে দিক আছে (এলোমেলো নয়)' : 'মার্কেট এলোমেলো — ট্রেড কঠিন' });
+
+  const htfOk = htf == null || htf.trend === 'MIXED' || (buy ? htf.trend === 'UP' : htf.trend === 'DOWN');
+  checks.push({ id: 'htf', ok: htfOk, labelEn: 'Bigger trend', labelBn: 'বড় ট্রেন্ড', detailEn: htfOk ? 'Higher timeframe agrees' : 'Higher timeframe conflicts', detailBn: htfOk ? 'বড় টাইমফ্রেম একমত' : 'বড় টাইমফ্রেম বিপরীত' });
+
+  return checks;
+}
+
 function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[]): TradeSuggestion {
-  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots } = snap;
+  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap } = snap;
   const a = atr && atr > 0 ? atr : price * 0.004;
   const p = asset.precision;
 
@@ -889,6 +960,18 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     else if (Math.abs(price - pivots.r1) <= 0.3 * a || Math.abs(price - pivots.r2) <= 0.3 * a) addFactor('SELL', 1, 'Price is testing a pivot resistance (R1/R2)', 'দাম পিভট রেজিস্ট্যান্স (R1/R2) পরীক্ষা করছে');
   }
 
+  // Supertrend (10,3) — a strong trend-following filter.
+  if (supertrend) {
+    if (supertrend.direction === 'UP') addFactor('BUY', 2, 'Supertrend is bullish (price above the trend line)', 'সুপারট্রেন্ড বুলিশ (দাম ট্রেন্ড লাইনের উপরে)');
+    else addFactor('SELL', 2, 'Supertrend is bearish (price below the trend line)', 'সুপারট্রেন্ড বেয়ারিশ (দাম ট্রেন্ড লাইনের নিচে)');
+  }
+
+  // Rolling VWAP (50) — institutional fair-value benchmark.
+  if (vwap !== null) {
+    if (price > vwap) addFactor('BUY', 1, 'Price is above VWAP (buyers in control)', 'দাম VWAP-এর উপরে (ক্রেতাদের নিয়ন্ত্রণ)');
+    else addFactor('SELL', 1, 'Price is below VWAP (sellers in control)', 'দাম VWAP-এর নিচে (বিক্রেতাদের নিয়ন্ত্রণ)');
+  }
+
   // Higher-timeframe confluence: trade with the bigger trend.
   let htfConflict = false;
   if (htf && htf.trend !== 'MIXED') {
@@ -953,6 +1036,16 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     }
   }
 
+  // Setup-quality checklist (also gates "high" confidence for honesty).
+  const checkDir: 'BUY' | 'SELL' = signal !== 'NEUTRAL' ? signal : net >= 0 ? 'BUY' : 'SELL';
+  const checks = buildSetupChecks(snap, checkDir);
+  const okCount = checks.filter((c) => c.ok).length;
+  if (confidence === 'high' && okCount < 4) confidence = 'medium';
+
+  const confBn = confidence === 'high' ? 'উচ্চ' : confidence === 'medium' ? 'মাঝারি' : 'কম';
+  let plainBn = `এখন ${asset.symbol}-এ পরিষ্কার কোনো সুযোগ নেই (${okCount}/6টি শর্ত মিলছে)। জোর করে ট্রেড না করে অপেক্ষা করুন — সুযোগ এলে সিগন্যাল আপডেট হবে।`;
+  let plainEn = `No clear opportunity on ${asset.symbol} right now (${okCount}/6 conditions met). Waiting beats forcing a trade — the signal will update when a setup forms.`;
+
   const score = Math.max(0, Math.min(100, Math.round(50 + (net / 10) * 50)));
 
   const topFactors = (side: SignalFactor['side']) =>
@@ -981,6 +1074,9 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
       reasonBn,
       factors,
       rr2: null,
+      checks,
+      plainBn,
+      plainEn,
       ...managementPlan(signal, regime, 'ATR'),
     };
   }
@@ -1021,6 +1117,12 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   const tp1 = signal === 'BUY' ? entryMid + tp1R * risk : entryMid - tp1R * risk;
   const tp2 = signal === 'BUY' ? entryMid + tp2R * risk : entryMid - tp2R * risk;
 
+  const f = (v: number) => v.toFixed(p);
+  const actionBn = signal === 'BUY' ? 'কিনুন' : 'বেচুন';
+  const actionEn = signal === 'BUY' ? 'buy' : 'sell';
+  plainBn = `${asset.symbol} এখন ${signal === 'BUY' ? 'কেনার' : 'বেচার'} সুযোগ দেখাচ্ছে (${okCount}/6টি শর্ত মিলছে, আস্থা ${confBn})। প্রায় ${f(round(entryMid, p))}-এ ${actionBn}, স্টপ-লস ${f(round(stopLoss, p))}-এ রাখুন। লাভ তুলুন ${f(round(tp1, p))}-এ (অর্ধেক) ও ${f(round(tp2, p))}-এ (বাকিটা)। একাউন্টের ১–২%-এর বেশি রিস্ক নয়।`;
+  plainEn = `${asset.symbol} shows a ${signal} opportunity (${okCount}/6 conditions met, ${confidence} confidence). ${actionEn} near ${f(round(entryMid, p))}, set stop-loss at ${f(round(stopLoss, p))}. Take profit at ${f(round(tp1, p))} (half) and ${f(round(tp2, p))} (rest). Risk no more than 1–2% of your account.`;
+
   return {
     signal,
     confidence,
@@ -1035,6 +1137,9 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     reasonBn,
     factors,
     rr2: Number(tp2R.toFixed(2)),
+    checks,
+    plainBn,
+    plainEn,
     ...managementPlan(signal, regime, slBasis),
   };
 }
@@ -1191,6 +1296,10 @@ Return ONLY JSON:
           // Keep the rule engine's transparent factor breakdown for the UI.
           factors: fallback.factors,
           rr2,
+          // Checklist is snapshot-based (still valid); keep the plain summary.
+          checks: fallback.checks,
+          plainBn: fallback.plainBn,
+          plainEn: fallback.plainEn,
           ...mgmt,
         };
         return { suggestion: clean, engine: 'gemini' };

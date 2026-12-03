@@ -496,3 +496,66 @@ export function calculatePivots(candles: Candle[], precision: number): PivotPoin
     s3: round(prev.low - 2 * (prev.high - p)),
   };
 }
+
+/**
+ * Supertrend (ATR period 10, multiplier 3) — a robust trend-following filter.
+ * Returns the latest Supertrend line value and its direction. UP = bullish
+ * (price above the line), DOWN = bearish. Canonical band-ratchet algorithm.
+ */
+export interface SupertrendInfo {
+  value: number;
+  direction: 'UP' | 'DOWN';
+}
+
+export function calculateSupertrend(candles: Candle[], period: number = 10, mult: number = 3): SupertrendInfo | null {
+  const n = candles.length;
+  if (n < period + 2) return null;
+  const atr = calculateATR(candles, period);
+  let prevFU: number | null = null;
+  let prevFL: number | null = null;
+  let prevSt: number | null = null;
+  let st = 0;
+  let dir: 'UP' | 'DOWN' = 'UP';
+  let started = false;
+  for (let i = 0; i < n; i++) {
+    const a = atr[i];
+    if (a === null) continue;
+    const hl2 = (candles[i].high + candles[i].low) / 2;
+    const bu = hl2 + mult * a;
+    const bl = hl2 - mult * a;
+    const prevClose = candles[i - 1].close;
+    const fu: number = prevFU === null || bu < prevFU || prevClose > prevFU ? bu : prevFU;
+    const fl: number = prevFL === null || bl > prevFL || prevClose < prevFL ? bl : prevFL;
+    if (prevSt === null) st = candles[i].close > fu ? fl : fu;
+    else if (prevSt === prevFU) st = candles[i].close > fu ? fl : fu;
+    else st = candles[i].close < fl ? fu : fl;
+    dir = st === fl ? 'UP' : 'DOWN';
+    prevFU = fu;
+    prevFL = fl;
+    prevSt = st;
+    started = true;
+  }
+  return started ? { value: st, direction: dir } : null;
+}
+
+/**
+ * Rolling VWAP over the last `period` candles (typical price × volume). When a
+ * feed reports no volume (some forex sources), falls back to the typical-price
+ * average so the benchmark stays meaningful.
+ */
+export function calculateVWAP(candles: Candle[], period: number = 50): number | null {
+  const n = candles.length;
+  if (n < 2) return null;
+  const start = Math.max(0, n - period);
+  let pv = 0, vol = 0, tpSum = 0, cnt = 0;
+  for (let i = start; i < n; i++) {
+    const tp = (candles[i].high + candles[i].low + candles[i].close) / 3;
+    const v = candles[i].volume || 0;
+    pv += tp * v;
+    vol += v;
+    tpSum += tp;
+    cnt++;
+  }
+  if (vol > 0) return pv / vol;
+  return cnt > 0 ? tpSum / cnt : null;
+}
