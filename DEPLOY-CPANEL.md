@@ -1,5 +1,9 @@
 # Tradebd — cPanel Deployment Guide (বাংলা + English)
 
+> **নোট:** হোস্টে "Setup Node.js App" না থাকলে এই গাইডের দরকার নেই —
+> AI Market Analysis এখন PHP-তেও চলে। **DEPLOY-FTP.md** অনুসরণ করুন।
+
+
 > **Why AI Market Analysis showed "Could not reach the server":** the analysis
 > feature needs the Node.js backend (`server.js`). Earlier, `cpanel-build` did
 > not include `server.js` or a `package.json`, so the Node app could not start on

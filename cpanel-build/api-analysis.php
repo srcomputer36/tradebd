@@ -1,0 +1,786 @@
+<?php
+/**
+ * Tradebd — AI Market Analysis API for shared hosting (PHP, no Node needed).
+ *
+ * Drop-in replacement for the Node /api/analysis/* routes: the frontend is
+ * unchanged. .htaccess rewrites /api/analysis/... to this file. The admin
+ * password is shared with the blog panel (.tradebd-admin-hash.php), so one
+ * password opens both. Security model mirrors the Node backend:
+ *   - bcrypt password hash (never plain text), shared with api-blogs.php
+ *   - server-side sessions: 32-byte bearer token + HttpOnly cookie,
+ *     30-min inactivity timeout (slides on x-user-active: 1), 12 h absolute cap
+ *   - 5 wrong passwords per IP => 15-minute lockout; 12 login requests/min
+ *   - CSRF token required on mutating POSTs
+ *   - all data routes gated; responses noindex + no-store
+ */
+define('TB_ANALYSIS_API', true);
+header('Content-Type: application/json; charset=utf-8');
+header('X-Robots-Tag: noindex, nofollow');
+header('Cache-Control: no-store');
+
+require __DIR__ . '/analysis-engine.php';
+
+/* ------------------------------------------------------------------ */
+/* Config + storage paths                                              */
+/* ------------------------------------------------------------------ */
+
+$TB_AUTH_FILE     = __DIR__ . '/.tradebd-admin-hash.php';        // shared with the blog panel
+$TB_SESSIONS_FILE = __DIR__ . '/.tradebd-analysis-sessions.php';
+$TB_GUARD_FILE    = __DIR__ . '/.tradebd-analysis-guard.php';
+$TB_CACHE_FILE    = __DIR__ . '/.tradebd-analysis-cache.php';
+$TB_HISTORY_FILE  = __DIR__ . '/market-analysis-history.json';
+
+define('TB_IDLE_TIMEOUT_MS', 30 * 60000);
+define('TB_ABSOLUTE_TIMEOUT_MS', 12 * 3600000);
+define('TB_MAX_FAILED', 5);
+define('TB_LOCKOUT_MS', 15 * 60000);
+define('TB_MIN_PW', 8);
+define('TB_MAX_PW', 200);
+define('TB_COOKIE', 'tb_analysis_sess');
+define('TB_DEFAULT_PW', 'Tradebd@2026');
+define('TB_CANDLE_CACHE_TTL', 60000);
+define('TB_ANALYSIS_CACHE_TTL', 180000);
+define('TB_FORCE_MIN_AGE', 30000);
+define('TB_CHART_CANDLES', 180);
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+function tb_json_out($data, $code = 200) {
+    http_response_code($code);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function tb_request_body() {
+    $raw = file_get_contents('php://input');
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : [];
+}
+
+function tb_env($name) {
+    if (isset($_SERVER[$name]) && is_string($_SERVER[$name]) && $_SERVER[$name] !== '') return $_SERVER[$name];
+    $v = getenv($name);
+    return ($v === false || $v === '') ? null : $v;
+}
+
+function tb_client_ip() {
+    return isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : 'unknown';
+}
+
+function tb_is_https() {
+    if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') return true;
+    if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strpos($_SERVER['HTTP_X_FORWARDED_PROTO'], 'https') !== false) return true;
+    return isset($_SERVER['SERVER_PORT']) && (int) $_SERVER['SERVER_PORT'] === 443;
+}
+
+function tb_bearer_token() {
+    $auth = '';
+    if (isset($_SERVER['HTTP_AUTHORIZATION'])) $auth = $_SERVER['HTTP_AUTHORIZATION'];
+    elseif (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) $auth = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+    elseif (function_exists('getallheaders')) {
+        foreach (getallheaders() as $k => $v) { if (strtolower($k) === 'authorization') { $auth = $v; break; } }
+    }
+    if (stripos($auth, 'Bearer ') === 0) return trim(substr($auth, 7));
+    if (isset($_COOKIE[TB_COOKIE])) return $_COOKIE[TB_COOKIE];
+    return null;
+}
+
+function tb_set_session_cookie($token, $maxAge) {
+    $secure = tb_is_https();
+    $attrs = TB_COOKIE . '=' . $token . '; Path=/; HttpOnly; SameSite=' . ($secure ? 'None' : 'Lax') . '; Max-Age=' . $maxAge;
+    if ($secure) $attrs .= '; Secure';
+    header('Set-Cookie: ' . $attrs, false);
+}
+
+/** Guarded data files: PHP-exit first line + JSON payload (same trick as the blog hash file). */
+function tb_store_load($file, $default) {
+    if (!file_exists($file)) return $default;
+    $raw = @file_get_contents($file);
+    if ($raw === false || $raw === '') return $default;
+    $nl = strpos($raw, "\n");
+    $json = $nl === false ? '' : substr($raw, $nl + 1);
+    $decoded = json_decode($json, true);
+    return is_array($decoded) ? $decoded : $default;
+}
+
+function tb_store_save($file, $data) {
+    $content = "<?php http_response_code(403); exit('Forbidden'); ?>\n" . json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return @file_put_contents($file, $content, LOCK_EX) !== false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Password (shared with the blog panel)                               */
+/* ------------------------------------------------------------------ */
+
+function tb_env_password() {
+    $env = tb_env('ANALYSIS_ADMIN_PASSWORD');
+    return (is_string($env) && strlen($env) >= TB_MIN_PW) ? $env : null;
+}
+
+function tb_blog_password_hash($authFile) {
+    if (file_exists($authFile)) {
+        $raw = @file_get_contents($authFile);
+        if ($raw) {
+            $lines = explode("\n", trim($raw));
+            if (count($lines) >= 2 && trim($lines[1]) !== '') return trim($lines[1]);
+        }
+    }
+    return password_hash(TB_DEFAULT_PW, PASSWORD_DEFAULT);
+}
+
+function tb_password_matches($password, $authFile) {
+    if (!is_string($password) || $password === '') return false;
+    $env = tb_env_password();
+    if ($env !== null) return hash_equals($env, $password);
+    return password_verify($password, tb_blog_password_hash($authFile));
+}
+
+function tb_save_password($authFile, $newPassword) {
+    $hash = password_hash($newPassword, PASSWORD_DEFAULT);
+    $content = "<?php http_response_code(403); exit('Forbidden'); ?>\n" . $hash . "\n";
+    return @file_put_contents($authFile, $content, LOCK_EX) !== false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sessions                                                            */
+/* ------------------------------------------------------------------ */
+
+function tb_sessions_load($file) {
+    $sessions = tb_store_load($file, []);
+    $now = tb_now_ms();
+    $changed = false;
+    foreach ($sessions as $token => $s) {
+        $expires = min($s['lastActive'] + TB_IDLE_TIMEOUT_MS, $s['absoluteExpiresAt']);
+        if ($now >= $expires) { unset($sessions[$token]); $changed = true; }
+    }
+    return [$sessions, $changed];
+}
+
+function tb_session_valid($s) {
+    if (!is_array($s)) return false;
+    $now = tb_now_ms();
+    return $now < min($s['lastActive'] + TB_IDLE_TIMEOUT_MS, $s['absoluteExpiresAt']);
+}
+
+function tb_session_expires($s) {
+    return min($s['lastActive'] + TB_IDLE_TIMEOUT_MS, $s['absoluteExpiresAt']);
+}
+
+function tb_resolve_session($sessionsFile) {
+    $token = tb_bearer_token();
+    if (!$token) return [null, null];
+    list($sessions, $pruned) = tb_sessions_load($sessionsFile);
+    if (!isset($sessions[$token]) || !tb_session_valid($sessions[$token])) {
+        if (isset($sessions[$token])) { unset($sessions[$token]); tb_store_save($sessionsFile, $sessions); }
+        elseif ($pruned) tb_store_save($sessionsFile, $sessions);
+        return [null, null];
+    }
+    $s = $sessions[$token];
+    if (isset($_SERVER['HTTP_X_USER_ACTIVE']) && $_SERVER['HTTP_X_USER_ACTIVE'] === '1') {
+        $s['lastActive'] = tb_now_ms();
+        $sessions[$token] = $s;
+        tb_store_save($sessionsFile, $sessions);
+    } elseif ($pruned) {
+        tb_store_save($sessionsFile, $sessions);
+    }
+    return [$s, $sessions];
+}
+
+function tb_require_admin($sessionsFile) {
+    list($s, $sessions) = tb_resolve_session($sessionsFile);
+    if (!$s) {
+        tb_json_out(['status' => 'error', 'code' => 'AUTH_REQUIRED', 'error' => 'Admin login required for the AI Market Analysis section.'], 401);
+    }
+    return [$s, $sessions];
+}
+
+function tb_require_csrf($s) {
+    $provided = isset($_SERVER['HTTP_X_CSRF_TOKEN']) ? $_SERVER['HTTP_X_CSRF_TOKEN'] : '';
+    if ($provided === '' || !hash_equals($s['csrf'], $provided)) {
+        tb_json_out(['status' => 'error', 'code' => 'CSRF_INVALID', 'error' => 'Invalid CSRF token. Please refresh and log in again.'], 403);
+    }
+}
+
+function tb_auth_payload($s) {
+    return [
+        'status' => 'success',
+        'authenticated' => true,
+        'token' => $s['token'],
+        'csrfToken' => $s['csrf'],
+        'expiresAt' => tb_session_expires($s),
+        'idleTimeoutMs' => TB_IDLE_TIMEOUT_MS,
+    ];
+}
+
+/* ------------------------------------------------------------------ */
+/* Brute-force guard + rate limits (per IP, file-backed)               */
+/* ------------------------------------------------------------------ */
+
+function tb_guard_load($file) { return tb_store_load($file, ['attempts' => [], 'rates' => []]); }
+
+function &tb_guard_attempts(&$guard, $ip) {
+    $now = tb_now_ms();
+    if (!isset($guard['attempts'][$ip])) {
+        $guard['attempts'][$ip] = ['fails' => 0, 'lockedUntil' => 0, 'windowCount' => 0, 'windowResetAt' => $now + 60000];
+    }
+    $rec = &$guard['attempts'][$ip];
+    if ($now > $rec['windowResetAt']) { $rec['windowCount'] = 0; $rec['windowResetAt'] = $now + 60000; }
+    return $rec;
+}
+
+function tb_rate_limit(&$guard, $ip, $bucket, $maxPerMinute) {
+    $now = tb_now_ms();
+    $key = $bucket . '|' . $ip;
+    if (!isset($guard['rates'][$key]) || $now > $guard['rates'][$key]['resetAt']) {
+        $guard['rates'][$key] = ['count' => 1, 'resetAt' => $now + 60000];
+        return true;
+    }
+    if ($guard['rates'][$key]['count'] >= $maxPerMinute) return false;
+    $guard['rates'][$key]['count'] += 1;
+    return true;
+}
+
+function tb_guard_prune(&$guard) {
+    $now = tb_now_ms();
+    foreach ($guard['attempts'] as $ip => $rec) {
+        if ($now > $rec['lockedUntil'] && $now > $rec['windowResetAt'] && $rec['fails'] === 0) unset($guard['attempts'][$ip]);
+    }
+    foreach ($guard['rates'] as $key => $rec) {
+        if ($now > $rec['resetAt']) unset($guard['rates'][$key]);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP transport (curl when available; graceful fallback)             */
+/* ------------------------------------------------------------------ */
+
+function tb_http_get($url, $timeoutSec) {
+    if (function_exists('curl_init')) {
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSec);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeoutSec);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        return ($body !== false && $code >= 200 && $code < 300) ? $body : null;
+    }
+    $ctx = stream_context_create(['http' => ['timeout' => $timeoutSec, 'ignore_errors' => true]]);
+    $body = @file_get_contents($url, false, $ctx);
+    if ($body === false) return null;
+    if (isset($http_response_header[0]) && strpos($http_response_header[0], '200') === false) return null;
+    return $body;
+}
+
+function tb_http_post_json($url, $headers, $bodyArray, $timeoutSec) {
+    $payload = json_encode($bodyArray, JSON_UNESCAPED_UNICODE);
+    if (function_exists('curl_init')) {
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSec);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeoutSec);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if ($body === false || $code < 200 || $code >= 300) return null;
+        $decoded = json_decode($body, true);
+        return is_array($decoded) ? $decoded : null;
+    }
+    return null; // no curl => Gemini refinement unavailable, rule engine still works
+}
+
+/* ------------------------------------------------------------------ */
+/* Candle cache + live fetch with circuit breaker                      */
+/* ------------------------------------------------------------------ */
+
+function &tb_cache($cacheFile) {
+    static $loaded = null;
+    if ($loaded === null) {
+        $loaded = tb_store_load($cacheFile, ['candles' => [], 'analysis' => [], 'liveBlockedUntil' => 0]);
+        if (!isset($loaded['candles'])) $loaded['candles'] = [];
+        if (!isset($loaded['analysis'])) $loaded['analysis'] = [];
+        if (!isset($loaded['liveBlockedUntil'])) $loaded['liveBlockedUntil'] = 0;
+    }
+    return $loaded;
+}
+
+function tb_cache_save($cacheFile) {
+    $cache = &tb_cache($cacheFile);
+    $now = tb_now_ms();
+    foreach ($cache['candles'] as $k => $v) { if ($now - $v['at'] > TB_CANDLE_CACHE_TTL) unset($cache['candles'][$k]); }
+    foreach ($cache['analysis'] as $k => $v) { if ($now - $v['at'] > TB_ANALYSIS_CACHE_TTL) unset($cache['analysis'][$k]); }
+    tb_store_save($cacheFile, $cache);
+}
+
+function tb_parse_binance($raw) {
+    $arr = json_decode($raw, true);
+    if (!is_array($arr)) return null;
+    $candles = [];
+    foreach ($arr as $k) {
+        if (!is_array($k) || count($k) < 6) continue;
+        $time = (float) $k[0]; $open = (float) $k[1]; $high = (float) $k[2];
+        $low = (float) $k[3]; $close = (float) $k[4]; $volume = (float) $k[5];
+        if (!is_finite($time) || !is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => is_finite($volume) ? $volume : 0];
+    }
+    return count($candles) >= 60 ? $candles : null;
+}
+
+function tb_parse_twelvedata($raw) {
+    $json = json_decode($raw, true);
+    if (!is_array($json) || !isset($json['values']) || !is_array($json['values'])) return null;
+    $candles = [];
+    foreach ($json['values'] as $v) {
+        $time = strtotime($v['datetime'] . ' UTC');
+        if ($time === false) continue;
+        $open = (float) $v['open']; $high = (float) $v['high']; $low = (float) $v['low']; $close = (float) $v['close'];
+        if (!is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => $time * 1000, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => isset($v['volume']) ? (float) $v['volume'] : 0];
+    }
+    usort($candles, function ($a, $b) { return $a['time'] <=> $b['time']; });
+    return count($candles) >= 60 ? $candles : null;
+}
+
+function tb_fetch_candles($asset, $tfKey, $cacheFile) {
+    $cache = &tb_cache($cacheFile);
+    $key = $asset['id'] . '|' . $tfKey;
+    $now = tb_now_ms();
+    if (isset($cache['candles'][$key]) && $now - $cache['candles'][$key]['at'] < TB_CANDLE_CACHE_TTL) {
+        return $cache['candles'][$key]['result'];
+    }
+    $tfs = tb_timeframes();
+    $tf = $tfs[$tfKey];
+    $result = null;
+
+    if ($now < $cache['liveBlockedUntil']) {
+        $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'live-unreachable'];
+    } elseif ($asset['category'] === 'crypto' && isset($asset['binance'])) {
+        $hosts = ['https://api.binance.com', 'https://data-api.binance.vision'];
+        foreach ($hosts as $host) {
+            $raw = tb_http_get($host . '/api/v3/klines?symbol=' . $asset['binance'] . '&interval=' . $tf['binance'] . '&limit=300', 5);
+            if ($raw !== null) {
+                $parsed = tb_parse_binance($raw);
+                if ($parsed) { $result = ['candles' => $parsed, 'dataSource' => 'live']; break; }
+            }
+        }
+        if ($result === null) {
+            $cache['liveBlockedUntil'] = $now + 600000;
+            $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'live-unreachable'];
+        }
+    } else {
+        $twelveKey = tb_env('TWELVE_DATA_API_KEY');
+        if (isset($asset['twelveData']) && $twelveKey) {
+            $raw = tb_http_get('https://api.twelvedata.com/time_series?symbol=' . rawurlencode($asset['twelveData']) . '&interval=' . $tf['twelveData'] . '&outputsize=300&apikey=' . rawurlencode($twelveKey), 6);
+            $parsed = $raw !== null ? tb_parse_twelvedata($raw) : null;
+            $result = $parsed
+                ? ['candles' => $parsed, 'dataSource' => 'live']
+                : ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'live-unreachable'];
+        } else {
+            $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'forex-key-missing'];
+        }
+    }
+
+    $cache['candles'][$key] = ['result' => $result, 'at' => tb_now_ms()];
+    return $result;
+}
+
+function tb_cached_candles_only($asset, $tfKey, $cacheFile) {
+    $cache = &tb_cache($cacheFile);
+    $key = $asset['id'] . '|' . $tfKey;
+    if (isset($cache['candles'][$key]) && tb_now_ms() - $cache['candles'][$key]['at'] < TB_CANDLE_CACHE_TTL) {
+        return $cache['candles'][$key]['result']['candles'];
+    }
+    return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* History storage                                                     */
+/* ------------------------------------------------------------------ */
+
+function tb_history_load($file) {
+    if (!file_exists($file)) return [];
+    $raw = @file_get_contents($file);
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? array_slice($decoded, 0, 60) : [];
+}
+
+function tb_history_save($file, $history) {
+    @file_put_contents($file, json_encode(array_values($history), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX);
+}
+
+/* ------------------------------------------------------------------ */
+/* Analysis pipeline                                                   */
+/* ------------------------------------------------------------------ */
+
+function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
+    $tfs = tb_timeframes();
+    $htfMap = tb_htf_map();
+    $fetch = tb_fetch_candles($asset, $tfKey, $cacheFile);
+    $allCandles = $fetch['candles'];
+    $htf = null;
+    $htfKey = isset($htfMap[$tfKey]) ? $htfMap[$tfKey] : null;
+    if ($htfKey) {
+        $htfFetch = tb_fetch_candles($asset, $htfKey, $cacheFile);
+        if (count($htfFetch['candles']) >= 60) $htf = tb_read_htf($htfFetch['candles'], $htfKey);
+    }
+
+    $history = tb_history_load($historyFile);
+    $tfMs = $tfs[$tfKey]['ms'];
+    if (tb_evaluate_outcomes($history, $asset['id'], $tfKey, $allCandles, $tfMs, tb_now_ms())) {
+        tb_history_save($historyFile, $history);
+    }
+
+    $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf);
+    $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles);
+    $geminiKey = tb_env('GEMINI_API_KEY');
+    $refined = tb_gemini_refine($asset, $tfKey, $snapshot, $allCandles, $fallback, $geminiKey ? $geminiKey : null, 'tb_http_post_json');
+    $suggestion = $refined['suggestion'];
+    $engine = $refined['engine'];
+    if ($engine === 'gemini') {
+        array_unshift($suggestion['factors'], [
+            'side' => 'NEUTRAL', 'weight' => 0,
+            'labelEn' => 'Refined by Gemini AI — score kept within ±10 of the rule engine',
+            'labelBn' => 'Gemini AI দ্বারা পরিমার্জিত — স্কোর রুল ইঞ্জিনের ±১০ এর মধ্যে রাখা হয়েছে',
+        ]);
+    }
+
+    // Multi-timeframe matrix: crypto fetches freely; forex reads cache only.
+    $mtf = [];
+    foreach (['5m', '15m', '1h', '4h', '1d'] as $tf) {
+        $candles = null;
+        if ($tf === $tfKey) $candles = $allCandles;
+        elseif ($asset['category'] === 'crypto') { $f = tb_fetch_candles($asset, $tf, $cacheFile); $candles = $f['candles']; }
+        else $candles = tb_cached_candles_only($asset, $tf, $cacheFile);
+        if (!$candles || count($candles) < 60) { $mtf[] = ['timeframe' => $tf, 'trend' => 'MIXED', 'rsi' => null, 'adx' => null]; continue; }
+        $e20 = tb_last(tb_ema($candles, 20));
+        $e50 = tb_last(tb_ema($candles, 50));
+        $price = $candles[count($candles) - 1]['close'];
+        $trend = 'MIXED';
+        if ($e20 !== null && $e50 !== null) {
+            if ($e20 > $e50 && $price > $e20) $trend = 'UP';
+            elseif ($e20 < $e50 && $price < $e20) $trend = 'DOWN';
+        }
+        $adxRes = tb_adx($candles, 14);
+        $mtf[] = ['timeframe' => $tf, 'trend' => $trend, 'rsi' => tb_last(tb_rsi($candles, 14)), 'adx' => tb_last($adxRes['adx'])];
+    }
+
+    $chart = array_slice($allCandles, -TB_CHART_CANDLES);
+    $bb = tb_bb($allCandles, 20, 2);
+    $macdRes = tb_macd($allCandles);
+    $adxRes = tb_adx($allCandles, 14);
+    $tail = function ($arr) { return array_slice($arr, -TB_CHART_CANDLES); };
+
+    $analysis = [
+        'id' => $asset['id'] . '-' . $tfKey . '-' . tb_now_ms(),
+        'at' => tb_now_ms(),
+        'asset' => $asset,
+        'timeframe' => $tfKey,
+        'dataSource' => $fetch['dataSource'],
+        'engine' => $engine,
+        'snapshot' => $snapshot,
+        'suggestion' => $suggestion,
+        'candles' => $chart,
+        'series' => [
+            'ema20' => $tail(tb_ema($allCandles, 20)),
+            'ema50' => $tail(tb_ema($allCandles, 50)),
+            'ema200' => $tail(tb_ema($allCandles, 200)),
+            'bbUpper' => $tail($bb['upper']),
+            'bbMiddle' => $tail($bb['middle']),
+            'bbLower' => $tail($bb['lower']),
+            'rsi' => $tail(tb_rsi($allCandles, 14)),
+            'macd' => $tail($macdRes['macd']),
+            'macdSignal' => $tail($macdRes['signal']),
+            'macdHist' => $tail($macdRes['histogram']),
+            'adx' => $tail($adxRes['adx']),
+            'plusDI' => $tail($adxRes['plusDI']),
+            'minusDI' => $tail($adxRes['minusDI']),
+        ],
+        'mtf' => $mtf,
+        'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
+    ];
+    if (isset($fetch['note'])) $analysis['dataNote'] = $fetch['note'];
+
+    tb_push_history($history, $analysis);
+    tb_history_save($historyFile, $history);
+    return $analysis;
+}
+
+function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile) {
+    $cache = &tb_cache($cacheFile);
+    $key = $asset['id'] . '|' . $tfKey;
+    $now = tb_now_ms();
+    if (isset($cache['analysis'][$key])) {
+        $hit = $cache['analysis'][$key];
+        $age = $now - $hit['at'];
+        if ((!$force || $age < TB_FORCE_MIN_AGE) && $age < TB_ANALYSIS_CACHE_TTL) {
+            return ['analysis' => $hit['analysis'], 'cached' => true];
+        }
+    }
+    $analysis = tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile);
+    $cache = &tb_cache($cacheFile);
+    $cache['analysis'][$key] = ['analysis' => $analysis, 'at' => tb_now_ms()];
+    tb_cache_save($cacheFile);
+    return ['analysis' => $analysis, 'cached' => false];
+}
+
+/* ------------------------------------------------------------------ */
+/* Routing                                                             */
+/* ------------------------------------------------------------------ */
+
+$uri = isset($_SERVER['REQUEST_URI']) ? parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) : '/';
+$route = preg_replace('#^/api/analysis#', '', $uri);
+if ($route === $uri) {
+    // Direct access (api-analysis.php?route=/auth/login) — same auth gates apply.
+    $route = isset($_GET['route']) ? '/' . ltrim($_GET['route'], '/') : '';
+}
+$route = rtrim($route, '/');
+$method = isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';
+
+$assets = tb_assets();
+$resolveAsset = function () use ($assets) {
+    $id = strtolower(isset($_GET['asset']) ? $_GET['asset'] : '');
+    foreach ($assets as $a) { if ($a['id'] === $id) return $a; }
+    tb_json_out(['status' => 'error', 'error' => 'Unknown asset. Use /api/analysis/assets for the list.'], 400);
+};
+$resolveTf = function () {
+    $tf = strtolower(isset($_GET['tf']) ? $_GET['tf'] : '1h');
+    $tfs = tb_timeframes();
+    if (!isset($tfs[$tf])) tb_json_out(['status' => 'error', 'error' => 'Invalid timeframe. Use 5m, 15m, 1h, 4h or 1d.'], 400);
+    return $tf;
+};
+
+/* ---------------- auth: status ---------------- */
+if ($route === '/auth/status' && $method === 'GET') {
+    list($s, $sessions) = tb_resolve_session($TB_SESSIONS_FILE);
+    if ($s) {
+        tb_json_out([
+            'status' => 'success',
+            'authenticated' => true,
+            'csrfToken' => $s['csrf'],
+            'expiresAt' => tb_session_expires($s),
+            'idleTimeoutMs' => TB_IDLE_TIMEOUT_MS,
+            'envManaged' => tb_env_password() !== null,
+        ]);
+    }
+    tb_json_out([
+        'status' => 'success',
+        'authenticated' => false,
+        'setupRequired' => false,
+        'setupDisabled' => false,
+        'blogLoginAvailable' => true,
+    ]);
+}
+
+/* ---------------- auth: setup (always configured in PHP mode) ---------------- */
+if ($route === '/auth/setup' && $method === 'POST') {
+    tb_json_out(['status' => 'error', 'error' => 'Admin password is already configured. Please log in.'], 409);
+}
+
+/* ---------------- auth: login ---------------- */
+if ($route === '/auth/login' && $method === 'POST') {
+    $guard = tb_guard_load($TB_GUARD_FILE);
+    $ip = tb_client_ip();
+    $rec = &tb_guard_attempts($guard, $ip);
+    $now = tb_now_ms();
+    if ($now < $rec['lockedUntil']) {
+        tb_guard_prune($guard); tb_store_save($TB_GUARD_FILE, $guard);
+        tb_json_out(['status' => 'error', 'code' => 'LOCKED', 'error' => 'Too many wrong attempts. This IP is temporarily locked.', 'retryAfterSec' => (int) ceil(($rec['lockedUntil'] - $now) / 1000)], 429);
+    }
+    if ($rec['windowCount'] >= 12) {
+        tb_store_save($TB_GUARD_FILE, $guard);
+        tb_json_out(['status' => 'error', 'code' => 'RATE_LIMITED', 'error' => 'Too many login requests. Wait a minute.', 'retryAfterSec' => (int) ceil(($rec['windowResetAt'] - $now) / 1000)], 429);
+    }
+    $rec['windowCount'] += 1;
+    $body = tb_request_body();
+    $password = isset($body['password']) && is_string($body['password']) ? substr($body['password'], 0, TB_MAX_PW) : '';
+
+    if (tb_password_matches($password, $TB_AUTH_FILE)) {
+        $rec['fails'] = 0;
+        tb_guard_prune($guard);
+        tb_store_save($TB_GUARD_FILE, $guard);
+        list($sessions, $pruned) = tb_sessions_load($TB_SESSIONS_FILE);
+        $now = tb_now_ms();
+        $s = [
+            'token' => bin2hex(random_bytes(32)),
+            'csrf' => bin2hex(random_bytes(24)),
+            'createdAt' => $now,
+            'lastActive' => $now,
+            'absoluteExpiresAt' => $now + TB_ABSOLUTE_TIMEOUT_MS,
+        ];
+        $sessions[$s['token']] = $s;
+        tb_store_save($TB_SESSIONS_FILE, $sessions);
+        tb_set_session_cookie($s['token'], (int) (TB_ABSOLUTE_TIMEOUT_MS / 1000));
+        tb_json_out(tb_auth_payload($s));
+    }
+
+    $rec['fails'] += 1;
+    $left = max(0, TB_MAX_FAILED - $rec['fails']);
+    if ($rec['fails'] >= TB_MAX_FAILED) {
+        $rec['lockedUntil'] = tb_now_ms() + TB_LOCKOUT_MS;
+        $rec['fails'] = 0;
+        tb_store_save($TB_GUARD_FILE, $guard);
+        tb_json_out(['status' => 'error', 'code' => 'LOCKED', 'error' => '5 wrong attempts — login locked for 15 minutes.', 'retryAfterSec' => (int) (TB_LOCKOUT_MS / 1000)], 429);
+    }
+    tb_store_save($TB_GUARD_FILE, $guard);
+    tb_json_out(['status' => 'error', 'code' => 'WRONG_PASSWORD', 'error' => 'Wrong password.', 'attemptsLeft' => $left], 401);
+}
+
+/* ---------------- auth: logout ---------------- */
+if ($route === '/auth/logout' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    unset($sessions[$s['token']]);
+    tb_store_save($TB_SESSIONS_FILE, $sessions);
+    tb_set_session_cookie('', 0);
+    tb_json_out(['status' => 'success', 'message' => 'Logged out.']);
+}
+
+/* ---------------- auth: change password (updates the shared blog password) ---------------- */
+if ($route === '/auth/change-password' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    if (tb_env_password() !== null) {
+        tb_json_out(['status' => 'error', 'error' => 'Password is managed by server environment variables. Change ANALYSIS_ADMIN_PASSWORD there.'], 400);
+    }
+    $body = tb_request_body();
+    $current = isset($body['currentPassword']) && is_string($body['currentPassword']) ? substr($body['currentPassword'], 0, TB_MAX_PW) : '';
+    $next = isset($body['newPassword']) && is_string($body['newPassword']) ? $body['newPassword'] : '';
+    $confirm = isset($body['confirm']) && is_string($body['confirm']) ? $body['confirm'] : '';
+    if (!tb_password_matches($current, $TB_AUTH_FILE)) {
+        tb_json_out(['status' => 'error', 'code' => 'WRONG_PASSWORD', 'error' => 'Current password is wrong.'], 401);
+    }
+    if (strlen($next) < TB_MIN_PW || strlen($next) > TB_MAX_PW) {
+        tb_json_out(['status' => 'error', 'error' => 'New password must be ' . TB_MIN_PW . '–' . TB_MAX_PW . ' characters.'], 400);
+    }
+    if ($next !== $confirm) {
+        tb_json_out(['status' => 'error', 'error' => 'New password and confirmation do not match.'], 400);
+    }
+    $persisted = tb_save_password($TB_AUTH_FILE, $next);
+    foreach ($sessions as $token => $other) { if ($token !== $s['token']) unset($sessions[$token]); }
+    $s['csrf'] = bin2hex(random_bytes(24));
+    $s['lastActive'] = tb_now_ms();
+    $sessions[$s['token']] = $s;
+    tb_store_save($TB_SESSIONS_FILE, $sessions);
+    tb_json_out([
+        'status' => 'success',
+        'persisted' => $persisted,
+        'csrfToken' => $s['csrf'],
+        'expiresAt' => tb_session_expires($s),
+        'message' => 'Password changed. It now opens both the blog panel and AI Market Analysis. Other sessions were logged out.',
+    ]);
+}
+
+/* ---------------- data: assets ---------------- */
+if ($route === '/assets' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $list = array_map(function ($a) {
+        return ['id' => $a['id'], 'symbol' => $a['symbol'], 'name' => $a['name'], 'nameBn' => $a['nameBn'], 'category' => $a['category'], 'precision' => $a['precision']];
+    }, $assets);
+    tb_json_out([
+        'status' => 'success',
+        'assets' => $list,
+        'timeframes' => ['5m', '15m', '1h', '4h', '1d'],
+        'scanAssets' => tb_scan_asset_ids(),
+        'aiEnabled' => (bool) tb_env('GEMINI_API_KEY'),
+        'forexLiveEnabled' => (bool) tb_env('TWELVE_DATA_API_KEY'),
+    ]);
+}
+
+/* ---------------- data: analyze ---------------- */
+if ($route === '/analyze' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $guard = tb_guard_load($TB_GUARD_FILE);
+    if (!tb_rate_limit($guard, tb_client_ip(), 'analyze', 20)) {
+        tb_store_save($TB_GUARD_FILE, $guard);
+        tb_json_out(['status' => 'error', 'error' => 'Too many analysis requests. Please wait a minute.'], 429);
+    }
+    tb_store_save($TB_GUARD_FILE, $guard);
+    $asset = $resolveAsset();
+    $tf = $resolveTf();
+    $force = isset($_GET['force']) && $_GET['force'] === '1';
+    try {
+        $res = tb_get_analysis($asset, $tf, $force, $TB_CACHE_FILE, $TB_HISTORY_FILE);
+        tb_json_out(['status' => 'success', 'cached' => $res['cached'], 'analysis' => $res['analysis']]);
+    } catch (Throwable $e) {
+        tb_json_out(['status' => 'error', 'error' => 'Analysis failed. Please try again.'], 500);
+    }
+}
+
+/* ---------------- data: scan ---------------- */
+if ($route === '/scan' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $guard = tb_guard_load($TB_GUARD_FILE);
+    if (!tb_rate_limit($guard, tb_client_ip(), 'scan', 6)) {
+        tb_store_save($TB_GUARD_FILE, $guard);
+        tb_json_out(['status' => 'error', 'error' => 'Too many analysis requests. Please wait a minute.'], 429);
+    }
+    tb_store_save($TB_GUARD_FILE, $guard);
+    $tf = $resolveTf();
+    try {
+        $items = [];
+        $at = tb_now_ms();
+        foreach (tb_scan_asset_ids() as $id) {
+            $asset = null;
+            foreach ($assets as $a) { if ($a['id'] === $id) { $asset = $a; break; } }
+            if (!$asset) continue;
+            $res = tb_get_analysis($asset, $tf, false, $TB_CACHE_FILE, $TB_HISTORY_FILE);
+            $an = $res['analysis'];
+            $items[] = [
+                'asset' => ['id' => $an['asset']['id'], 'symbol' => $an['asset']['symbol'], 'name' => $an['asset']['name'], 'nameBn' => $an['asset']['nameBn'], 'category' => $an['asset']['category'], 'precision' => $an['asset']['precision']],
+                'at' => $an['at'],
+                'cached' => $res['cached'],
+                'price' => tb_round($an['snapshot']['price'], $an['asset']['precision']),
+                'changePct' => tb_num($an['snapshot']['changePct'], 2),
+                'trend' => $an['snapshot']['trend'],
+                'rsi' => $an['snapshot']['rsi'] !== null ? tb_num($an['snapshot']['rsi'], 1) : null,
+                'signal' => $an['suggestion']['signal'],
+                'confidence' => $an['suggestion']['confidence'],
+                'score' => $an['suggestion']['score'],
+                'riskReward' => $an['suggestion']['riskReward'],
+                'reasonBn' => $an['suggestion']['reasonBn'],
+                'reasonEn' => $an['suggestion']['reasonEn'],
+                'dataSource' => $an['dataSource'],
+                'engine' => $an['engine'],
+            ];
+        }
+        tb_json_out([
+            'status' => 'success',
+            'timeframe' => $tf,
+            'at' => $at,
+            'aiEnabled' => (bool) tb_env('GEMINI_API_KEY'),
+            'items' => $items,
+        ]);
+    } catch (Throwable $e) {
+        tb_json_out(['status' => 'error', 'error' => 'Market scan failed. Please try again.'], 500);
+    }
+}
+
+/* ---------------- data: history / performance ---------------- */
+if ($route === '/history' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $history = tb_history_load($TB_HISTORY_FILE);
+    tb_json_out(['status' => 'success', 'history' => $history, 'performance' => tb_performance_stats($history)]);
+}
+
+if ($route === '/performance' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $history = tb_history_load($TB_HISTORY_FILE);
+    tb_json_out(['status' => 'success', 'performance' => tb_performance_stats($history)]);
+}
+
+if ($route === '/history/clear' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    tb_history_save($TB_HISTORY_FILE, []);
+    tb_json_out(['status' => 'success', 'message' => 'Analysis history cleared.']);
+}
+
+tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);

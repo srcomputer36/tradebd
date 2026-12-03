@@ -1,0 +1,1089 @@
+<?php
+/**
+ * Tradebd — AI Market Analysis engine (PHP port of server-analysis.ts).
+ *
+ * Pure functions only: indicators, deterministic rule engine, simulated
+ * market fallback, Gemini refinement and performance math. Included by
+ * api-analysis.php. The formulas, weights, guards and bilingual labels are
+ * a 1:1 port of the Node engine so both backends behave identically.
+ */
+if (!defined('TB_ANALYSIS_API')) { http_response_code(403); exit('Forbidden'); }
+
+/* ------------------------------------------------------------------ */
+/* 32-bit helpers (JS Math.imul / >>> semantics for the simulation RNG) */
+/* ------------------------------------------------------------------ */
+
+function tb_imul($a, $b) {
+    $a &= 0xFFFFFFFF; $b &= 0xFFFFFFFF;
+    $ah = ($a >> 16) & 0xFFFF; $al = $a & 0xFFFF;
+    $bh = ($b >> 16) & 0xFFFF; $bl = $b & 0xFFFF;
+    return (($al * $bl) + (((($ah * $bl) + ($al * $bh)) << 16) & 0xFFFFFFFF)) & 0xFFFFFFFF;
+}
+
+function tb_hash_seed($str) {
+    $h = 2166136261;
+    $len = strlen($str);
+    for ($i = 0; $i < $len; $i++) {
+        $h ^= ord($str[$i]);
+        $h = tb_imul($h, 16777619);
+    }
+    return $h & 0xFFFFFFFF;
+}
+
+/** mulberry32 PRNG — returns a closure yielding floats in [0,1). */
+function tb_mulberry32($seed) {
+    $a = $seed & 0xFFFFFFFF;
+    return function () use (&$a) {
+        $a = ($a + 0x6D2B79F5) & 0xFFFFFFFF;
+        $t = tb_imul($a ^ ($a >> 15), 1 | $a);
+        $t = (($t + tb_imul($t ^ ($t >> 7), 61 | $t)) & 0xFFFFFFFF) ^ $t;
+        $t &= 0xFFFFFFFF;
+        return (($t ^ ($t >> 14)) & 0xFFFFFFFF) / 4294967296;
+    };
+}
+
+function tb_now_ms() { return (int) round(microtime(true) * 1000); }
+function tb_round($v, $p) { return round($v, $p); }
+function tb_num($v, $d) { return (float) number_format((float) $v, $d, '.', ''); }
+function tb_fixed($v, $d) { return number_format((float) $v, $d, '.', ''); }
+
+function tb_last($arr) {
+    for ($i = count($arr) - 1; $i >= 0; $i--) {
+        if ($arr[$i] !== null) return $arr[$i];
+    }
+    return null;
+}
+
+/** Stable sort (PHP < 8 usort is unstable; JS sort is stable). */
+function tb_usort_stable(&$arr, $cmp) {
+    $tmp = [];
+    foreach ($arr as $i => $v) $tmp[] = [$v, $i];
+    usort($tmp, function ($x, $y) use ($cmp) {
+        $r = $cmp($x[0], $y[0]);
+        return $r !== 0 ? $r : ($x[1] - $y[1]);
+    });
+    $arr = array_map(function ($p) { return $p[0]; }, $tmp);
+}
+
+/* ------------------------------------------------------------------ */
+/* Asset & timeframe whitelist                                         */
+/* ------------------------------------------------------------------ */
+
+function tb_assets() {
+    return [
+        ['id' => 'btc-usdt', 'symbol' => 'BTC/USDT', 'name' => 'Bitcoin', 'nameBn' => 'বিটকয়েন', 'category' => 'crypto', 'binance' => 'BTCUSDT', 'basePrice' => 67450, 'precision' => 2, 'volatility' => 0.0045],
+        ['id' => 'eth-usdt', 'symbol' => 'ETH/USDT', 'name' => 'Ethereum', 'nameBn' => 'ইথেরিয়াম', 'category' => 'crypto', 'binance' => 'ETHUSDT', 'basePrice' => 3480, 'precision' => 2, 'volatility' => 0.005],
+        ['id' => 'sol-usdt', 'symbol' => 'SOL/USDT', 'name' => 'Solana', 'nameBn' => 'সোলানা', 'category' => 'crypto', 'binance' => 'SOLUSDT', 'basePrice' => 178.5, 'precision' => 2, 'volatility' => 0.007],
+        ['id' => 'bnb-usdt', 'symbol' => 'BNB/USDT', 'name' => 'BNB', 'nameBn' => 'বিএনবি', 'category' => 'crypto', 'binance' => 'BNBUSDT', 'basePrice' => 595.2, 'precision' => 2, 'volatility' => 0.004],
+        ['id' => 'xrp-usdt', 'symbol' => 'XRP/USDT', 'name' => 'XRP', 'nameBn' => 'এক্সআরপি', 'category' => 'crypto', 'binance' => 'XRPUSDT', 'basePrice' => 0.624, 'precision' => 4, 'volatility' => 0.006],
+        ['id' => 'eur-usd', 'symbol' => 'EUR/USD', 'name' => 'Euro / US Dollar', 'nameBn' => 'ইউরো / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'EUR/USD', 'basePrice' => 1.0842, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'gbp-usd', 'symbol' => 'GBP/USD', 'name' => 'Pound / US Dollar', 'nameBn' => 'পাউন্ড / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'GBP/USD', 'basePrice' => 1.2718, 'precision' => 5, 'volatility' => 0.0011],
+        ['id' => 'usd-jpy', 'symbol' => 'USD/JPY', 'name' => 'US Dollar / Yen', 'nameBn' => 'ইউএস ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'USD/JPY', 'basePrice' => 151.42, 'precision' => 3, 'volatility' => 0.001],
+        ['id' => 'xau-usd', 'symbol' => 'XAU/USD', 'name' => 'Gold', 'nameBn' => 'স্বর্ণ (গোল্ড)', 'category' => 'forex', 'twelveData' => 'XAU/USD', 'basePrice' => 2385.4, 'precision' => 2, 'volatility' => 0.0022],
+    ];
+}
+
+function tb_scan_asset_ids() { return ['btc-usdt', 'eth-usdt', 'sol-usdt', 'eur-usd', 'gbp-usd', 'xau-usd']; }
+
+function tb_timeframes() {
+    return [
+        '5m' => ['ms' => 300000, 'binance' => '5m', 'twelveData' => '5min', 'label' => '5 min'],
+        '15m' => ['ms' => 900000, 'binance' => '15m', 'twelveData' => '15min', 'label' => '15 min'],
+        '1h' => ['ms' => 3600000, 'binance' => '1h', 'twelveData' => '1h', 'label' => '1 hour'],
+        '4h' => ['ms' => 14400000, 'binance' => '4h', 'twelveData' => '4h', 'label' => '4 hours'],
+        '1d' => ['ms' => 86400000, 'binance' => '1d', 'twelveData' => '1day', 'label' => '1 day'],
+        '1w' => ['ms' => 604800000, 'binance' => '1w', 'twelveData' => '1week', 'label' => '1 week'],
+    ];
+}
+
+function tb_htf_map() {
+    return ['5m' => '15m', '15m' => '1h', '1h' => '4h', '4h' => '1d', '1d' => '1w', '1w' => null];
+}
+
+/* ------------------------------------------------------------------ */
+/* Indicators (1:1 port of src/utils/indicators.ts)                    */
+/* ------------------------------------------------------------------ */
+
+function tb_ema($candles, $period) {
+    $n = count($candles);
+    $result = array_fill(0, $n, null);
+    if ($n < $period) return $result;
+    $k = 2 / ($period + 1);
+    $sum = 0.0;
+    for ($i = 0; $i < $period; $i++) $sum += $candles[$i]['close'];
+    $ema = $sum / $period;
+    $result[$period - 1] = $ema;
+    for ($i = $period; $i < $n; $i++) {
+        $ema = $candles[$i]['close'] * $k + $ema * (1 - $k);
+        $result[$i] = $ema;
+    }
+    return $result;
+}
+
+function tb_rsi($candles, $period = 14) {
+    $n = count($candles);
+    $result = array_fill(0, $n, null);
+    if ($n <= $period) return $result;
+    $gains = 0.0; $losses = 0.0;
+    for ($i = 1; $i <= $period; $i++) {
+        $change = $candles[$i]['close'] - $candles[$i - 1]['close'];
+        if ($change >= 0) $gains += $change; else $losses += abs($change);
+    }
+    $avgGain = $gains / $period;
+    $avgLoss = $losses / $period;
+    $rs = $avgLoss == 0 ? 100 : $avgGain / $avgLoss;
+    $result[$period] = 100 - 100 / (1 + $rs);
+    for ($i = $period + 1; $i < $n; $i++) {
+        $change = $candles[$i]['close'] - $candles[$i - 1]['close'];
+        $currentGain = $change >= 0 ? $change : 0;
+        $currentLoss = $change < 0 ? abs($change) : 0;
+        $avgGain = ($avgGain * ($period - 1) + $currentGain) / $period;
+        $avgLoss = ($avgLoss * ($period - 1) + $currentLoss) / $period;
+        if ($avgLoss == 0) { $result[$i] = 100; }
+        else { $currentRS = $avgGain / $avgLoss; $result[$i] = 100 - 100 / (1 + $currentRS); }
+    }
+    return $result;
+}
+
+function tb_bb($candles, $period = 20, $stdDevMultiplier = 2) {
+    $n = count($candles);
+    $upper = array_fill(0, $n, null);
+    $middle = array_fill(0, $n, null);
+    $lower = array_fill(0, $n, null);
+    if ($n < $period) return ['upper' => $upper, 'middle' => $middle, 'lower' => $lower];
+    for ($i = $period - 1; $i < $n; $i++) {
+        $sum = 0.0;
+        for ($j = $i - $period + 1; $j <= $i; $j++) $sum += $candles[$j]['close'];
+        $sma = $sum / $period;
+        $middle[$i] = $sma;
+        $varianceSum = 0.0;
+        for ($j = $i - $period + 1; $j <= $i; $j++) $varianceSum += pow($candles[$j]['close'] - $sma, 2);
+        $stdDev = sqrt($varianceSum / $period);
+        $upper[$i] = $sma + $stdDevMultiplier * $stdDev;
+        $lower[$i] = $sma - $stdDevMultiplier * $stdDev;
+    }
+    return ['upper' => $upper, 'middle' => $middle, 'lower' => $lower];
+}
+
+function tb_macd($candles, $fastPeriod = 12, $slowPeriod = 26, $signalPeriod = 9) {
+    $len = count($candles);
+    $macd = array_fill(0, $len, null);
+    $signal = array_fill(0, $len, null);
+    $histogram = array_fill(0, $len, null);
+    if ($len < $slowPeriod + $signalPeriod) return ['macd' => $macd, 'signal' => $signal, 'histogram' => $histogram];
+    $emaFast = tb_ema($candles, $fastPeriod);
+    $emaSlow = tb_ema($candles, $slowPeriod);
+    for ($i = 0; $i < $len; $i++) {
+        if ($emaFast[$i] !== null && $emaSlow[$i] !== null) $macd[$i] = $emaFast[$i] - $emaSlow[$i];
+    }
+    $firstMacdIdx = -1;
+    for ($i = 0; $i < $len; $i++) { if ($macd[$i] !== null) { $firstMacdIdx = $i; break; } }
+    if ($firstMacdIdx === -1 || $firstMacdIdx + $signalPeriod > $len) {
+        return ['macd' => $macd, 'signal' => $signal, 'histogram' => $histogram];
+    }
+    $k = 2 / ($signalPeriod + 1);
+    $seed = 0.0;
+    for ($i = $firstMacdIdx; $i < $firstMacdIdx + $signalPeriod; $i++) $seed += $macd[$i];
+    $sig = $seed / $signalPeriod;
+    $sigIdx = $firstMacdIdx + $signalPeriod - 1;
+    $signal[$sigIdx] = $sig;
+    $histogram[$sigIdx] = $macd[$sigIdx] - $sig;
+    for ($i = $sigIdx + 1; $i < $len; $i++) {
+        $m = $macd[$i];
+        $sig = $m * $k + $sig * (1 - $k);
+        $signal[$i] = $sig;
+        $histogram[$i] = $m - $sig;
+    }
+    return ['macd' => $macd, 'signal' => $signal, 'histogram' => $histogram];
+}
+
+function tb_atr($candles, $period = 14) {
+    $len = count($candles);
+    $result = array_fill(0, $len, null);
+    if ($len <= $period) return $result;
+    $trueRanges = array_fill(0, $len, 0);
+    $trueRanges[0] = $candles[0]['high'] - $candles[0]['low'];
+    for ($i = 1; $i < $len; $i++) {
+        $c = $candles[$i];
+        $prevClose = $candles[$i - 1]['close'];
+        $trueRanges[$i] = max($c['high'] - $c['low'], abs($c['high'] - $prevClose), abs($c['low'] - $prevClose));
+    }
+    $sum = 0.0;
+    for ($i = 1; $i <= $period; $i++) $sum += $trueRanges[$i];
+    $atr = $sum / $period;
+    $result[$period] = $atr;
+    for ($i = $period + 1; $i < $len; $i++) {
+        $atr = ($atr * ($period - 1) + $trueRanges[$i]) / $period;
+        $result[$i] = $atr;
+    }
+    return $result;
+}
+
+function tb_adx($candles, $period = 14) {
+    $len = count($candles);
+    $adx = array_fill(0, $len, null);
+    $plusDI = array_fill(0, $len, null);
+    $minusDI = array_fill(0, $len, null);
+    if ($len < $period * 2 + 1) return ['adx' => $adx, 'plusDI' => $plusDI, 'minusDI' => $minusDI];
+    $tr = array_fill(0, $len, 0);
+    $plusDM = array_fill(0, $len, 0);
+    $minusDM = array_fill(0, $len, 0);
+    for ($i = 1; $i < $len; $i++) {
+        $c = $candles[$i]; $p = $candles[$i - 1];
+        $tr[$i] = max($c['high'] - $c['low'], abs($c['high'] - $p['close']), abs($c['low'] - $p['close']));
+        $up = $c['high'] - $p['high'];
+        $down = $p['low'] - $c['low'];
+        $plusDM[$i] = ($up > $down && $up > 0) ? $up : 0;
+        $minusDM[$i] = ($down > $up && $down > 0) ? $down : 0;
+    }
+    $trS = 0.0; $pdmS = 0.0; $mdmS = 0.0;
+    for ($i = 1; $i <= $period; $i++) { $trS += $tr[$i]; $pdmS += $plusDM[$i]; $mdmS += $minusDM[$i]; }
+    $dx = array_fill(0, $len, null);
+    $computeDI = function ($i) use (&$trS, &$pdmS, &$mdmS, &$plusDI, &$minusDI, &$dx) {
+        if ($trS <= 0) return;
+        $pdi = (100 * $pdmS) / $trS;
+        $mdi = (100 * $mdmS) / $trS;
+        $plusDI[$i] = $pdi;
+        $minusDI[$i] = $mdi;
+        $sum = $pdi + $mdi;
+        $dx[$i] = $sum > 0 ? (100 * abs($pdi - $mdi)) / $sum : 0;
+    };
+    $computeDI($period);
+    for ($i = $period + 1; $i < $len; $i++) {
+        $trS = $trS - $trS / $period + $tr[$i];
+        $pdmS = $pdmS - $pdmS / $period + $plusDM[$i];
+        $mdmS = $mdmS - $mdmS / $period + $minusDM[$i];
+        $computeDI($i);
+    }
+    $firstDx = $period;
+    $seedEnd = $firstDx + $period - 1;
+    if ($seedEnd >= $len) return ['adx' => $adx, 'plusDI' => $plusDI, 'minusDI' => $minusDI];
+    $seed = 0.0; $count = 0;
+    for ($i = $firstDx; $i <= $seedEnd; $i++) { if ($dx[$i] !== null) { $seed += $dx[$i]; $count++; } }
+    if ($count === 0) return ['adx' => $adx, 'plusDI' => $plusDI, 'minusDI' => $minusDI];
+    $adxVal = $seed / $count;
+    $adx[$seedEnd] = $adxVal;
+    for ($i = $seedEnd + 1; $i < $len; $i++) {
+        if ($dx[$i] === null) continue;
+        $adxVal = ($adxVal * ($period - 1) + $dx[$i]) / $period;
+        $adx[$i] = $adxVal;
+    }
+    return ['adx' => $adx, 'plusDI' => $plusDI, 'minusDI' => $minusDI];
+}
+
+function tb_key_levels($candles, $tolerancePercent = 0.008) {
+    $n = count($candles);
+    if ($n < 15) return [];
+    $pivotHighs = []; $pivotLows = [];
+    $window = 4;
+    for ($i = $window; $i < $n - $window; $i++) {
+        $isHigh = true; $isLow = true;
+        for ($j = $i - $window; $j <= $i + $window; $j++) {
+            if ($j === $i) continue;
+            if ($candles[$j]['high'] > $candles[$i]['high']) $isHigh = false;
+            if ($candles[$j]['low'] < $candles[$i]['low']) $isLow = false;
+        }
+        if ($isHigh) $pivotHighs[] = $candles[$i]['high'];
+        if ($isLow) $pivotLows[] = $candles[$i]['low'];
+    }
+    $clusters = [];
+    $clusterPoints = function ($points, $type) use (&$clusters, $tolerancePercent) {
+        foreach ($points as $p) {
+            $matched = false;
+            foreach ($clusters as &$c) {
+                if ($c['type'] !== $type) continue;
+                $avg = $c['sum'] / $c['count'];
+                if (abs($p - $avg) / $avg < $tolerancePercent) {
+                    $c['sum'] += $p; $c['count'] += 1; $matched = true; break;
+                }
+            }
+            unset($c);
+            if (!$matched) $clusters[] = ['sum' => $p, 'count' => 1, 'type' => $type];
+        }
+    };
+    $clusterPoints($pivotHighs, 'RESISTANCE');
+    $clusterPoints($pivotLows, 'SUPPORT');
+    $strongClusters = array_values(array_filter($clusters, function ($c) { return $c['count'] >= 2; }));
+    $sourceClusters = count($strongClusters) >= 2 ? $strongClusters : $clusters;
+    $pick = function ($type) use ($sourceClusters) {
+        $filtered = array_values(array_filter($sourceClusters, function ($c) use ($type) { return $c['type'] === $type; }));
+        $filtered = array_slice($filtered, -2);
+        return array_map(function ($c) {
+            return ['price' => $c['sum'] / $c['count'], 'type' => $c['type'], 'strength' => min(5, $c['count'])];
+        }, $filtered);
+    };
+    return array_merge($pick('SUPPORT'), $pick('RESISTANCE'));
+}
+
+/* ------------------------------------------------------------------ */
+/* Simulated market fallback (deterministic, same RNG as Node)         */
+/* ------------------------------------------------------------------ */
+
+function tb_simulate_candles($asset, $tfKey) {
+    $tfs = tb_timeframes();
+    $tf = $tfs[$tfKey];
+    $now = tb_now_ms();
+    $bucket = (int) floor($now / 300000);
+    $rand = tb_mulberry32(tb_hash_seed($asset['id'] . '|' . $tfKey . '|' . $bucket));
+    $endTime = ((int) floor($now / $tf['ms'])) * $tf['ms'];
+    $count = 300;
+    $price = $asset['basePrice'] * (0.97 + $rand() * 0.06);
+    $drift = ($rand() - 0.5) * $asset['volatility'] * 0.6;
+    $candles = [];
+    for ($i = 0; $i < $count; $i++) {
+        if ($i % 55 === 0) $drift = ($rand() - 0.5) * $asset['volatility'] * 0.7;
+        $vol = $asset['volatility'] * (0.6 + $rand() * 0.9);
+        $open = $price;
+        $move = $drift + ($rand() - 0.5) * 2 * $vol;
+        $close = max($open * (1 + $move), $asset['basePrice'] * 0.2);
+        $wick = $vol * (0.3 + $rand() * 0.8);
+        $high = max($open, $close) * (1 + $wick * $rand());
+        $low = min($open, $close) * (1 - $wick * $rand());
+        $time = $endTime - ($count - 1 - $i) * $tf['ms'];
+        $candles[] = [
+            'time' => $time,
+            'open' => tb_round($open, $asset['precision'] + 2),
+            'high' => tb_round($high, $asset['precision'] + 2),
+            'low' => tb_round($low, $asset['precision'] + 2),
+            'close' => tb_round($close, $asset['precision'] + 2),
+            'volume' => (int) round(100 + $rand() * 900),
+        ];
+        $price = $close;
+    }
+    return $candles;
+}
+
+/* ------------------------------------------------------------------ */
+/* Snapshot pieces                                                     */
+/* ------------------------------------------------------------------ */
+
+function tb_detect_pattern($candles) {
+    $n = count($candles);
+    if ($n < 3) return null;
+    $c = $candles[$n - 1];
+    $p = $candles[$n - 2];
+    $body = abs($c['close'] - $c['open']);
+    $range = $c['high'] - $c['low'];
+    if ($range <= 0) return null;
+    $upperWick = $c['high'] - max($c['open'], $c['close']);
+    $lowerWick = min($c['open'], $c['close']) - $c['low'];
+    $pBody = abs($p['close'] - $p['open']);
+    $bullishC = $c['close'] > $c['open'];
+    $bearishC = $c['close'] < $c['open'];
+    $bullishP = $p['close'] > $p['open'];
+    $bearishP = $p['close'] < $p['open'];
+    if ($bullishC && $bearishP && $c['close'] >= $p['open'] && $c['open'] <= $p['close'] && $body > $pBody * 1.05) {
+        return ['id' => 'bullish-engulfing', 'nameEn' => 'Bullish Engulfing', 'nameBn' => 'বুলিশ এনগালফিং', 'bias' => 'BULLISH'];
+    }
+    if ($bearishC && $bullishP && $c['open'] >= $p['close'] && $c['close'] <= $p['open'] && $body > $pBody * 1.05) {
+        return ['id' => 'bearish-engulfing', 'nameEn' => 'Bearish Engulfing', 'nameBn' => 'বেয়ারিশ এনগালফিং', 'bias' => 'BEARISH'];
+    }
+    if ($lowerWick >= $body * 2 && $upperWick <= $body * 0.8 && $body / $range < 0.4) {
+        return ['id' => 'hammer', 'nameEn' => 'Hammer / Bullish Pin Bar', 'nameBn' => 'হ্যামার / বুলিশ পিন বার', 'bias' => 'BULLISH'];
+    }
+    if ($upperWick >= $body * 2 && $lowerWick <= $body * 0.8 && $body / $range < 0.4) {
+        return ['id' => 'shooting-star', 'nameEn' => 'Shooting Star / Bearish Pin Bar', 'nameBn' => 'শুটিং স্টার / বেয়ারিশ পিন বার', 'bias' => 'BEARISH'];
+    }
+    if ($body / $range < 0.12) {
+        return ['id' => 'doji', 'nameEn' => 'Doji (indecision)', 'nameBn' => 'দোজি (দ্বিধা)', 'bias' => 'NEUTRAL'];
+    }
+    return null;
+}
+
+function tb_detect_regime($bbUpper, $bbMiddle, $bbLower, $adx) {
+    $widths = [];
+    $n = count($bbUpper);
+    for ($i = max(0, $n - 100); $i < $n; $i++) {
+        $u = $bbUpper[$i]; $m = $bbMiddle[$i]; $l = $bbLower[$i];
+        if ($u !== null && $m !== null && $l !== null && $m > 0) $widths[] = ($u - $l) / $m;
+    }
+    $bbWidthPct = null;
+    if (count($widths) >= 20) {
+        $latest = $widths[count($widths) - 1];
+        $below = 0;
+        foreach ($widths as $w) { if ($w <= $latest) $below++; }
+        $bbWidthPct = (int) round(($below / count($widths)) * 100);
+    }
+    $regime = 'RANGING';
+    if ($bbWidthPct !== null && $bbWidthPct >= 80) $regime = 'VOLATILE';
+    elseif ($adx !== null && $adx >= 25) $regime = 'TRENDING';
+    return ['regime' => $regime, 'bbWidthPct' => $bbWidthPct];
+}
+
+function tb_compute_fib($candles, $precision) {
+    $win = array_slice($candles, -120);
+    if (count($win) < 40) return null;
+    $hiIdx = 0; $loIdx = 0;
+    for ($i = 1; $i < count($win); $i++) {
+        if ($win[$i]['high'] > $win[$hiIdx]['high']) $hiIdx = $i;
+        if ($win[$i]['low'] < $win[$loIdx]['low']) $loIdx = $i;
+    }
+    $swingHigh = $win[$hiIdx]['high'];
+    $swingLow = $win[$loIdx]['low'];
+    $range = $swingHigh - $swingLow;
+    if ($range <= 0 || $hiIdx === $loIdx) return null;
+    $direction = $loIdx < $hiIdx ? 'UP' : 'DOWN';
+    $ratios = [0.236, 0.382, 0.5, 0.618, 0.786];
+    $levels = [];
+    foreach ($ratios as $ratio) {
+        $levels[] = ['ratio' => $ratio, 'price' => tb_round($direction === 'UP' ? $swingHigh - $ratio * $range : $swingLow + $ratio * $range, $precision)];
+    }
+    return ['swingHigh' => tb_round($swingHigh, $precision), 'swingLow' => tb_round($swingLow, $precision), 'direction' => $direction, 'levels' => $levels];
+}
+
+function tb_current_session($nowMs = null) {
+    $ts = $nowMs !== null ? (int) ($nowMs / 1000) : time();
+    $h = (int) gmdate('G', $ts) + ((int) gmdate('i', $ts)) / 60;
+    $within = function ($start, $end) use ($h) {
+        return $start <= $end ? ($h >= $start && $h < $end) : ($h >= $start || $h < $end);
+    };
+    $sydney = $within(22, 7);
+    $tokyo = $within(0, 9);
+    $london = $within(8, 17);
+    $ny = $within(13, 22);
+    $base = function ($nameEn, $nameBn, $overlap, $quality, $noteEn, $noteBn) {
+        return ['nameEn' => $nameEn, 'nameBn' => $nameBn, 'overlap' => $overlap, 'quality' => $quality, 'noteEn' => $noteEn, 'noteBn' => $noteBn];
+    };
+    if ($london && $ny) {
+        return $base('London + New York Overlap', 'লন্ডন + নিউ ইয়র্ক ওভারল্যাপ', true, 'HIGH',
+            'Peak institutional liquidity — tightest spreads and the most reliable moves of the day.',
+            'সর্বোচ্চ প্রাতিষ্ঠানিক লিকুইডিটি — স্প্রেড সবচেয়ে কম এবং দিনের সবচেয়ে নির্ভরযোগ্য মুভ।');
+    }
+    if ($tokyo && $london) {
+        return $base('Tokyo + London Overlap', 'টোকিও + লন্ডন ওভারল্যাপ', true, 'MEDIUM',
+            'Asian–European handover — frequent breakouts from the Asian range.',
+            'এশিয়া–ইউরোপ হস্তান্তর — এশিয়ান রেঞ্জ থেকে ব্রেকআউট ঘন ঘন হয়।');
+    }
+    if ($london) {
+        return $base('London Session', 'লন্ডন সেশন', false, 'HIGH',
+            'European liquidity is dominant — strong, sustained directional moves.',
+            'ইউরোপিয়ান লিকুইডিটি প্রধান — শক্তিশালী ও টেকসই দিকনির্দেশক মুভ।');
+    }
+    if ($ny) {
+        return $base('New York Session', 'নিউ ইয়র্ক সেশন', false, 'MEDIUM',
+            'US liquidity active — watch for news-driven spikes around the open.',
+            'ইউএস লিকুইডিটি সক্রিয় — ওপেনের সময় নিউজ-চালিত স্পাইকের প্রতি লক্ষ্য রাখুন।');
+    }
+    if ($tokyo) {
+        return $base('Tokyo Session', 'টোকিও সেশন', false, 'MEDIUM',
+            'Asian session — ranges are common; JPY and AUD pairs are most active.',
+            'এশিয়ান সেশন — রেঞ্জ সাধারণ; JPY ও AUD পেয়ার সবচেয়ে সক্রিয়।');
+    }
+    if ($sydney) {
+        return $base('Sydney Session', 'সিডনি সেশন', false, 'LOW',
+            'Early Pacific hours — thinner liquidity, wider spreads; trade smaller.',
+            'প্যাসিফিকের শুরুর সময় — লিকুইডিটি কম, স্প্রেড বেশি; ছোট সাইজে ট্রেড করুন।');
+    }
+    return $base('Off-hours / Quiet', 'অফ-আওয়ার / শান্ত', false, 'LOW',
+        'Between major sessions — liquidity is thin; signals are less reliable.',
+        'প্রধান সেশনগুলোর মাঝে — লিকুইডিটি কম; সিগন্যাল কম নির্ভরযোগ্য।');
+}
+
+function tb_build_snapshot($candles, $precision, $htf = null) {
+    $n = count($candles);
+    $closes = array_map(function ($c) { return $c['close']; }, $candles);
+    $price = $closes[$n - 1];
+    $prev = $closes[max(0, $n - 25)];
+    $rsiArr = tb_rsi($candles, 14);
+    $macdRes = tb_macd($candles);
+    $bb = tb_bb($candles, 20, 2);
+    $atrArr = tb_atr($candles, 14);
+    $adxRes = tb_adx($candles, 14);
+    $ema20 = tb_last(tb_ema($candles, 20));
+    $ema50 = tb_last(tb_ema($candles, 50));
+    $ema200 = tb_last(tb_ema($candles, 200));
+
+    $volumeRatio = null;
+    if ($n >= 22) {
+        $recent = array_slice($candles, -21, 20);
+        $avgVol = 0.0;
+        foreach ($recent as $k) $avgVol += isset($k['volume']) ? $k['volume'] : 0;
+        $avgVol /= count($recent);
+        $lastVol = isset($candles[$n - 1]['volume']) ? $candles[$n - 1]['volume'] : 0;
+        if ($avgVol > 0 && $lastVol > 0) $volumeRatio = $lastVol / $avgVol;
+    }
+    $hist = tb_last($macdRes['histogram']);
+    $histPrev = null;
+    for ($i = count($macdRes['histogram']) - 2; $i >= 0; $i--) {
+        if ($macdRes['histogram'][$i] !== null) { $histPrev = $macdRes['histogram'][$i]; break; }
+    }
+    $trend = 'MIXED';
+    if ($ema20 !== null && $ema50 !== null && $ema200 !== null) {
+        if ($ema20 > $ema50 && $ema50 > $ema200) $trend = 'UP';
+        elseif ($ema20 < $ema50 && $ema50 < $ema200) $trend = 'DOWN';
+    }
+    $adxVal = tb_last($adxRes['adx']);
+    $regimeRes = tb_detect_regime($bb['upper'], $bb['middle'], $bb['lower'], $adxVal);
+
+    return [
+        'price' => $price,
+        'changePct' => $prev > 0 ? (($price - $prev) / $prev) * 100 : 0,
+        'rsi' => tb_last($rsiArr),
+        'macd' => tb_last($macdRes['macd']),
+        'macdSignal' => tb_last($macdRes['signal']),
+        'macdHist' => $hist,
+        'macdHistPrev' => $histPrev,
+        'ema20' => $ema20,
+        'ema50' => $ema50,
+        'ema200' => $ema200,
+        'atr' => tb_last($atrArr),
+        'bbUpper' => tb_last($bb['upper']),
+        'bbMiddle' => tb_last($bb['middle']),
+        'bbLower' => tb_last($bb['lower']),
+        'trend' => $trend,
+        'levels' => tb_key_levels(array_slice($candles, -160)),
+        'adx' => $adxVal,
+        'plusDI' => tb_last($adxRes['plusDI']),
+        'minusDI' => tb_last($adxRes['minusDI']),
+        'volumeRatio' => $volumeRatio,
+        'pattern' => tb_detect_pattern($candles),
+        'htf' => $htf,
+        'regime' => $regimeRes['regime'],
+        'bbWidthPct' => $regimeRes['bbWidthPct'],
+        'session' => tb_current_session(),
+        'fib' => tb_compute_fib($candles, $precision),
+    ];
+}
+
+/** Lightweight higher-timeframe read (EMA stack + RSI) from fetched candles. */
+function tb_read_htf($candles, $htfKey) {
+    if (count($candles) < 60) return null;
+    $ema20 = tb_last(tb_ema($candles, 20));
+    $ema50 = tb_last(tb_ema($candles, 50));
+    $price = $candles[count($candles) - 1]['close'];
+    $trend = 'MIXED';
+    if ($ema20 !== null && $ema50 !== null) {
+        if ($ema20 > $ema50 && $price > $ema20) $trend = 'UP';
+        elseif ($ema20 < $ema50 && $price < $ema20) $trend = 'DOWN';
+    }
+    return ['timeframe' => $htfKey, 'trend' => $trend, 'rsi' => tb_last(tb_rsi($candles, 14))];
+}
+
+/* ------------------------------------------------------------------ */
+/* Rule engine                                                         */
+/* ------------------------------------------------------------------ */
+
+function tb_management_plan($signal, $regime, $slBasis) {
+    if ($signal === 'NEUTRAL') {
+        return [
+            'managementEn' => 'No position. Wait for a clearer setup; re-check after the next auto-scan.',
+            'managementBn' => 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।',
+        ];
+    }
+    $regimeEn = $regime === 'TRENDING'
+        ? 'Trending regime: let the runner ride to TP2 and trail behind EMA20.'
+        : ($regime === 'VOLATILE'
+            ? 'High-volatility regime: use a smaller position size and respect the wider stop.'
+            : 'Range-bound regime: take partial profits earlier and avoid overstaying the move.');
+    $regimeBn = $regime === 'TRENDING'
+        ? 'ট্রেন্ডিং রেজিম: বাকি পজিশন TP2 পর্যন্ত চালান এবং EMA20-এর পেছনে ট্রেইল করুন।'
+        : ($regime === 'VOLATILE'
+            ? 'উচ্চ-ভোলাটিলিটি রেজিম: ছোট পজিশন সাইজ ব্যবহার করুন এবং প্রশস্ত স্টপ মেনে চলুন।'
+            : 'রেঞ্জ-বাউন্ড রেজিম: আগে আংশিক লাভ তুলুন এবং মুভে বেশি সময় থাকবেন না।');
+    $slEn = $slBasis === 'STRUCTURE'
+        ? 'Stop is placed just beyond the nearest structure level (support/resistance) plus an ATR buffer.'
+        : 'Stop is ATR-based (volatility-adjusted).';
+    $slBn = $slBasis === 'STRUCTURE'
+        ? 'স্টপ নিকটতম স্ট্রাকচার লেভেল (সাপোর্ট/রেজিস্ট্যান্স)-এর ঠিক বাইরে ATR বাফারসহ রাখা হয়েছে।'
+        : 'স্টপ ATR-ভিত্তিক (ভোলাটিলিটি-সমন্বিত)।';
+    return [
+        'managementEn' => 'Risk only 1–2% of your account. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. ' . $slEn . ' ' . $regimeEn,
+        'managementBn' => 'একাউন্টের ১–২% এর বেশি রিস্ক নয়। TP1-এ ~৫০% পজিশন বন্ধ করে স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) আনুন। বাকিটা TP2 পর্যন্ত চালান। স্টপ-লস কখনো বাড়াবেন না। ' . $slBn . ' ' . $regimeBn,
+    ];
+}
+
+function tb_rule_suggestion($asset, $snap, $candles) {
+    $price = $snap['price'];
+    $rsi = $snap['rsi'];
+    $macdHist = $snap['macdHist'];
+    $macdHistPrev = $snap['macdHistPrev'];
+    $ema20 = $snap['ema20']; $ema50 = $snap['ema50']; $ema200 = $snap['ema200'];
+    $bbUpper = $snap['bbUpper']; $bbLower = $snap['bbLower'];
+    $levels = $snap['levels'];
+    $adx = $snap['adx']; $plusDI = $snap['plusDI']; $minusDI = $snap['minusDI'];
+    $volumeRatio = $snap['volumeRatio'];
+    $pattern = $snap['pattern']; $htf = $snap['htf'];
+    $regime = $snap['regime']; $session = $snap['session']; $fib = $snap['fib'];
+    $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $price * 0.004;
+    $p = $asset['precision'];
+
+    $buy = 0; $sell = 0;
+    $factors = [];
+    $addFactor = function ($side, $weight, $labelEn, $labelBn) use (&$factors, &$buy, &$sell) {
+        $factors[] = ['side' => $side, 'weight' => $weight, 'labelEn' => $labelEn, 'labelBn' => $labelBn];
+        if ($side === 'BUY') $buy += $weight;
+        elseif ($side === 'SELL') $sell += $weight;
+    };
+
+    if ($ema20 !== null && $ema50 !== null && $ema200 !== null) {
+        if ($ema20 > $ema50 && $ema50 > $ema200) {
+            $addFactor('BUY', 2, 'EMAs are stacked bullishly (20 > 50 > 200)', 'EMA বুলিশভাবে সাজানো (২০ > ৫০ > ২০০)');
+        } elseif ($ema20 < $ema50 && $ema50 < $ema200) {
+            $addFactor('SELL', 2, 'EMAs are stacked bearishly (20 < 50 < 200)', 'EMA বেয়ারিশভাবে সাজানো (২০ < ৫০ < ২০০)');
+        } else {
+            $addFactor('NEUTRAL', 0, 'EMAs are mixed — no clear trend', 'EMA মিশ্র — স্পষ্ট ট্রেন্ড নেই');
+        }
+        if ($price > $ema200) $addFactor('BUY', 1, 'Price is above the 200 EMA (long-term bias up)', 'দাম ২০০ EMA-এর উপরে (দীর্ঘমেয়াদী ঝোঁক ঊর্ধ্বমুখী)');
+        else $addFactor('SELL', 1, 'Price is below the 200 EMA (long-term bias down)', 'দাম ২০০ EMA-এর নিচে (দীর্ঘমেয়াদী ঝোঁক নিম্নমুখী)');
+    }
+
+    if ($rsi !== null) {
+        if ($rsi < 32) $addFactor('BUY', 1, 'RSI ' . tb_fixed($rsi, 1) . ' is near oversold', 'RSI ' . tb_fixed($rsi, 1) . ' ওভারসোল্ডের কাছাকাছি');
+        elseif ($rsi > 68) $addFactor('SELL', 1, 'RSI ' . tb_fixed($rsi, 1) . ' is near overbought', 'RSI ' . tb_fixed($rsi, 1) . ' ওভারবটের কাছাকাছি');
+        else $addFactor('NEUTRAL', 0, 'RSI ' . tb_fixed($rsi, 1) . ' is neutral', 'RSI ' . tb_fixed($rsi, 1) . ' নিরপেক্ষ');
+    }
+
+    if ($macdHist !== null && $macdHistPrev !== null) {
+        if ($macdHist > 0 && $macdHist >= $macdHistPrev) $addFactor('BUY', 1, 'MACD momentum is positive and rising', 'MACD মোমেন্টাম পজিটিভ ও বাড়ছে');
+        elseif ($macdHist < 0 && $macdHist <= $macdHistPrev) $addFactor('SELL', 1, 'MACD momentum is negative and falling', 'MACD মোমেন্টাম নেগেটিভ ও কমছে');
+        else $addFactor('NEUTRAL', 0, 'MACD momentum is fading', 'MACD মোমেন্টাম দুর্বল হচ্ছে');
+    }
+
+    if ($bbLower !== null && $bbUpper !== null) {
+        if ($price <= $bbLower * 1.001) $addFactor('BUY', 1, 'Price is testing the lower Bollinger Band', 'দাম লোয়ার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
+        elseif ($price >= $bbUpper * 0.999) $addFactor('SELL', 1, 'Price is testing the upper Bollinger Band', 'দাম আপার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
+    }
+
+    $supports = array_values(array_filter($levels, function ($l) use ($price) { return $l['type'] === 'SUPPORT' && $l['price'] < $price; }));
+    tb_usort_stable($supports, function ($x, $y) { return $y['price'] <=> $x['price']; });
+    $support = isset($supports[0]) ? $supports[0] : null;
+    $resistances = array_values(array_filter($levels, function ($l) use ($price) { return $l['type'] === 'RESISTANCE' && $l['price'] > $price; }));
+    tb_usort_stable($resistances, function ($x, $y) { return $x['price'] <=> $y['price']; });
+    $resistance = isset($resistances[0]) ? $resistances[0] : null;
+    if ($support && $price - $support['price'] <= $a * 0.9) {
+        $addFactor('BUY', 1, 'Price is near support ' . tb_round($support['price'], $p), 'দাম সাপোর্ট ' . tb_round($support['price'], $p) . '-এর কাছে');
+    }
+    if ($resistance && $resistance['price'] - $price <= $a * 0.9) {
+        $addFactor('SELL', 1, 'Price is near resistance ' . tb_round($resistance['price'], $p), 'দাম রেজিস্ট্যান্স ' . tb_round($resistance['price'], $p) . '-এর কাছে');
+    }
+
+    if ($adx !== null && $plusDI !== null && $minusDI !== null) {
+        if ($adx >= 25) {
+            if ($plusDI > $minusDI) $addFactor('BUY', 1, 'ADX ' . tb_fixed($adx, 0) . ': strong trend, buyers in control (+DI > -DI)', 'ADX ' . tb_fixed($adx, 0) . ': শক্তিশালী ট্রেন্ড, ক্রেতাদের নিয়ন্ত্রণ (+DI > -DI)');
+            else $addFactor('SELL', 1, 'ADX ' . tb_fixed($adx, 0) . ': strong trend, sellers in control (-DI > +DI)', 'ADX ' . tb_fixed($adx, 0) . ': শক্তিশালী ট্রেন্ড, বিক্রেতাদের নিয়ন্ত্রণ (-DI > +DI)');
+        } elseif ($adx < 18) {
+            $addFactor('NEUTRAL', 0, 'ADX ' . tb_fixed($adx, 0) . ': choppy/range-bound market — signals are less reliable', 'ADX ' . tb_fixed($adx, 0) . ': এলোমেলো/রেঞ্জ মার্কেট — সিগন্যাল কম নির্ভরযোগ্য');
+        }
+    }
+
+    $lastCandle = $candles[count($candles) - 1];
+    if ($volumeRatio !== null && $volumeRatio >= 1.5 && $lastCandle) {
+        if ($lastCandle['close'] > $lastCandle['open']) $addFactor('BUY', 1, 'Volume spike (' . tb_fixed($volumeRatio, 1) . '× average) on a bullish candle', 'বুলিশ ক্যান্ডেলে ভলিউম স্পাইক (গড়ের ' . tb_fixed($volumeRatio, 1) . '×)');
+        elseif ($lastCandle['close'] < $lastCandle['open']) $addFactor('SELL', 1, 'Volume spike (' . tb_fixed($volumeRatio, 1) . '× average) on a bearish candle', 'বেয়ারিশ ক্যান্ডেলে ভলিউম স্পাইক (গড়ের ' . tb_fixed($volumeRatio, 1) . '×)');
+    }
+
+    if ($pattern && $pattern['bias'] !== 'NEUTRAL') {
+        if ($pattern['bias'] === 'BULLISH') $addFactor('BUY', 1, 'Candlestick pattern: ' . $pattern['nameEn'], 'ক্যান্ডেলস্টিক প্যাটার্ন: ' . $pattern['nameBn']);
+        else $addFactor('SELL', 1, 'Candlestick pattern: ' . $pattern['nameEn'], 'ক্যান্ডেলস্টিক প্যাটার্ন: ' . $pattern['nameBn']);
+    }
+
+    if ($fib) {
+        $golden = array_values(array_filter($fib['levels'], function ($l) { return $l['ratio'] === 0.5 || $l['ratio'] === 0.618; }));
+        $near = null;
+        foreach ($golden as $l) { if (abs($l['price'] - $price) <= 0.3 * $a) { $near = $l; break; } }
+        if ($near) {
+            if ($fib['direction'] === 'UP') $addFactor('BUY', 1, 'Price is in the golden retracement zone (' . $near['ratio'] . ') of the last up-swing', 'দাম শেষ ঊর্ধ্ব-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (' . $near['ratio'] . ')');
+            else $addFactor('SELL', 1, 'Price is in the golden retracement zone (' . $near['ratio'] . ') of the last down-swing', 'দাম শেষ নিম্ন-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (' . $near['ratio'] . ')');
+        }
+    }
+
+    $htfConflict = false;
+    if ($htf && $htf['trend'] !== 'MIXED') {
+        if ($htf['trend'] === 'UP') $addFactor('BUY', 1, 'Higher timeframe (' . $htf['timeframe'] . ') trend is UP — confluence', 'বড় টাইমফ্রেম (' . $htf['timeframe'] . ') ট্রেন্ড ঊর্ধ্বমুখী — কনফ্লুয়েন্স');
+        else $addFactor('SELL', 1, 'Higher timeframe (' . $htf['timeframe'] . ') trend is DOWN — confluence', 'বড় টাইমফ্রেম (' . $htf['timeframe'] . ') ট্রেন্ড নিম্নমুখী — কনফ্লুয়েন্স');
+    }
+
+    $regimeLabelEn = $regime === 'TRENDING' ? 'Trending' : ($regime === 'VOLATILE' ? 'High volatility' : 'Range-bound');
+    $regimeLabelBn = $regime === 'TRENDING' ? 'ট্রেন্ডিং' : ($regime === 'VOLATILE' ? 'উচ্চ ভোলাটিলিটি' : 'রেঞ্জ-বাউন্ড');
+    $adxStr = $adx !== null ? tb_fixed($adx, 0) : 'n/a';
+    $bbStrEn = $snap['bbWidthPct'] !== null ? $snap['bbWidthPct'] . 'th pct' : 'n/a';
+    $bbStrBn = $snap['bbWidthPct'] !== null ? $snap['bbWidthPct'] . '%' : 'n/a';
+    $addFactor('NEUTRAL', 0, 'Market regime: ' . $regimeLabelEn . ' (ADX ' . $adxStr . ', BB-width ' . $bbStrEn . ')', 'মার্কেট রেজিম: ' . $regimeLabelBn . ' (ADX ' . $adxStr . ', BB-প্রস্থ ' . $bbStrBn . ')');
+    $qualityBn = $session['quality'] === 'HIGH' ? 'উচ্চ' : ($session['quality'] === 'MEDIUM' ? 'মাঝারি' : 'কম');
+    $addFactor('NEUTRAL', 0, 'Session: ' . $session['nameEn'] . ' — liquidity ' . $session['quality'], 'সেশন: ' . $session['nameBn'] . ' — লিকুইডিটি ' . $qualityBn);
+
+    $net = $buy - $sell;
+    $signal = 'NEUTRAL';
+    $confidence = 'low';
+    if ($net >= 3) { $signal = 'BUY'; $confidence = $net >= 6 ? 'high' : 'medium'; }
+    elseif ($net <= -3) { $signal = 'SELL'; $confidence = $net <= -6 ? 'high' : 'medium'; }
+
+    if ($adx !== null && $adx < 18 && $signal !== 'NEUTRAL') {
+        if (abs($net) < 5) {
+            $signal = 'NEUTRAL'; $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'ADX ' . tb_fixed($adx, 0) . ' — market is choppy, standing aside', 'labelBn' => 'ADX ' . tb_fixed($adx, 0) . ' — মার্কেট এলোমেলো, ট্রেড থেকে বিরত থাকা হচ্ছে']);
+        } elseif ($confidence === 'high') {
+            $confidence = 'medium';
+        }
+    }
+
+    if ($htf && $signal !== 'NEUTRAL') {
+        $against = ($signal === 'BUY' && $htf['trend'] === 'DOWN') || ($signal === 'SELL' && $htf['trend'] === 'UP');
+        if ($against) {
+            $htfConflict = true;
+            if (abs($net) < 6) {
+                $signal = 'NEUTRAL'; $confidence = 'low';
+                array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Signal conflicts with the ' . $htf['timeframe'] . ' trend — standing aside', 'labelBn' => 'সিগন্যাল ' . $htf['timeframe'] . ' ট্রেন্ডের বিপরীত — ট্রেড থেকে বিরত থাকা হচ্ছে']);
+            } else {
+                $confidence = $confidence === 'high' ? 'medium' : 'low';
+                array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Counter-trend vs ' . $htf['timeframe'] . ' — reduced confidence, extra caution', 'labelBn' => $htf['timeframe'] . ' ট্রেন্ডের বিপরীত ট্রেড — কনফিডেন্স কমানো হলো, বাড়তি সতর্কতা']);
+            }
+        }
+    }
+
+    if ($rsi !== null) {
+        if ($signal === 'BUY' && $rsi > 78) {
+            $signal = 'NEUTRAL'; $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'RSI ' . tb_fixed($rsi, 1) . ' is extremely overbought — chasing here is risky', 'labelBn' => 'RSI ' . tb_fixed($rsi, 1) . ' অতিরিক্ত ওভারবট — এখন কেনা ঝুঁকিপূর্ণ']);
+        } elseif ($signal === 'SELL' && $rsi < 22) {
+            $signal = 'NEUTRAL'; $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'RSI ' . tb_fixed($rsi, 1) . ' is extremely oversold — shorting here is risky', 'labelBn' => 'RSI ' . tb_fixed($rsi, 1) . ' অতিরিক্ত ওভারসোল্ড — এখন বেচা ঝুঁকিপূর্ণ']);
+        }
+    }
+
+    $score = max(0, min(100, (int) round(50 + ($net / 10) * 50)));
+
+    $topFactors = function ($side) use ($factors) {
+        $filtered = array_values(array_filter($factors, function ($f) use ($side) { return $f['side'] === $side; }));
+        tb_usort_stable($filtered, function ($x, $y) { return $y['weight'] <=> $x['weight']; });
+        return $filtered;
+    };
+    if ($signal === 'NEUTRAL') {
+        $first3En = implode('; ', array_map(function ($f) { return $f['labelEn']; }, array_slice($factors, 0, 3)));
+        $first3Bn = implode('; ', array_map(function ($f) { return $f['labelBn']; }, array_slice($factors, 0, 3)));
+        $reasonEn = 'Signals are mixed on ' . $asset['symbol'] . ' (' . $first3En . '). No high-quality setup right now — waiting is the better trade.';
+        $reasonBn = $asset['symbol'] . '-এ সিগন্যাল মিশ্র (' . $first3Bn . ')। এখন কোনো উচ্চমানের সেটআপ নেই — অপেক্ষা করাই ভালো ট্রেড।';
+    } else {
+        $topEn = implode('; ', array_map(function ($f) { return $f['labelEn']; }, array_slice($topFactors($signal), 0, 5)));
+        $topBn = implode('; ', array_map(function ($f) { return $f['labelBn']; }, array_slice($topFactors($signal), 0, 5)));
+        $reasonEn = $signal . ' case on ' . $asset['symbol'] . ': ' . $topEn . '. Levels are volatility- and structure-adjusted; risk only 1–2% of your account.' . ($htfConflict ? ' Counter-trend trade: be extra careful.' : '');
+        $reasonBn = $asset['symbol'] . '-এ ' . ($signal === 'BUY' ? 'কেনার (BUY)' : 'বেচার (SELL)') . ' পক্ষে যুক্তি: ' . $topBn . '। লেভেলগুলো ভোলাটিলিটি ও স্ট্রাকচার-সমন্বিত; একাউন্টের ১–২% এর বেশি রিস্ক নেবেন না।' . ($htfConflict ? ' এটি কাউন্টার-ট্রেন্ড ট্রেড: বাড়তি সতর্ক থাকুন।' : '');
+    }
+
+    if ($signal === 'NEUTRAL') {
+        return array_merge([
+            'signal' => $signal,
+            'confidence' => $confidence,
+            'score' => $score,
+            'entryLow' => null,
+            'entryHigh' => null,
+            'stopLoss' => null,
+            'takeProfit1' => null,
+            'takeProfit2' => null,
+            'riskReward' => null,
+            'reasonEn' => $reasonEn,
+            'reasonBn' => $reasonBn,
+            'factors' => $factors,
+            'rr2' => null,
+        ], tb_management_plan($signal, $regime, 'ATR'));
+    }
+
+    $slMult = $regime === 'VOLATILE' ? 2.0 : ($regime === 'RANGING' ? 1.2 : 1.5);
+    $tp1R = $regime === 'RANGING' ? 1.6 : ($regime === 'VOLATILE' ? 1.8 : 2.0);
+    $tp2R = $regime === 'TRENDING' ? 3.5 : ($regime === 'VOLATILE' ? 3.0 : 2.5);
+
+    $entryMid = $price;
+    $risk = $slMult * $a;
+    $slBasis = 'ATR';
+    if ($signal === 'BUY' && $support) {
+        $dist = $entryMid - $support['price'];
+        if ($dist >= 0.4 * $a && $dist <= 2.2 * $a) {
+            $structRisk = $dist + 0.25 * $a;
+            if ($structRisk >= 0.9 * $a && $structRisk <= 2.5 * $a) { $risk = $structRisk; $slBasis = 'STRUCTURE'; }
+        }
+    } elseif ($signal === 'SELL' && $resistance) {
+        $dist = $resistance['price'] - $entryMid;
+        if ($dist >= 0.4 * $a && $dist <= 2.2 * $a) {
+            $structRisk = $dist + 0.25 * $a;
+            if ($structRisk >= 0.9 * $a && $structRisk <= 2.5 * $a) { $risk = $structRisk; $slBasis = 'STRUCTURE'; }
+        }
+    }
+
+    $entryLow = $signal === 'BUY' ? $price - 0.35 * $a : $price - 0.15 * $a;
+    $entryHigh = $signal === 'BUY' ? $price + 0.15 * $a : $price + 0.35 * $a;
+    $stopLoss = $signal === 'BUY' ? $entryMid - $risk : $entryMid + $risk;
+    $tp1 = $signal === 'BUY' ? $entryMid + $tp1R * $risk : $entryMid - $tp1R * $risk;
+    $tp2 = $signal === 'BUY' ? $entryMid + $tp2R * $risk : $entryMid - $tp2R * $risk;
+
+    return array_merge([
+        'signal' => $signal,
+        'confidence' => $confidence,
+        'score' => $score,
+        'entryLow' => tb_round($entryLow, $p),
+        'entryHigh' => tb_round($entryHigh, $p),
+        'stopLoss' => tb_round($stopLoss, $p),
+        'takeProfit1' => tb_round($tp1, $p),
+        'takeProfit2' => tb_round($tp2, $p),
+        'riskReward' => tb_num($tp1R, 2),
+        'reasonEn' => $reasonEn,
+        'reasonBn' => $reasonBn,
+        'factors' => $factors,
+        'rr2' => tb_num($tp2R, 2),
+    ], tb_management_plan($signal, $regime, $slBasis));
+}
+
+/* ------------------------------------------------------------------ */
+/* Gemini AI refinement (optional; key stays server-side)              */
+/* ------------------------------------------------------------------ */
+
+function tb_valid_suggestion($s, $snap) {
+    if (!is_array($s) || !isset($s['signal']) || !in_array($s['signal'], ['BUY', 'SELL', 'NEUTRAL'], true)) return false;
+    if (!isset($s['confidence']) || !in_array($s['confidence'], ['low', 'medium', 'high'], true)) return false;
+    if (!isset($s['reasonEn']) || !is_string($s['reasonEn']) || !isset($s['reasonBn']) || !is_string($s['reasonBn'])) return false;
+    if ($snap['rsi'] !== null) {
+        if ($s['signal'] === 'BUY' && $snap['rsi'] > 78) return false;
+        if ($s['signal'] === 'SELL' && $snap['rsi'] < 22) return false;
+    }
+    if ($snap['htf'] && $snap['htf']['trend'] !== 'MIXED') {
+        if ($s['signal'] === 'BUY' && $snap['htf']['trend'] === 'DOWN' && $s['confidence'] === 'high') return false;
+        if ($s['signal'] === 'SELL' && $snap['htf']['trend'] === 'UP' && $s['confidence'] === 'high') return false;
+    }
+    if ($s['signal'] === 'NEUTRAL') return true;
+    $nums = [isset($s['entryLow']) ? $s['entryLow'] : null, isset($s['entryHigh']) ? $s['entryHigh'] : null, isset($s['stopLoss']) ? $s['stopLoss'] : null, isset($s['takeProfit1']) ? $s['takeProfit1'] : null, isset($s['takeProfit2']) ? $s['takeProfit2'] : null, isset($s['riskReward']) ? $s['riskReward'] : null];
+    foreach ($nums as $v) { if (!(is_int($v) || is_float($v)) || !is_finite((float) $v) || $v <= 0) return false; }
+    $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $snap['price'] * 0.004;
+    $mid = ($s['entryLow'] + $s['entryHigh']) / 2;
+    if (abs($mid - $snap['price']) > 4 * $a) return false;
+    if ($s['entryLow'] > $s['entryHigh']) return false;
+    if ($s['riskReward'] < 0.5 || $s['riskReward'] > 10) return false;
+    if ($s['signal'] === 'BUY') {
+        return $s['stopLoss'] < $mid && $s['takeProfit1'] > $mid && $s['takeProfit2'] > $mid;
+    }
+    return $s['stopLoss'] > $mid && $s['takeProfit1'] < $mid && $s['takeProfit2'] < $mid;
+}
+
+/**
+ * Refine the rule-engine suggestion with Gemini when a key is configured.
+ * $httpPostJson(url, headers, bodyArray, timeoutSec) → decoded response array|null.
+ */
+function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $httpPostJson) {
+    if (!$apiKey || !is_callable($httpPostJson)) return ['suggestion' => $fallback, 'engine' => 'rules'];
+    $tfs = tb_timeframes();
+    $p = $asset['precision'];
+    $f = function ($v, $d) { return $v !== null ? tb_fixed($v, $d) : 'n/a'; };
+    $levelsStr = implode(', ', array_map(function ($l) use ($p) { return $l['type'] . ' ' . tb_round($l['price'], $p) . ' (strength ' . $l['strength'] . ')'; }, $snap['levels']));
+    if ($levelsStr === '') $levelsStr = 'none detected';
+    $fibHead = $snap['fib'] ? $snap['fib']['direction'] . ' swing ' . $snap['fib']['swingLow'] . '→' . $snap['fib']['swingHigh'] : 'n/a';
+    $fibLevels = $snap['fib'] ? implode(', ', array_map(function ($l) { return $l['ratio'] . '=' . $l['price']; }, $snap['fib']['levels'])) : 'n/a';
+    $last20 = implode(', ', array_map(function ($c) use ($p) { return tb_round($c['close'], $p); }, array_slice($candles, -20)));
+    $patternStr = $snap['pattern'] ? $snap['pattern']['nameEn'] . ' (' . $snap['pattern']['bias'] . ')' : 'none';
+    $htfTf = $snap['htf'] ? $snap['htf']['timeframe'] : 'n/a';
+    $htfTrend = $snap['htf'] ? $snap['htf']['trend'] : 'n/a';
+    $htfRsi = $snap['htf'] ? $f($snap['htf']['rsi'], 1) : 'n/a';
+
+    $prompt = "You are a disciplined technical analyst for the Tradebd educational platform.\n"
+        . "Analyze this market snapshot and produce ONE trade suggestion. Prefer NEUTRAL when signals conflict — never force a trade.\n\n"
+        . 'Asset: ' . $asset['symbol'] . ' (' . $asset['category'] . ")\n"
+        . 'Timeframe: ' . $tfs[$tfKey]['label'] . "\n"
+        . 'Last price: ' . tb_round($snap['price'], $p) . "\n"
+        . '24-candle change: ' . tb_fixed($snap['changePct'], 2) . "%\n"
+        . 'RSI(14): ' . $f($snap['rsi'], 2) . "\n"
+        . 'MACD(12,26,9): line ' . $f($snap['macd'], 6) . ', signal ' . $f($snap['macdSignal'], 6) . ', histogram ' . $f($snap['macdHist'], 6) . ' (prev ' . $f($snap['macdHistPrev'], 6) . ")\n"
+        . 'EMA20: ' . $f($snap['ema20'], $p) . ', EMA50: ' . $f($snap['ema50'], $p) . ', EMA200: ' . $f($snap['ema200'], $p) . "\n"
+        . 'Bollinger(20,2): upper ' . $f($snap['bbUpper'], $p) . ', middle ' . $f($snap['bbMiddle'], $p) . ', lower ' . $f($snap['bbLower'], $p) . "\n"
+        . 'ATR(14): ' . $f($snap['atr'], 6) . "\n"
+        . 'EMA trend: ' . $snap['trend'] . "\n"
+        . 'ADX(14): ' . $f($snap['adx'], 1) . ' (+DI ' . $f($snap['plusDI'], 1) . ', -DI ' . $f($snap['minusDI'], 1) . ")\n"
+        . 'Volume ratio (last vs 20-avg): ' . $f($snap['volumeRatio'], 2) . "\n"
+        . 'Candlestick pattern: ' . $patternStr . "\n"
+        . 'Higher timeframe (' . $htfTf . '): trend ' . $htfTrend . ', RSI ' . $htfRsi . "\n"
+        . 'Support/Resistance: ' . $levelsStr . "\n"
+        . 'Market regime: ' . $snap['regime'] . ' (BB-width percentile ' . ($snap['bbWidthPct'] !== null ? $snap['bbWidthPct'] : 'n/a') . ")\n"
+        . 'Trading session: ' . $snap['session']['nameEn'] . ' (liquidity ' . $snap['session']['quality'] . ")\n"
+        . 'Fibonacci (' . $fibHead . '): ' . $fibLevels . "\n"
+        . 'Last 20 closes: ' . $last20 . "\n\n"
+        . "Rules:\n"
+        . "- Entry zone must be near the last price (within ~2 ATR). Stop-loss distance should be roughly 1–2.5 ATR.\n"
+        . "- BUY: stop-loss below entry, take-profits above entry. SELL: the opposite.\n"
+        . "- takeProfit1 should give risk:reward of at least 1.5; takeProfit2 further out. In a TRENDING regime let TP2 run (3R+); in a RANGING regime take profits earlier.\n"
+        . "- Prefer NEUTRAL when ADX < 18 (choppy) or when the signal fights the higher-timeframe trend.\n"
+        . "- Never BUY with RSI > 78 or SELL with RSI < 22. Never call a high-confidence counter-trend trade vs the higher timeframe.\n"
+        . "- reasonEn: 2 short sentences in English. reasonBn: the same meaning in natural Bengali (বাংলা). Keep terms like RSI, MACD, EMA, Stop Loss in English script.\n"
+        . "- This is educational, not financial advice.\n\n"
+        . "Return ONLY JSON:\n"
+        . '{"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","score":0-100,"entryLow":number|null,"entryHigh":number|null,"stopLoss":number|null,"takeProfit1":number|null,"takeProfit2":number|null,"riskReward":number|null,"rr2":number|null,"reasonEn":"...","reasonBn":"..."}';
+
+    $url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent';
+    $body = [
+        'contents' => [['parts' => [['text' => $prompt]]]],
+        'generationConfig' => ['responseMimeType' => 'application/json', 'temperature' => 0.2],
+    ];
+    $response = $httpPostJson($url, ['x-goog-api-key: ' . $apiKey, 'Content-Type: application/json'], $body, 9);
+    $text = isset($response['candidates'][0]['content']['parts'][0]['text']) ? $response['candidates'][0]['content']['parts'][0]['text'] : null;
+    if (!is_string($text) || $text === '') return ['suggestion' => $fallback, 'engine' => 'rules'];
+    $parsed = json_decode($text, true);
+    if (!tb_valid_suggestion($parsed, $snap)) return ['suggestion' => $fallback, 'engine' => 'rules'];
+
+    $aiScore = (isset($parsed['score']) && (is_int($parsed['score']) || is_float($parsed['score'])) && is_finite((float) $parsed['score']))
+        ? max(0, min(100, (int) round($parsed['score'])))
+        : $fallback['score'];
+    $score = max($fallback['score'] - 10, min($fallback['score'] + 10, $aiScore));
+    $mgmt = tb_management_plan($parsed['signal'], $snap['regime'], 'ATR');
+    $entryLow = isset($parsed['entryLow']) && $parsed['entryLow'] !== null ? tb_round($parsed['entryLow'], $p) : null;
+    $entryHigh = isset($parsed['entryHigh']) && $parsed['entryHigh'] !== null ? tb_round($parsed['entryHigh'], $p) : null;
+    $stopLoss = isset($parsed['stopLoss']) && $parsed['stopLoss'] !== null ? tb_round($parsed['stopLoss'], $p) : null;
+    $takeProfit1 = isset($parsed['takeProfit1']) && $parsed['takeProfit1'] !== null ? tb_round($parsed['takeProfit1'], $p) : null;
+    $takeProfit2 = isset($parsed['takeProfit2']) && $parsed['takeProfit2'] !== null ? tb_round($parsed['takeProfit2'], $p) : null;
+    $riskReward = isset($parsed['riskReward']) && $parsed['riskReward'] !== null ? tb_num($parsed['riskReward'], 2) : null;
+    $rr2 = isset($parsed['rr2']) && $parsed['rr2'] !== null ? tb_num($parsed['rr2'], 2) : $fallback['rr2'];
+    if ($entryLow !== null && $entryHigh !== null && $stopLoss !== null && $takeProfit1 !== null) {
+        $mid = ($entryLow + $entryHigh) / 2;
+        $riskDist = abs($mid - $stopLoss);
+        if ($riskDist > 0) {
+            $riskReward = tb_num(abs($takeProfit1 - $mid) / $riskDist, 2);
+            if ($takeProfit2 !== null) $rr2 = tb_num(abs($takeProfit2 - $mid) / $riskDist, 2);
+        }
+    }
+    $clean = array_merge([
+        'signal' => $parsed['signal'],
+        'confidence' => $parsed['confidence'],
+        'score' => $score,
+        'entryLow' => $entryLow,
+        'entryHigh' => $entryHigh,
+        'stopLoss' => $stopLoss,
+        'takeProfit1' => $takeProfit1,
+        'takeProfit2' => $takeProfit2,
+        'riskReward' => $riskReward,
+        'reasonEn' => mb_substr($parsed['reasonEn'], 0, 600, 'UTF-8'),
+        'reasonBn' => mb_substr($parsed['reasonBn'], 0, 600, 'UTF-8'),
+        'factors' => $fallback['factors'],
+        'rr2' => $rr2,
+    ], $mgmt);
+    return ['suggestion' => $clean, 'engine' => 'gemini'];
+}
+
+/* ------------------------------------------------------------------ */
+/* History outcomes + performance math                                 */
+/* ------------------------------------------------------------------ */
+
+function tb_evaluate_outcomes(&$history, $assetId, $tfKey, $candles, $tfMs, $now) {
+    $changed = false;
+    foreach ($history as &$h) {
+        if ($h['assetId'] !== $assetId || $h['timeframe'] !== $tfKey) continue;
+        if (!isset($h['outcome']) || $h['outcome'] !== 'PENDING') continue;
+        if ($h['signal'] !== 'BUY' && $h['signal'] !== 'SELL') continue;
+        if (!isset($h['stopLoss']) || $h['stopLoss'] === null || !isset($h['takeProfit1']) || $h['takeProfit1'] === null) continue;
+        if ($now - $h['at'] > 7 * 24 * 60 * 60 * 1000) {
+            $h['outcome'] = 'EXPIRED'; $h['outcomeAt'] = $now; $changed = true; continue;
+        }
+        foreach ($candles as $c) {
+            if ($c['time'] < $h['at'] + $tfMs) continue;
+            $hit = null;
+            if ($h['signal'] === 'BUY') {
+                if ($c['low'] <= $h['stopLoss']) $hit = 'SL';
+                elseif (isset($h['takeProfit2']) && $h['takeProfit2'] !== null && $c['high'] >= $h['takeProfit2']) $hit = 'TP2';
+                elseif ($c['high'] >= $h['takeProfit1']) $hit = 'TP1';
+            } else {
+                if ($c['high'] >= $h['stopLoss']) $hit = 'SL';
+                elseif (isset($h['takeProfit2']) && $h['takeProfit2'] !== null && $c['low'] <= $h['takeProfit2']) $hit = 'TP2';
+                elseif ($c['low'] <= $h['takeProfit1']) $hit = 'TP1';
+            }
+            if ($hit) { $h['outcome'] = $hit; $h['outcomeAt'] = $c['time']; $changed = true; break; }
+        }
+    }
+    unset($h);
+    return $changed;
+}
+
+function tb_push_history(&$history, $a) {
+    $actionable = $a['suggestion']['signal'] !== 'NEUTRAL';
+    $entry = [
+        'id' => $a['id'],
+        'at' => $a['at'],
+        'assetId' => $a['asset']['id'],
+        'symbol' => $a['asset']['symbol'],
+        'timeframe' => $a['timeframe'],
+        'signal' => $a['suggestion']['signal'],
+        'confidence' => $a['suggestion']['confidence'],
+        'engine' => $a['engine'],
+        'dataSource' => $a['dataSource'],
+        'price' => tb_round($a['snapshot']['price'], $a['asset']['precision']),
+        'score' => $a['suggestion']['score'],
+        'riskReward' => $a['suggestion']['riskReward'],
+        'reasonBn' => $a['suggestion']['reasonBn'],
+        'reasonEn' => $a['suggestion']['reasonEn'],
+        'stopLoss' => $a['suggestion']['stopLoss'],
+        'takeProfit1' => $a['suggestion']['takeProfit1'],
+        'takeProfit2' => $a['suggestion']['takeProfit2'],
+        'rr1' => $a['suggestion']['riskReward'],
+        'rr2' => $a['suggestion']['rr2'],
+        'regime' => $a['snapshot']['regime'],
+    ];
+    if ($actionable) $entry['outcome'] = 'PENDING';
+    array_unshift($history, $entry);
+    $history = array_slice($history, 0, 60);
+}
+
+function tb_outcome_r($h) {
+    $rr1 = isset($h['rr1']) && $h['rr1'] !== null ? $h['rr1'] : (isset($h['riskReward']) && $h['riskReward'] !== null ? $h['riskReward'] : 2);
+    $rr2 = isset($h['rr2']) && $h['rr2'] !== null ? $h['rr2'] : 3;
+    $outcome = isset($h['outcome']) ? $h['outcome'] : null;
+    if ($outcome === 'SL') return -1;
+    if ($outcome === 'TP1') return 0.5 * $rr1;
+    if ($outcome === 'TP2') return 0.5 * $rr1 + 0.5 * $rr2;
+    return null;
+}
+
+function tb_performance_stats($history) {
+    $actionable = array_values(array_filter($history, function ($h) { return $h['signal'] === 'BUY' || $h['signal'] === 'SELL'; }));
+    $outcomeOf = function ($h) { return isset($h['outcome']) ? $h['outcome'] : null; };
+    $wins = 0; $losses = 0; $pending = 0; $expired = 0;
+    foreach ($actionable as $h) {
+        $o = $outcomeOf($h);
+        if ($o === 'TP1' || $o === 'TP2') $wins++;
+        elseif ($o === 'SL') $losses++;
+        elseif ($o === 'PENDING') $pending++;
+        elseif ($o === 'EXPIRED') $expired++;
+    }
+    $decided = $wins + $losses;
+    $decidedEntries = array_reverse(array_values(array_filter($actionable, function ($h) use ($outcomeOf) {
+        $o = $outcomeOf($h);
+        return $o === 'TP1' || $o === 'TP2' || $o === 'SL';
+    })));
+    $rs = array_map(function ($h) { $r = tb_outcome_r($h); return $r !== null ? $r : 0; }, $decidedEntries);
+    $grossWin = 0.0; $grossLoss = 0.0;
+    foreach ($rs as $r) { if ($r > 0) $grossWin += $r; elseif ($r < 0) $grossLoss += abs($r); }
+    $expectancyR = count($rs) > 0 ? array_sum($rs) / count($rs) : null;
+    $profitFactor = $grossLoss > 0 ? $grossWin / $grossLoss : ($grossWin > 0 ? INF : null);
+    $winRs = array_values(array_filter($rs, function ($r) { return $r > 0; }));
+    $lossRs = array_values(array_filter($rs, function ($r) { return $r < 0; }));
+    $avgWinR = count($winRs) ? array_sum($winRs) / count($winRs) : null;
+    $avgLossR = count($lossRs) ? array_sum($lossRs) / count($lossRs) : null;
+    $cum = 0.0;
+    $equityCurve = array_map(function ($r) use (&$cum) { $cum += $r; return tb_num($cum, 2); }, $rs);
+    $streak = null;
+    for ($i = count($decidedEntries) - 1; $i >= 0; $i--) {
+        $o = $outcomeOf($decidedEntries[$i]);
+        $type = ($o === 'TP1' || $o === 'TP2') ? 'WIN' : 'LOSS';
+        if ($streak === null) $streak = ['type' => $type, 'count' => 1];
+        elseif ($streak['type'] === $type) $streak['count'] += 1;
+        else break;
+    }
+    $byConfidence = [];
+    foreach (['high', 'medium', 'low'] as $tier) {
+        $subset = array_values(array_filter($actionable, function ($h) use ($tier) { return $h['confidence'] === $tier; }));
+        $w = 0; $l = 0;
+        foreach ($subset as $h) {
+            $o = $outcomeOf($h);
+            if ($o === 'TP1' || $o === 'TP2') $w++;
+            elseif ($o === 'SL') $l++;
+        }
+        $byConfidence[] = ['tier' => $tier, 'decided' => $w + $l, 'wins' => $w, 'winRate' => $w + $l > 0 ? (int) round(($w / ($w + $l)) * 100) : null];
+    }
+    return [
+        'totalSignals' => count($actionable),
+        'wins' => $wins,
+        'losses' => $losses,
+        'pending' => $pending,
+        'expired' => $expired,
+        'winRate' => $decided > 0 ? (int) round(($wins / $decided) * 100) : null,
+        'expectancyR' => $expectancyR !== null ? tb_num($expectancyR, 2) : null,
+        'profitFactor' => ($profitFactor !== null && is_finite($profitFactor)) ? tb_num($profitFactor, 2) : null,
+        'avgWinR' => $avgWinR !== null ? tb_num($avgWinR, 2) : null,
+        'avgLossR' => $avgLossR !== null ? tb_num($avgLossR, 2) : null,
+        'streak' => $streak,
+        'equityCurve' => $equityCurve,
+        'byConfidence' => $byConfidence,
+        'note' => 'R-multiples follow the management plan (SL = −1R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source the signal used (simulated data produces simulated outcomes). Educational only.',
+    ];
+}
