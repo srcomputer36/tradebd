@@ -2058,8 +2058,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           {learning.samples === 0 ? (
             <p className="mt-3 text-[10px] text-slate-400">
               {isBn
-                ? 'এখনো শেখার মতো ফলাফল জমা হয়নি। প্রতিটি BUY/SELL সিগন্যালের TP/SL ফলাফল ট্র্যাক করে ইঞ্জিন নিজে থেকে শিখবে — কোন ফ্যাক্টর কাজ করছে, কোন পেয়ার/টাইমফ্রেম বা রেজিমে পারফরম্যান্স খারাপ। ৮+ নমুনা জমলে ওজন সমন্বয় শুরু হবে।'
-                : 'No resolved outcomes to learn from yet. The engine tracks every BUY/SELL signal to its TP/SL result and learns which factors work and which pairs/timeframes or regimes underperform. Weight adjustments begin after 8+ samples.'}
+                ? 'এখনো শেখার মতো লাইভ ফলাফল জমা হয়নি। প্রতিটি লাইভ-ডেটা BUY/SELL সিগন্যালের TP/SL ফলাফল ট্র্যাক করে ইঞ্জিন নিজে থেকে শিখবে — কোন ফ্যাক্টর কাজ করছে, কোন পেয়ার/টাইমফ্রেম বা রেজিমে পারফরম্যান্স খারাপ। ডেমো/সিমুলেটেড সিগন্যাল থেকে কখনো শেখে না। ৮+ নমুনা জমলে ওজন সমন্বয় শুরু হবে।'
+                : 'No resolved live-data outcomes to learn from yet. The engine tracks every live BUY/SELL signal to its TP/SL result and learns which factors work and which pairs/timeframes or regimes underperform. Demo/simulated signals are never learned from. Weight adjustments begin after 8+ samples.'}
             </p>
           ) : (
             <>

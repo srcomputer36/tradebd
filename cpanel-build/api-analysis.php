@@ -549,10 +549,27 @@ function tb_history_save($file, $history) {
 }
 
 function tb_learning_load($file) {
-    if (!file_exists($file)) return tb_learning_empty();
+    // Sanitize a persisted store: every record must hold numeric wins/losses,
+    // every id must be a string — a corrupted file can never crash the engine.
+    $clean = tb_learning_empty();
+    if (!file_exists($file)) return $clean;
     $decoded = json_decode(@file_get_contents($file), true);
-    if (!is_array($decoded) || !isset($decoded['version']) || $decoded['version'] !== 1) return tb_learning_empty();
-    return array_merge(tb_learning_empty(), $decoded);
+    if (!is_array($decoded) || !isset($decoded['version']) || $decoded['version'] !== 1) return $clean;
+    if (isset($decoded['updatedAt']) && (is_int($decoded['updatedAt']) || is_float($decoded['updatedAt']))) $clean['updatedAt'] = (int) $decoded['updatedAt'];
+    if (isset($decoded['samples']) && (is_int($decoded['samples']) || is_float($decoded['samples']))) $clean['samples'] = max(0, (int) $decoded['samples']);
+    if (isset($decoded['learnedIds']) && is_array($decoded['learnedIds'])) {
+        $clean['learnedIds'] = array_slice(array_values(array_filter($decoded['learnedIds'], 'is_string')), 0, 500);
+    }
+    foreach (['factors', 'assets', 'regimes', 'sessions'] as $k) {
+        if (isset($decoded[$k]) && is_array($decoded[$k])) {
+            foreach ($decoded[$k] as $key => $st) {
+                if (is_array($st) && isset($st['wins'], $st['losses']) && (is_int($st['wins']) || is_float($st['wins'])) && (is_int($st['losses']) || is_float($st['losses'])) && $st['wins'] >= 0 && $st['losses'] >= 0) {
+                    $clean[$k][(string) $key] = ['wins' => (int) $st['wins'], 'losses' => (int) $st['losses']];
+                }
+            }
+        }
+    }
+    return $clean;
 }
 
 function tb_learning_save($file, $learning) {

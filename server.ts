@@ -677,7 +677,8 @@ async function start() {
         p === '/.env' ||
         p.includes('/.env') ||
         p.endsWith('analysis-admin.json') ||
-        p.endsWith('market-analysis-history.json');
+        p.endsWith('market-analysis-history.json') ||
+        p.endsWith('market-analysis-learning.json');
       if (blocked) return res.status(403).json({ error: 'Forbidden' });
       next();
     });

@@ -2213,11 +2213,30 @@ var learningFile = path2.resolve(__dirname2, "market-analysis-learning.json");
 function emptyLearning() {
   return { version: 1, updatedAt: 0, samples: 0, learnedIds: [], factors: {}, assets: {}, regimes: {}, sessions: {} };
 }
+function sanitizeLearning(parsed) {
+  const clean = emptyLearning();
+  if (!parsed || parsed.version !== 1) return clean;
+  if (typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt)) clean.updatedAt = parsed.updatedAt;
+  if (typeof parsed.samples === "number" && Number.isFinite(parsed.samples)) clean.samples = Math.max(0, Math.floor(parsed.samples));
+  if (Array.isArray(parsed.learnedIds)) clean.learnedIds = parsed.learnedIds.filter((x) => typeof x === "string").slice(0, 500);
+  const rec = (src, dst) => {
+    if (!src || typeof src !== "object" || Array.isArray(src)) return;
+    for (const [key, st] of Object.entries(src)) {
+      if (st && typeof st === "object" && Number.isFinite(st.wins) && Number.isFinite(st.losses) && st.wins >= 0 && st.losses >= 0) {
+        dst[key] = { wins: Math.floor(st.wins), losses: Math.floor(st.losses) };
+      }
+    }
+  };
+  rec(parsed.factors, clean.factors);
+  rec(parsed.assets, clean.assets);
+  rec(parsed.regimes, clean.regimes);
+  rec(parsed.sessions, clean.sessions);
+  return clean;
+}
 var learning = emptyLearning();
 try {
   if (fs2.existsSync(learningFile)) {
-    const parsed = JSON.parse(fs2.readFileSync(learningFile, "utf-8"));
-    if (parsed && parsed.version === 1) learning = { ...emptyLearning(), ...parsed };
+    learning = sanitizeLearning(JSON.parse(fs2.readFileSync(learningFile, "utf-8")));
   }
 } catch {
   learning = emptyLearning();
@@ -2268,6 +2287,7 @@ function learnedMultiplier(store, key) {
   return Math.round(Math.max(0.6, Math.min(1.4, raw)) * 100) / 100;
 }
 function learnFromOutcome(h, store = learning, now = Date.now()) {
+  if (h.dataSource === "simulated") return false;
   const win = h.outcome === "TP1" || h.outcome === "TP2";
   const loss = h.outcome === "SL";
   if (!win && !loss || store.learnedIds.includes(h.id)) return false;
@@ -2303,8 +2323,8 @@ function learningSummary(store = learning) {
       assets: rows(store.assets),
       regimes: rows(store.regimes),
       sessions: rows(store.sessions),
-      note: "The engine learns from every resolved signal (TP1/TP2 = win, SL = loss). Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6\u20131.4\xD7. Poor recent performance on a pair/timeframe or regime caps confidence. Simulated data produces simulated learning. Educational only.",
-      noteBn: "\u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BF \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2\u09C7\u09B0 \u09AA\u09CD\u09B0\u0995\u09C3\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2 (TP1/TP2 = \u099C\u09AF\u09BC, SL = \u09AA\u09B0\u09BE\u099C\u09AF\u09BC) \u09A5\u09C7\u0995\u09C7 \u09B6\u09C7\u0996\u09C7\u0964 \u09EE\u099F\u09BF\u09B0 \u0995\u09AE \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09AF\u09BE\u0995\u09CD\u099F\u09B0\u09C7\u09B0 \u0993\u099C\u09A8 \u09AC\u09A6\u09B2\u09BE\u09AF\u09BC \u09A8\u09BE; \u099B\u09CB\u099F \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09AA\u09CD\u09B0\u09B6\u09AE\u09BF\u09A4 \u098F\u09AC\u0982 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09E6.\u09EC\u2013\u09E7.\u09EA \u0997\u09C1\u09A3\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B8\u09C0\u09AE\u09BE\u09AC\u09A6\u09CD\u09A7\u0964 \u0995\u09CB\u09A8\u09CB \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BE \u09B0\u09C7\u099C\u09BF\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09AA\u09BE\u09B0\u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u0996\u09BE\u09B0\u09BE\u09AA \u09B9\u09B2\u09C7 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09AF\u09BC\u0964 \u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1 \u09A1\u09C7\u099F\u09BE\u09AF\u09BC \u09B6\u09C7\u0996\u09BE\u0993 \u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1\u0964 \u09B6\u09C1\u09A7\u09C1\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B6\u09BF\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995\u0964"
+      note: "The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss). Demo/simulated signals are never learned from, so fabricated outcomes cannot skew real decisions. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6\u20131.4\xD7. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.",
+      noteBn: "\u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BF \u09B2\u09BE\u0987\u09AD-\u09A1\u09C7\u099F\u09BE \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2\u09C7\u09B0 \u09AA\u09CD\u09B0\u0995\u09C3\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2 (TP1/TP2 = \u099C\u09AF\u09BC, SL = \u09AA\u09B0\u09BE\u099C\u09AF\u09BC) \u09A5\u09C7\u0995\u09C7 \u09B6\u09C7\u0996\u09C7\u0964 \u09A1\u09C7\u09AE\u09CB/\u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A5\u09C7\u0995\u09C7 \u0995\u0996\u09A8\u09CB \u09B6\u09C7\u0996\u09C7 \u09A8\u09BE, \u09A4\u09BE\u0987 \u09AC\u09BE\u09A8\u09BE\u09A8\u09CB \u09AB\u09B2\u09BE\u09AB\u09B2 \u0986\u09B8\u09B2 \u09B8\u09BF\u09A6\u09CD\u09A7\u09BE\u09A8\u09CD\u09A4\u0995\u09C7 \u09AA\u09CD\u09B0\u09AD\u09BE\u09AC\u09BF\u09A4 \u0995\u09B0\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7 \u09A8\u09BE\u0964 \u09EE\u099F\u09BF\u09B0 \u0995\u09AE \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09AF\u09BE\u0995\u09CD\u099F\u09B0\u09C7\u09B0 \u0993\u099C\u09A8 \u09AC\u09A6\u09B2\u09BE\u09AF\u09BC \u09A8\u09BE; \u099B\u09CB\u099F \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09AA\u09CD\u09B0\u09B6\u09AE\u09BF\u09A4 \u098F\u09AC\u0982 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09E6.\u09EC\u2013\u09E7.\u09EA \u0997\u09C1\u09A3\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B8\u09C0\u09AE\u09BE\u09AC\u09A6\u09CD\u09A7\u0964 \u0995\u09CB\u09A8\u09CB \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BE \u09B0\u09C7\u099C\u09BF\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09AA\u09BE\u09B0\u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u0996\u09BE\u09B0\u09BE\u09AA \u09B9\u09B2\u09C7 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09AF\u09BC\u0964 \u09B6\u09C1\u09A7\u09C1\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B6\u09BF\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995\u0964"
     }
   };
 }
@@ -3224,7 +3244,7 @@ async function start() {
     const staticDir = fs3.existsSync(path3.resolve(__dirname3, "dist", "index.html")) ? path3.resolve(__dirname3, "dist") : __dirname3;
     app.use((req, res, next) => {
       const p = req.path.toLowerCase();
-      const blocked = p.endsWith(".php") && p !== "/api-blogs.php" || p.includes(".tradebd-admin-hash") || p === "/blogs-data.json" || p.endsWith("/blogs-data.json") || p === "/.env" || p.includes("/.env") || p.endsWith("analysis-admin.json") || p.endsWith("market-analysis-history.json");
+      const blocked = p.endsWith(".php") && p !== "/api-blogs.php" || p.includes(".tradebd-admin-hash") || p === "/blogs-data.json" || p.endsWith("/blogs-data.json") || p === "/.env" || p.includes("/.env") || p.endsWith("analysis-admin.json") || p.endsWith("market-analysis-history.json") || p.endsWith("market-analysis-learning.json");
       if (blocked) return res.status(403).json({ error: "Forbidden" });
       next();
     });

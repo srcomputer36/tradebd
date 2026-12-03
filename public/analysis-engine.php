@@ -1764,6 +1764,9 @@ function tb_learned_multiplier($store, $key) {
 
 /** Record one resolved signal into the learning store (deduped by history id). */
 function tb_learn_outcome(&$store, $h, $now) {
+    // Demo/simulated signals are NEVER learned from — fabricated outcomes must
+    // not contaminate the weights used for real live-data decisions.
+    if (isset($h['dataSource']) && $h['dataSource'] === 'simulated') return false;
     $outcome = isset($h['outcome']) ? $h['outcome'] : null;
     $win = $outcome === 'TP1' || $outcome === 'TP2';
     $loss = $outcome === 'SL';
@@ -1809,8 +1812,8 @@ function tb_learning_summary($store) {
             'assets' => $rows($store['assets']),
             'regimes' => $rows($store['regimes']),
             'sessions' => $rows($store['sessions']),
-            'note' => 'The engine learns from every resolved signal (TP1/TP2 = win, SL = loss). Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Simulated data produces simulated learning. Educational only.',
-            'noteBn' => 'ইঞ্জিন প্রতিটি সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। সিমুলেটেড ডেটায় শেখাও সিমুলেটেড। শুধুমাত্র শিক্ষামূলক।',
+            'note' => 'The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss). Demo/simulated signals are never learned from, so fabricated outcomes cannot skew real decisions. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.',
+            'noteBn' => 'ইঞ্জিন প্রতিটি লাইভ-ডেটা সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ডেমো/সিমুলেটেড সিগন্যাল থেকে কখনো শেখে না, তাই বানানো ফলাফল আসল সিদ্ধান্তকে প্রভাবিত করতে পারে না। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। শুধুমাত্র শিক্ষামূলক।',
         ],
     ];
 }

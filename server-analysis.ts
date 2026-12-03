@@ -2019,11 +2019,33 @@ function emptyLearning(): LearningStore {
   return { version: 1, updatedAt: 0, samples: 0, learnedIds: [], factors: {}, assets: {}, regimes: {}, sessions: {} };
 }
 
+/** Sanitize a persisted store: every record must hold numeric wins/losses,
+ *  every id must be a string — a corrupted file can never crash the engine. */
+function sanitizeLearning(parsed: any): LearningStore {
+  const clean = emptyLearning();
+  if (!parsed || parsed.version !== 1) return clean;
+  if (typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)) clean.updatedAt = parsed.updatedAt;
+  if (typeof parsed.samples === 'number' && Number.isFinite(parsed.samples)) clean.samples = Math.max(0, Math.floor(parsed.samples));
+  if (Array.isArray(parsed.learnedIds)) clean.learnedIds = parsed.learnedIds.filter((x: any) => typeof x === 'string').slice(0, 500);
+  const rec = (src: any, dst: Record<string, LearningStat>) => {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+    for (const [key, st] of Object.entries<any>(src)) {
+      if (st && typeof st === 'object' && Number.isFinite(st.wins) && Number.isFinite(st.losses) && st.wins >= 0 && st.losses >= 0) {
+        dst[key] = { wins: Math.floor(st.wins), losses: Math.floor(st.losses) };
+      }
+    }
+  };
+  rec(parsed.factors, clean.factors);
+  rec(parsed.assets, clean.assets);
+  rec(parsed.regimes, clean.regimes);
+  rec(parsed.sessions, clean.sessions);
+  return clean;
+}
+
 let learning: LearningStore = emptyLearning();
 try {
   if (fs.existsSync(learningFile)) {
-    const parsed = JSON.parse(fs.readFileSync(learningFile, 'utf-8'));
-    if (parsed && parsed.version === 1) learning = { ...emptyLearning(), ...parsed };
+    learning = sanitizeLearning(JSON.parse(fs.readFileSync(learningFile, 'utf-8')));
   }
 } catch {
   learning = emptyLearning();
@@ -2080,8 +2102,11 @@ function learnedMultiplier(store: LearningStore, key: string): number {
   return Math.round(Math.max(0.6, Math.min(1.4, raw)) * 100) / 100;
 }
 
-/** Record one resolved signal into the learning store (deduped by history id). */
+/** Record one resolved signal into the learning store (deduped by history id).
+ *  Demo/simulated signals are NEVER learned from — fabricated outcomes must
+ *  not contaminate the weights used for real live-data decisions. */
 function learnFromOutcome(h: HistoryEntry, store: LearningStore = learning, now: number = Date.now()): boolean {
+  if (h.dataSource === 'simulated') return false;
   const win = h.outcome === 'TP1' || h.outcome === 'TP2';
   const loss = h.outcome === 'SL';
   if ((!win && !loss) || store.learnedIds.includes(h.id)) return false;
@@ -2122,8 +2147,8 @@ function learningSummary(store: LearningStore = learning) {
       assets: rows(store.assets),
       regimes: rows(store.regimes),
       sessions: rows(store.sessions),
-      note: 'The engine learns from every resolved signal (TP1/TP2 = win, SL = loss). Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Simulated data produces simulated learning. Educational only.',
-      noteBn: 'ইঞ্জিন প্রতিটি সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। সিমুলেটেড ডেটায় শেখাও সিমুলেটেড। শুধুমাত্র শিক্ষামূলক।',
+      note: 'The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss). Demo/simulated signals are never learned from, so fabricated outcomes cannot skew real decisions. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.',
+      noteBn: 'ইঞ্জিন প্রতিটি লাইভ-ডেটা সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ডেমো/সিমুলেটেড সিগন্যাল থেকে কখনো শেখে না, তাই বানানো ফলাফল আসল সিদ্ধান্তকে প্রভাবিত করতে পারে না। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। শুধুমাত্র শিক্ষামূলক।',
     },
   };
 }
