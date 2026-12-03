@@ -959,6 +959,162 @@ function assessDataQuality(candles, tfMs, category, now) {
     marketClosed
   };
 }
+var KNOWN_CCY = ["USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"];
+var RISK_ON_SENS = { AUD: 2, NZD: 2, CAD: 1, EUR: 1, GBP: 1, USD: -1, JPY: -2, CHF: -2, XAU: -2, XAG: -2 };
+function assetCurrencies(asset) {
+  if (asset.category === "crypto") return ["USD"];
+  return asset.id.split("-").map((p) => p.toUpperCase());
+}
+function nfpTimeThisMonth(now) {
+  const d = new Date(now);
+  const first = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1, 13, 30, 0);
+  const dow = new Date(first).getUTCDay();
+  return first + (5 - dow + 7) % 7 * 864e5;
+}
+function parseCalendarEvents(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const e of raw) {
+    const time = Date.parse(String(e?.date));
+    const currency = String(e?.country || "").toUpperCase();
+    if (!Number.isFinite(time) || !currency) continue;
+    const imp = String(e?.impact || "").toUpperCase();
+    out.push({
+      title: String(e?.title || ""),
+      currency,
+      time,
+      impact: imp === "HIGH" ? "HIGH" : imp === "MEDIUM" ? "MEDIUM" : "LOW"
+    });
+  }
+  return out;
+}
+function newsBlackout(currencies, now, events) {
+  for (const e of events) {
+    if (e.impact !== "HIGH" || !currencies.includes(e.currency)) continue;
+    const diffMin = (e.time - now) / 6e4;
+    if (diffMin <= 30 && diffMin >= -15) {
+      return { active: true, title: e.title, currency: e.currency, minutesUntil: Math.round(diffMin), source: "calendar" };
+    }
+  }
+  if (currencies.includes("USD")) {
+    const diffMin = (nfpTimeThisMonth(now) - now) / 6e4;
+    if (diffMin <= 30 && diffMin >= -15) {
+      return { active: true, title: "US Non-Farm Payrolls (NFP)", currency: "USD", minutesUntil: Math.round(diffMin), source: "nfp-rule" };
+    }
+  }
+  return { active: false, title: null, currency: null, minutesUntil: null, source: null };
+}
+function seriesChangePct(candles) {
+  if (!candles || candles.length < 25) return null;
+  const prev = candles[candles.length - 25].close;
+  return prev > 0 ? (candles[candles.length - 1].close - prev) / prev * 100 : null;
+}
+function computeRiskSentiment(audjpy, usdjpy, xau) {
+  const dead = 0.15;
+  const votes = [];
+  const a = seriesChangePct(audjpy);
+  const u = seriesChangePct(usdjpy);
+  const g = seriesChangePct(xau);
+  if (a != null) votes.push(a > dead ? 1 : a < -dead ? -1 : 0);
+  if (u != null) votes.push(u > dead ? 1 : u < -dead ? -1 : 0);
+  if (g != null) votes.push(g > dead ? -1 : g < -dead ? 1 : 0);
+  if (votes.length < 2) return null;
+  const score = Math.round(votes.reduce((s, v) => s + v, 0) / votes.length * 100);
+  const label = score >= 34 ? "RISK_ON" : score <= -34 ? "RISK_OFF" : "MIXED";
+  return { score, label };
+}
+function computeCurrencyStrength(pairs) {
+  const sums = {};
+  const counts = {};
+  let used = 0;
+  for (const { id, candles } of pairs) {
+    const chg = seriesChangePct(candles);
+    if (chg == null) continue;
+    const [b, q] = id.split("-").map((s) => s.toUpperCase());
+    if (!KNOWN_CCY.includes(b) || !KNOWN_CCY.includes(q)) continue;
+    sums[b] = (sums[b] || 0) + chg;
+    counts[b] = (counts[b] || 0) + 1;
+    sums[q] = (sums[q] || 0) - chg;
+    counts[q] = (counts[q] || 0) + 1;
+    used++;
+  }
+  if (used < 6) return null;
+  const out = {};
+  for (const c of Object.keys(sums)) out[c] = sums[c] / counts[c];
+  return out;
+}
+function buildContext(asset, tfKey, now, events, fng) {
+  const currencies = assetCurrencies(asset);
+  const nb = newsBlackout(currencies, now, events);
+  let strength = null;
+  let risk = null;
+  if (asset.category !== "crypto") {
+    const byId = (id) => ANALYSIS_ASSETS.find((a) => a.id === id) || null;
+    const cached = (id) => {
+      const a = byId(id);
+      return a ? cachedCandlesOnly(a, tfKey) : null;
+    };
+    risk = computeRiskSentiment(cached("aud-jpy"), cached("usd-jpy"), cached("xau-usd"));
+    const forexPairs = ANALYSIS_ASSETS.filter((a) => a.category === "forex" && a.id.split("-").every((p) => KNOWN_CCY.includes(p.toUpperCase())));
+    const meter = computeCurrencyStrength(forexPairs.map((a) => ({ id: a.id, candles: cachedCandlesOnly(a, tfKey) })));
+    if (meter) {
+      const [b, q] = asset.id.split("-").map((s) => s.toUpperCase());
+      const ranked = Object.keys(meter).sort((x, y) => meter[y] - meter[x]);
+      strength = {
+        base: meter[b] != null ? Number(meter[b].toFixed(3)) : null,
+        quote: meter[q] != null ? Number(meter[q].toFixed(3)) : null,
+        baseRank: meter[b] != null ? ranked.indexOf(b) + 1 : null,
+        quoteRank: meter[q] != null ? ranked.indexOf(q) + 1 : null,
+        pairsUsed: forexPairs.filter((a) => cachedCandlesOnly(a, tfKey)).length
+      };
+    }
+  }
+  return {
+    fundamental: { newsBlackout: nb, currencyStrength: strength },
+    sentiment: { fearGreed: asset.category === "crypto" ? fng : null, risk }
+  };
+}
+var calendarCache = null;
+var calendarBlockedUntil = 0;
+var CALENDAR_TTL_MS = 30 * 6e4;
+async function getEconomicCalendar() {
+  const now = Date.now();
+  if (calendarCache && now - calendarCache.at < CALENDAR_TTL_MS) return calendarCache.events;
+  if (now < calendarBlockedUntil) return calendarCache?.events ?? [];
+  try {
+    const res = await fetchWithTimeout("https://nfs.faireconomy.media/ff_calendar_thisweek.json", 6e3);
+    if (res.ok) {
+      const events = parseCalendarEvents(await res.json());
+      calendarCache = { events, at: now };
+      return events;
+    }
+  } catch {
+  }
+  calendarBlockedUntil = now + 10 * 6e4;
+  return calendarCache?.events ?? [];
+}
+var fngCache = null;
+var fngBlockedUntil = 0;
+async function getFearGreed() {
+  const now = Date.now();
+  if (fngCache && now - fngCache.at < 60 * 6e4) return { value: fngCache.value, label: fngCache.label };
+  if (now < fngBlockedUntil) return fngCache ? { value: fngCache.value, label: fngCache.label } : null;
+  try {
+    const res = await fetchWithTimeout("https://api.alternative.me/fng/?limit=1", 5e3);
+    if (res.ok) {
+      const j = await res.json();
+      const item = j?.data?.[0];
+      const value = Number(item?.value);
+      if (Number.isFinite(value)) {
+        fngCache = { value, label: String(item?.value_classification || ""), at: now };
+        return { value, label: fngCache.label };
+      }
+    }
+  } catch {
+  }
+  fngBlockedUntil = now + 10 * 6e4;
+  return fngCache ? { value: fngCache.value, label: fngCache.label } : null;
+}
 function parseBinanceKlines(raw) {
   if (!Array.isArray(raw)) return null;
   const candles = [];
@@ -1337,8 +1493,8 @@ function managementPlan(signal, regime, slBasis) {
   const slEn = slBasis === "STRUCTURE" ? "Stop is placed just beyond the nearest structure level (support/resistance) plus an ATR buffer." : "Stop is ATR-based (volatility-adjusted).";
   const slBn = slBasis === "STRUCTURE" ? "\u09B8\u09CD\u099F\u09AA \u09A8\u09BF\u0995\u099F\u09A4\u09AE \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 \u09B2\u09C7\u09AD\u09C7\u09B2 (\u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F/\u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8)-\u098F\u09B0 \u09A0\u09BF\u0995 \u09AC\u09BE\u0987\u09B0\u09C7 ATR \u09AC\u09BE\u09AB\u09BE\u09B0\u09B8\u09B9 \u09B0\u09BE\u0996\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" : "\u09B8\u09CD\u099F\u09AA ATR-\u09AD\u09BF\u09A4\u09CD\u09A4\u09BF\u0995 (\u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF-\u09B8\u09AE\u09A8\u09CD\u09AC\u09BF\u09A4)\u0964";
   return {
-    managementEn: `Risk only 1\u20132% of your account. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. ${slEn} ${regimeEn}`,
-    managementBn: `\u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09AF\u09BC\u0964 TP1-\u098F ~\u09EB\u09E6% \u09AA\u099C\u09BF\u09B6\u09A8 \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C7 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09A4\u09C7 (\u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8) \u0986\u09A8\u09C1\u09A8\u0964 \u09AC\u09BE\u0995\u09BF\u099F\u09BE TP2 \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u099A\u09BE\u09B2\u09BE\u09A8\u0964 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u0995\u0996\u09A8\u09CB \u09AC\u09BE\u09A1\u09BC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 ${slBn} ${regimeBn}`
+    managementEn: `Risk only 1\u20132% of your account and avoid excessive leverage. Targets carry at least a 1:2 reward:risk. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. Follow your trading plan \u2014 never revenge-trade after a loss, and log every trade in your journal. ${slEn} ${regimeEn}`,
+    managementBn: `\u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09AF\u09BC \u098F\u09AC\u0982 \u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u09B2\u09BF\u09AD\u09BE\u09B0\u09C7\u099C \u098F\u09A1\u09BC\u09BE\u09A8\u0964 \u099F\u09BE\u09B0\u09CD\u0997\u09C7\u099F\u09C7 \u0995\u09AE\u09AA\u0995\u09CD\u09B7\u09C7 \u09E7:\u09E8 \u09B0\u09BF\u09B8\u09CD\u0995-\u09B0\u09BF\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1 \u09B0\u09BE\u0996\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964 TP1-\u098F ~\u09EB\u09E6% \u09AA\u099C\u09BF\u09B6\u09A8 \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C7 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09A4\u09C7 (\u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8) \u0986\u09A8\u09C1\u09A8\u0964 \u09AC\u09BE\u0995\u09BF\u099F\u09BE TP2 \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u099A\u09BE\u09B2\u09BE\u09A8\u0964 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u0995\u0996\u09A8\u09CB \u09AC\u09BE\u09A1\u09BC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u099F\u09CD\u09B0\u09C7\u09A1\u09BF\u0982 \u09AA\u09CD\u09B2\u09CD\u09AF\u09BE\u09A8 \u09AE\u09C7\u09A8\u09C7 \u099A\u09B2\u09C1\u09A8 \u2014 \u09B2\u09B8\u09C7\u09B0 \u09AA\u09B0 \u09A4\u09BE\u09A1\u09BC\u09BE\u09B9\u09C1\u09A1\u09BC\u09CB \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC, \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BF \u099F\u09CD\u09B0\u09C7\u09A1 \u099C\u09BE\u09B0\u09CD\u09A8\u09BE\u09B2\u09C7 \u09B2\u09BF\u09AA\u09BF\u09AC\u09A6\u09CD\u09A7 \u0995\u09B0\u09C1\u09A8\u0964 ${slBn} ${regimeBn}`
   };
 }
 function buildSetupChecks(snap, dir) {
@@ -1373,7 +1529,7 @@ function buildSetupChecks(snap, dir) {
   checks.push({ id: "htf", ok: htfOk, labelEn: "Bigger trend", labelBn: "\u09AC\u09A1\u09BC \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1", detailEn: htfOk ? "Higher timeframe agrees" : "Higher timeframe conflicts", detailBn: htfOk ? "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u098F\u0995\u09AE\u09A4" : "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4" });
   return checks;
 }
-function ruleBasedSuggestion(asset, snap, candles) {
+function ruleBasedSuggestion(asset, snap, candles, ctx = null) {
   const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap } = snap;
   const a = atr && atr > 0 ? atr : price * 4e-3;
   const p = asset.precision;
@@ -1476,6 +1632,28 @@ function ruleBasedSuggestion(asset, snap, candles) {
   const regimeLabelBn = regime === "TRENDING" ? "\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09BF\u0982" : regime === "VOLATILE" ? "\u0989\u099A\u09CD\u099A \u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF" : "\u09B0\u09C7\u099E\u09CD\u099C-\u09AC\u09BE\u0989\u09A8\u09CD\u09A1";
   addFactor("NEUTRAL", 0, `Market regime: ${regimeLabelEn} (ADX ${adx != null ? adx.toFixed(0) : "n/a"}, BB-width ${snap.bbWidthPct != null ? snap.bbWidthPct + "th pct" : "n/a"})`, `\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09B0\u09C7\u099C\u09BF\u09AE: ${regimeLabelBn} (ADX ${adx != null ? adx.toFixed(0) : "n/a"}, BB-\u09AA\u09CD\u09B0\u09B8\u09CD\u09A5 ${snap.bbWidthPct != null ? snap.bbWidthPct + "%" : "n/a"})`);
   addFactor("NEUTRAL", 0, `Session: ${session.nameEn} \u2014 liquidity ${session.quality}`, `\u09B8\u09C7\u09B6\u09A8: ${session.nameBn} \u2014 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF ${session.quality === "HIGH" ? "\u0989\u099A\u09CD\u099A" : session.quality === "MEDIUM" ? "\u09AE\u09BE\u099D\u09BE\u09B0\u09BF" : "\u0995\u09AE"}`);
+  const fund = ctx?.fundamental ?? null;
+  const sent = ctx?.sentiment ?? null;
+  if (sent?.fearGreed && asset.category === "crypto") {
+    const v = sent.fearGreed.value;
+    if (v <= 25) addFactor("BUY", 1, `Crypto Fear & Greed ${v} (extreme fear) \u2014 contrarian opportunity zone`, `\u0995\u09CD\u09B0\u09BF\u09AA\u09CD\u099F\u09CB \u09AB\u09BF\u09AF\u09BC\u09BE\u09B0 \u0985\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u0997\u09CD\u09B0\u09BF\u09A1 ${v} (\u099A\u09B0\u09AE \u09AD\u09AF\u09BC) \u2014 \u0995\u09A8\u09CD\u099F\u09CD\u09B0\u09BE\u09B0\u09BF\u09AF\u09BC\u09BE\u09A8 \u09B8\u09C1\u09AF\u09CB\u0997\u09C7\u09B0 \u0985\u099E\u09CD\u099A\u09B2`);
+    else if (v >= 75) addFactor("SELL", 1, `Crypto Fear & Greed ${v} (extreme greed) \u2014 contrarian caution`, `\u0995\u09CD\u09B0\u09BF\u09AA\u09CD\u099F\u09CB \u09AB\u09BF\u09AF\u09BC\u09BE\u09B0 \u0985\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u0997\u09CD\u09B0\u09BF\u09A1 ${v} (\u099A\u09B0\u09AE \u09B2\u09CB\u09AD) \u2014 \u0995\u09A8\u09CD\u099F\u09CD\u09B0\u09BE\u09B0\u09BF\u09AF\u09BC\u09BE\u09A8 \u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE`);
+  }
+  if (sent?.risk && sent.risk.label !== "MIXED" && asset.category !== "crypto") {
+    const [b, q] = asset.id.split("-").map((s) => s.toUpperCase());
+    const sens = (RISK_ON_SENS[b] ?? 0) - (RISK_ON_SENS[q] ?? 0);
+    if (sens !== 0) {
+      const riskOn = sent.risk.label === "RISK_ON";
+      const favorsBuy = riskOn ? sens > 0 : sens < 0;
+      const side = favorsBuy ? "BUY" : "SELL";
+      addFactor(side, 1, `Risk sentiment is ${riskOn ? "RISK-ON" : "RISK-OFF"} \u2014 supports ${side} on ${asset.symbol}`, `\u09B0\u09BF\u09B8\u09CD\u0995 \u09B8\u09C7\u09A8\u09CD\u099F\u09BF\u09AE\u09C7\u09A8\u09CD\u099F ${riskOn ? "RISK-ON" : "RISK-OFF"} \u2014 ${asset.symbol}-\u098F ${side} \u09B8\u09AE\u09B0\u09CD\u09A5\u09A8 \u0995\u09B0\u09C7`);
+    }
+  }
+  const cs = fund?.currencyStrength;
+  if (cs && cs.base != null && cs.quote != null) {
+    if (cs.base - cs.quote >= 0.05) addFactor("BUY", 1, `Base currency is stronger across pairs (rank ${cs.baseRank} vs ${cs.quoteRank})`, `\u09AC\u09C7\u09B8 \u0995\u09BE\u09B0\u09C7\u09A8\u09CD\u09B8\u09BF \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0\u0997\u09C1\u09B2\u09CB\u09A4\u09C7 \u09B6\u0995\u09CD\u09A4\u09BF\u09B6\u09BE\u09B2\u09C0 (\u09B0\u200D\u09CD\u09AF\u09BE\u0999\u09CD\u0995 ${cs.baseRank} \u09AC\u09A8\u09BE\u09AE ${cs.quoteRank})`);
+    else if (cs.quote - cs.base >= 0.05) addFactor("SELL", 1, `Quote currency is stronger across pairs (rank ${cs.quoteRank} vs ${cs.baseRank})`, `\u0995\u09CB\u099F \u0995\u09BE\u09B0\u09C7\u09A8\u09CD\u09B8\u09BF \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0\u0997\u09C1\u09B2\u09CB\u09A4\u09C7 \u09B6\u0995\u09CD\u09A4\u09BF\u09B6\u09BE\u09B2\u09C0 (\u09B0\u200D\u09CD\u09AF\u09BE\u0999\u09CD\u0995 ${cs.quoteRank} \u09AC\u09A8\u09BE\u09AE ${cs.baseRank})`);
+  }
   const net = buy - sell;
   let signal = "NEUTRAL";
   let confidence = "low";
@@ -1544,6 +1722,12 @@ function ruleBasedSuggestion(asset, snap, candles) {
       }
     }
   }
+  if (fund?.newsBlackout.active) {
+    dqBlock = "news";
+    signal = "NEUTRAL";
+    confidence = "low";
+    factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "High-impact news window \u2014 standing aside until volatility settles", labelBn: "\u09AC\u09A1\u09BC \u0996\u09AC\u09B0\u09C7\u09B0 \u0989\u0987\u09A8\u09CD\u09A1\u09CB \u2014 \u0985\u09B8\u09CD\u09A5\u09BF\u09B0\u09A4\u09BE \u0995\u09AE\u09B2\u09C7 \u09A4\u09AC\u09C7\u0987 \u099F\u09CD\u09B0\u09C7\u09A1, \u098F\u0996\u09A8 \u09AC\u09BF\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE \u09B9\u099A\u09CD\u099B\u09C7" });
+  }
   const checkDir = signal !== "NEUTRAL" ? signal : net >= 0 ? "BUY" : "SELL";
   const checks = buildSetupChecks(snap, checkDir);
   const okCount = checks.filter((c) => c.ok).length;
@@ -1557,6 +1741,9 @@ function ruleBasedSuggestion(asset, snap, candles) {
   } else if (dqBlock === "stale") {
     plainBn = `${asset.symbol}-\u098F\u09B0 \u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 \u09A6\u09B0 \u0985\u09A8\u09C7\u0995 \u09AA\u09C1\u09B0\u09A8\u09CB \u2014 \u09A1\u09C7\u099F\u09BE \u09AB\u09BF\u09A1 \u0986\u09AA\u09A1\u09C7\u099F \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964 \u09AA\u09C1\u09B0\u09A8\u09CB \u09A6\u09BE\u09AE\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09AD\u09C1\u09B2 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7, \u09A4\u09BE\u0987 \u098F\u0996\u09A8 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964 \u09A4\u09BE\u099C\u09BE \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u098F\u09B2\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A8\u09BF\u099C\u09C7 \u09A5\u09C7\u0995\u09C7\u0987 \u0986\u09AA\u09A1\u09C7\u099F \u09B9\u09AC\u09C7\u0964`;
     plainEn = `The latest ${asset.symbol} quote is too old \u2014 the data feed is not updating. Signals on stale prices can be wrong, so wait. The signal will refresh automatically when fresh candles arrive.`;
+  } else if (dqBlock === "news") {
+    plainBn = `${asset.symbol}-\u098F \u098F\u0996\u09A8 \u09AC\u09A1\u09BC \u0985\u09B0\u09CD\u09A5\u09A8\u09C8\u09A4\u09BF\u0995 \u0996\u09AC\u09B0\u09C7\u09B0 \u0989\u0987\u09A8\u09CD\u09A1\u09CB \u099A\u09B2\u099B\u09C7 \u2014 \u0996\u09AC\u09B0 \u09AA\u09CD\u09B0\u0995\u09BE\u09B6\u09C7\u09B0 \u09B8\u09AE\u09AF\u09BC \u09A6\u09BE\u09AE \u09B9\u09A0\u09BE\u09CE \u0985\u09A8\u09C7\u0995 \u09A8\u09A1\u09BC\u09C7 \u0993 \u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09AC\u09BE\u09A1\u09BC\u09C7\u0964 \u098F\u0996\u09A8 \u09A8\u09A4\u09C1\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09BE \u0995\u09B0\u09C7 \u0996\u09AC\u09B0\u09C7\u09B0 \u09AA\u09B0 \u09AA\u09CD\u09B0\u09A5\u09AE \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u0995\u09CD\u09B2\u09CB\u099C \u09B9\u0993\u09AF\u09BC\u09BE \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964`;
+    plainEn = `${asset.symbol} is in a high-impact news window \u2014 prices swing sharply and spreads widen around releases. Avoid new trades now; wait for the first candle to close after the release.`;
   }
   const score = Math.max(0, Math.min(100, Math.round(50 + net / 10 * 50)));
   const topFactors = (side) => factors.filter((f2) => f2.side === side).sort((x, y) => y.weight - x.weight);
@@ -1584,7 +1771,7 @@ function ruleBasedSuggestion(asset, snap, candles) {
     };
   }
   const slMult = regime === "VOLATILE" ? 2 : regime === "RANGING" ? 1.2 : 1.5;
-  const tp1R = regime === "RANGING" ? 1.6 : regime === "VOLATILE" ? 1.8 : 2;
+  const tp1R = 2;
   const tp2R = regime === "TRENDING" ? 3.5 : regime === "VOLATILE" ? 3 : 2.5;
   const entryMid = price;
   let risk = slMult * a;
@@ -2011,15 +2198,18 @@ async function buildMtfMatrix(asset, tfKey, currentCandles) {
   );
 }
 async function runAnalysis(asset, tfKey) {
-  const [{ candles: allCandles, dataSource, note }, htf] = await Promise.all([
+  const [{ candles: allCandles, dataSource, note }, htf, events, fng] = await Promise.all([
     fetchCandles(asset, tfKey),
-    readHigherTimeframe(asset, tfKey)
+    readHigherTimeframe(asset, tfKey),
+    getEconomicCalendar(),
+    asset.category === "crypto" ? getFearGreed() : Promise.resolve(null)
   ]);
   evaluateOutcomes(asset, tfKey, allCandles);
   const tfMs = TIMEFRAMES[tfKey]?.ms ?? 36e5;
   const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
+  const ctx = buildContext(asset, tfKey, Date.now(), events, fng);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
-  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles);
+  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx);
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
   if (engine === "gemini") {
     suggestion.factors.unshift({
@@ -2066,7 +2256,9 @@ async function runAnalysis(asset, tfKey) {
       minusDI: adxRes.minusDI.slice(-CHART_CANDLES)
     },
     mtf,
-    nextCandleAt
+    nextCandleAt,
+    fundamental: ctx.fundamental,
+    sentiment: ctx.sentiment
   };
   pushHistory(analysis);
   return analysis;

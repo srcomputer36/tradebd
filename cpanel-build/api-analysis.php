@@ -481,6 +481,43 @@ function tb_history_save($file, $history) {
 /* Analysis pipeline                                                   */
 /* ------------------------------------------------------------------ */
 
+/* Live economic calendar (ForexFactory weekly export) — cached 30 min, backoff
+   on failure; graceful fallback to the deterministic NFP rule. */
+function tb_get_economic_calendar($cacheFile) {
+    $cache = &tb_cache($cacheFile);
+    $now = tb_now_ms();
+    if (isset($cache['calendar']) && $now - $cache['calendar']['at'] < 1800000) return $cache['calendar']['events'];
+    if (isset($cache['calendarBlockedUntil']) && $now < $cache['calendarBlockedUntil']) return isset($cache['calendar']) ? $cache['calendar']['events'] : [];
+    $raw = tb_http_get('https://nfs.faireconomy.media/ff_calendar_thisweek.json', 6);
+    $json = $raw !== null ? json_decode($raw, true) : null;
+    if (is_array($json)) {
+        $events = tb_parse_calendar_events($json);
+        $cache['calendar'] = ['events' => $events, 'at' => $now];
+        return $events;
+    }
+    $cache['calendarBlockedUntil'] = $now + 600000;
+    return isset($cache['calendar']) ? $cache['calendar']['events'] : [];
+}
+
+/* Crypto Fear & Greed Index (alternative.me) — daily data, cached 1 hour. */
+function tb_get_fear_greed($cacheFile) {
+    $cache = &tb_cache($cacheFile);
+    $now = tb_now_ms();
+    if (isset($cache['fng']) && $now - $cache['fng']['at'] < 3600000) return ['value' => $cache['fng']['value'], 'label' => $cache['fng']['label']];
+    if (isset($cache['fngBlockedUntil']) && $now < $cache['fngBlockedUntil']) return isset($cache['fng']) ? ['value' => $cache['fng']['value'], 'label' => $cache['fng']['label']] : null;
+    $raw = tb_http_get('https://api.alternative.me/fng/?limit=1', 5);
+    $json = $raw !== null ? json_decode($raw, true) : null;
+    $item = isset($json['data'][0]) ? $json['data'][0] : null;
+    $value = $item && isset($item['value']) ? (float) $item['value'] : null;
+    if ($value !== null && is_finite($value)) {
+        $label = isset($item['value_classification']) ? $item['value_classification'] : '';
+        $cache['fng'] = ['value' => $value, 'label' => $label, 'at' => $now];
+        return ['value' => $value, 'label' => $label];
+    }
+    $cache['fngBlockedUntil'] = $now + 600000;
+    return isset($cache['fng']) ? ['value' => $cache['fng']['value'], 'label' => $cache['fng']['label']] : null;
+}
+
 function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
     $tfs = tb_timeframes();
     $htfMap = tb_htf_map();
@@ -500,8 +537,11 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
     }
 
     $dataQuality = tb_assess_data_quality($allCandles, $tfMs, $asset['category'], tb_now_ms());
+    $events = tb_get_economic_calendar($cacheFile);
+    $fng = $asset['category'] === 'crypto' ? tb_get_fear_greed($cacheFile) : null;
+    $ctx = tb_build_context($asset, $tfKey, tb_now_ms(), $events, $fng, $cacheFile);
     $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
-    $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles);
+    $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx);
     $geminiKey = tb_env('GEMINI_API_KEY');
     $refined = tb_gemini_refine($asset, $tfKey, $snapshot, $allCandles, $fallback, $geminiKey ? $geminiKey : null, 'tb_http_post_json');
     $suggestion = $refined['suggestion'];
@@ -567,6 +607,8 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
         ],
         'mtf' => $mtf,
         'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
+        'fundamental' => $ctx['fundamental'],
+        'sentiment' => $ctx['sentiment'],
     ];
     if (isset($fetch['note'])) $analysis['dataNote'] = $fetch['note'];
 
