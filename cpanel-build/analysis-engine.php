@@ -71,39 +71,39 @@ function tb_usort_stable(&$arr, $cmp) {
 
 function tb_assets() {
     return [
-        ['id' => 'btc-usdt', 'symbol' => 'BTC/USDT', 'name' => 'Bitcoin', 'nameBn' => 'বিটকয়েন', 'category' => 'crypto', 'binance' => 'BTCUSDT', 'basePrice' => 67450, 'precision' => 2, 'volatility' => 0.0045],
-        ['id' => 'eth-usdt', 'symbol' => 'ETH/USDT', 'name' => 'Ethereum', 'nameBn' => 'ইথেরিয়াম', 'category' => 'crypto', 'binance' => 'ETHUSDT', 'basePrice' => 3480, 'precision' => 2, 'volatility' => 0.005],
-        ['id' => 'sol-usdt', 'symbol' => 'SOL/USDT', 'name' => 'Solana', 'nameBn' => 'সোলানা', 'category' => 'crypto', 'binance' => 'SOLUSDT', 'basePrice' => 178.5, 'precision' => 2, 'volatility' => 0.007],
-        ['id' => 'bnb-usdt', 'symbol' => 'BNB/USDT', 'name' => 'BNB', 'nameBn' => 'বিএনবি', 'category' => 'crypto', 'binance' => 'BNBUSDT', 'basePrice' => 595.2, 'precision' => 2, 'volatility' => 0.004],
-        ['id' => 'xrp-usdt', 'symbol' => 'XRP/USDT', 'name' => 'XRP', 'nameBn' => 'এক্সআরপি', 'category' => 'crypto', 'binance' => 'XRPUSDT', 'basePrice' => 0.624, 'precision' => 4, 'volatility' => 0.006],
-        ['id' => 'eur-usd', 'symbol' => 'EUR/USD', 'name' => 'Euro / US Dollar', 'nameBn' => 'ইউরো / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'EUR/USD', 'basePrice' => 1.0842, 'precision' => 5, 'volatility' => 0.0009],
-        ['id' => 'gbp-usd', 'symbol' => 'GBP/USD', 'name' => 'Pound / US Dollar', 'nameBn' => 'পাউন্ড / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'GBP/USD', 'basePrice' => 1.2718, 'precision' => 5, 'volatility' => 0.0011],
-        ['id' => 'usd-jpy', 'symbol' => 'USD/JPY', 'name' => 'US Dollar / Yen', 'nameBn' => 'ইউএস ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'USD/JPY', 'basePrice' => 151.42, 'precision' => 3, 'volatility' => 0.001],
-        ['id' => 'usd-chf', 'symbol' => 'USD/CHF', 'name' => 'US Dollar / Swiss Franc', 'nameBn' => 'ইউএস ডলার / সুইস ফ্রাঙ্ক', 'category' => 'forex', 'twelveData' => 'USD/CHF', 'basePrice' => 0.9012, 'precision' => 5, 'volatility' => 0.0009],
-        ['id' => 'aud-usd', 'symbol' => 'AUD/USD', 'name' => 'Australian Dollar / US Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'AUD/USD', 'basePrice' => 0.6584, 'precision' => 5, 'volatility' => 0.0012],
-        ['id' => 'usd-cad', 'symbol' => 'USD/CAD', 'name' => 'US Dollar / Canadian Dollar', 'nameBn' => 'ইউএস ডলার / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'USD/CAD', 'basePrice' => 1.3642, 'precision' => 5, 'volatility' => 0.0009],
-        ['id' => 'nzd-usd', 'symbol' => 'NZD/USD', 'name' => 'New Zealand Dollar / US Dollar', 'nameBn' => 'নিউজিল্যান্ড ডলার / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'NZD/USD', 'basePrice' => 0.6012, 'precision' => 5, 'volatility' => 0.0013],
-        ['id' => 'eur-gbp', 'symbol' => 'EUR/GBP', 'name' => 'Euro / Pound', 'nameBn' => 'ইউরো / পাউন্ড', 'category' => 'forex', 'twelveData' => 'EUR/GBP', 'basePrice' => 0.8524, 'precision' => 5, 'volatility' => 0.0008],
-        ['id' => 'eur-jpy', 'symbol' => 'EUR/JPY', 'name' => 'Euro / Yen', 'nameBn' => 'ইউরো / ইয়েন', 'category' => 'forex', 'twelveData' => 'EUR/JPY', 'basePrice' => 164.18, 'precision' => 3, 'volatility' => 0.0011],
-        ['id' => 'gbp-jpy', 'symbol' => 'GBP/JPY', 'name' => 'Pound / Yen', 'nameBn' => 'পাউন্ড / ইয়েন', 'category' => 'forex', 'twelveData' => 'GBP/JPY', 'basePrice' => 192.54, 'precision' => 3, 'volatility' => 0.0013],
-        ['id' => 'eur-chf', 'symbol' => 'EUR/CHF', 'name' => 'Euro / Swiss Franc', 'nameBn' => 'ইউরো / সুইস ফ্রাঙ্ক', 'category' => 'forex', 'twelveData' => 'EUR/CHF', 'basePrice' => 0.9768, 'precision' => 5, 'volatility' => 0.0007],
-        ['id' => 'aud-jpy', 'symbol' => 'AUD/JPY', 'name' => 'Australian Dollar / Yen', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'AUD/JPY', 'basePrice' => 99.68, 'precision' => 3, 'volatility' => 0.0014],
-        ['id' => 'chf-jpy', 'symbol' => 'CHF/JPY', 'name' => 'Swiss Franc / Yen', 'nameBn' => 'সুইস ফ্রাঙ্ক / ইয়েন', 'category' => 'forex', 'twelveData' => 'CHF/JPY', 'basePrice' => 168.02, 'precision' => 3, 'volatility' => 0.0011],
-        ['id' => 'cad-jpy', 'symbol' => 'CAD/JPY', 'name' => 'Canadian Dollar / Yen', 'nameBn' => 'কানাডিয়ান ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'CAD/JPY', 'basePrice' => 111.02, 'precision' => 3, 'volatility' => 0.0012],
-        ['id' => 'nzd-jpy', 'symbol' => 'NZD/JPY', 'name' => 'New Zealand Dollar / Yen', 'nameBn' => 'নিউজিল্যান্ড ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'NZD/JPY', 'basePrice' => 91.04, 'precision' => 3, 'volatility' => 0.0015],
-        ['id' => 'eur-aud', 'symbol' => 'EUR/AUD', 'name' => 'Euro / Australian Dollar', 'nameBn' => 'ইউরো / অস্ট্রেলিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'EUR/AUD', 'basePrice' => 1.6468, 'precision' => 5, 'volatility' => 0.0011],
-        ['id' => 'eur-cad', 'symbol' => 'EUR/CAD', 'name' => 'Euro / Canadian Dollar', 'nameBn' => 'ইউরো / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'EUR/CAD', 'basePrice' => 1.4792, 'precision' => 5, 'volatility' => 0.001],
-        ['id' => 'gbp-aud', 'symbol' => 'GBP/AUD', 'name' => 'Pound / Australian Dollar', 'nameBn' => 'পাউন্ড / অস্ট্রেলিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'GBP/AUD', 'basePrice' => 1.9318, 'precision' => 5, 'volatility' => 0.0013],
-        ['id' => 'gbp-cad', 'symbol' => 'GBP/CAD', 'name' => 'Pound / Canadian Dollar', 'nameBn' => 'পাউন্ড / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'GBP/CAD', 'basePrice' => 1.7324, 'precision' => 5, 'volatility' => 0.0012],
-        ['id' => 'aud-nzd', 'symbol' => 'AUD/NZD', 'name' => 'Australian Dollar / New Zealand Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / নিউজিল্যান্ড ডলার', 'category' => 'forex', 'twelveData' => 'AUD/NZD', 'basePrice' => 1.0952, 'precision' => 5, 'volatility' => 0.0009],
-        ['id' => 'aud-cad', 'symbol' => 'AUD/CAD', 'name' => 'Australian Dollar / Canadian Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'AUD/CAD', 'basePrice' => 0.8984, 'precision' => 5, 'volatility' => 0.0011],
-        ['id' => 'usd-sgd', 'symbol' => 'USD/SGD', 'name' => 'US Dollar / Singapore Dollar', 'nameBn' => 'ইউএস ডলার / সিঙ্গাপুর ডলার', 'category' => 'forex', 'twelveData' => 'USD/SGD', 'basePrice' => 1.3428, 'precision' => 5, 'volatility' => 0.0006],
-        ['id' => 'usd-hkd', 'symbol' => 'USD/HKD', 'name' => 'US Dollar / Hong Kong Dollar', 'nameBn' => 'ইউএস ডলার / হংকং ডলার', 'category' => 'forex', 'twelveData' => 'USD/HKD', 'basePrice' => 7.8124, 'precision' => 5, 'volatility' => 0.0002],
-        ['id' => 'usd-mxn', 'symbol' => 'USD/MXN', 'name' => 'US Dollar / Mexican Peso', 'nameBn' => 'ইউএস ডলার / মেক্সিকান পেসো', 'category' => 'forex', 'twelveData' => 'USD/MXN', 'basePrice' => 17.124, 'precision' => 4, 'volatility' => 0.0018],
-        ['id' => 'usd-zar', 'symbol' => 'USD/ZAR', 'name' => 'US Dollar / South African Rand', 'nameBn' => 'ইউএস ডলার / দক্ষিণ আফ্রিকান র্যান্ড', 'category' => 'forex', 'twelveData' => 'USD/ZAR', 'basePrice' => 18.642, 'precision' => 4, 'volatility' => 0.0022],
-        ['id' => 'usd-try', 'symbol' => 'USD/TRY', 'name' => 'US Dollar / Turkish Lira', 'nameBn' => 'ইউএস ডলার / তুর্কি লিরা', 'category' => 'forex', 'twelveData' => 'USD/TRY', 'basePrice' => 32.418, 'precision' => 4, 'volatility' => 0.0028],
-        ['id' => 'xau-usd', 'symbol' => 'XAU/USD', 'name' => 'Gold', 'nameBn' => 'স্বর্ণ (গোল্ড)', 'category' => 'forex', 'twelveData' => 'XAU/USD', 'basePrice' => 2385.4, 'precision' => 2, 'volatility' => 0.0022],
-        ['id' => 'xag-usd', 'symbol' => 'XAG/USD', 'name' => 'Silver', 'nameBn' => 'রূপা (সিলভার)', 'category' => 'forex', 'twelveData' => 'XAG/USD', 'basePrice' => 28.142, 'precision' => 3, 'volatility' => 0.0032],
+        ['id' => 'btc-usdt', 'symbol' => 'BTC/USDT', 'name' => 'Bitcoin', 'nameBn' => 'বিটকয়েন', 'category' => 'crypto', 'binance' => 'BTCUSDT', 'yahoo' => 'BTC-USD', 'basePrice' => 67450, 'precision' => 2, 'volatility' => 0.0045],
+        ['id' => 'eth-usdt', 'symbol' => 'ETH/USDT', 'name' => 'Ethereum', 'nameBn' => 'ইথেরিয়াম', 'category' => 'crypto', 'binance' => 'ETHUSDT', 'yahoo' => 'ETH-USD', 'basePrice' => 3480, 'precision' => 2, 'volatility' => 0.005],
+        ['id' => 'sol-usdt', 'symbol' => 'SOL/USDT', 'name' => 'Solana', 'nameBn' => 'সোলানা', 'category' => 'crypto', 'binance' => 'SOLUSDT', 'yahoo' => 'SOL-USD', 'basePrice' => 178.5, 'precision' => 2, 'volatility' => 0.007],
+        ['id' => 'bnb-usdt', 'symbol' => 'BNB/USDT', 'name' => 'BNB', 'nameBn' => 'বিএনবি', 'category' => 'crypto', 'binance' => 'BNBUSDT', 'yahoo' => 'BNB-USD', 'basePrice' => 595.2, 'precision' => 2, 'volatility' => 0.004],
+        ['id' => 'xrp-usdt', 'symbol' => 'XRP/USDT', 'name' => 'XRP', 'nameBn' => 'এক্সআরপি', 'category' => 'crypto', 'binance' => 'XRPUSDT', 'yahoo' => 'XRP-USD', 'basePrice' => 0.624, 'precision' => 4, 'volatility' => 0.006],
+        ['id' => 'eur-usd', 'symbol' => 'EUR/USD', 'name' => 'Euro / US Dollar', 'nameBn' => 'ইউরো / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'EUR/USD', 'yahoo' => 'EURUSD=X', 'basePrice' => 1.0842, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'gbp-usd', 'symbol' => 'GBP/USD', 'name' => 'Pound / US Dollar', 'nameBn' => 'পাউন্ড / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'GBP/USD', 'yahoo' => 'GBPUSD=X', 'basePrice' => 1.2718, 'precision' => 5, 'volatility' => 0.0011],
+        ['id' => 'usd-jpy', 'symbol' => 'USD/JPY', 'name' => 'US Dollar / Yen', 'nameBn' => 'ইউএস ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'USD/JPY', 'yahoo' => 'USDJPY=X', 'basePrice' => 151.42, 'precision' => 3, 'volatility' => 0.001],
+        ['id' => 'usd-chf', 'symbol' => 'USD/CHF', 'name' => 'US Dollar / Swiss Franc', 'nameBn' => 'ইউএস ডলার / সুইস ফ্রাঙ্ক', 'category' => 'forex', 'twelveData' => 'USD/CHF', 'yahoo' => 'USDCHF=X', 'basePrice' => 0.9012, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'aud-usd', 'symbol' => 'AUD/USD', 'name' => 'Australian Dollar / US Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'AUD/USD', 'yahoo' => 'AUDUSD=X', 'basePrice' => 0.6584, 'precision' => 5, 'volatility' => 0.0012],
+        ['id' => 'usd-cad', 'symbol' => 'USD/CAD', 'name' => 'US Dollar / Canadian Dollar', 'nameBn' => 'ইউএস ডলার / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'USD/CAD', 'yahoo' => 'USDCAD=X', 'basePrice' => 1.3642, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'nzd-usd', 'symbol' => 'NZD/USD', 'name' => 'New Zealand Dollar / US Dollar', 'nameBn' => 'নিউজিল্যান্ড ডলার / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'NZD/USD', 'yahoo' => 'NZDUSD=X', 'basePrice' => 0.6012, 'precision' => 5, 'volatility' => 0.0013],
+        ['id' => 'eur-gbp', 'symbol' => 'EUR/GBP', 'name' => 'Euro / Pound', 'nameBn' => 'ইউরো / পাউন্ড', 'category' => 'forex', 'twelveData' => 'EUR/GBP', 'yahoo' => 'EURGBP=X', 'basePrice' => 0.8524, 'precision' => 5, 'volatility' => 0.0008],
+        ['id' => 'eur-jpy', 'symbol' => 'EUR/JPY', 'name' => 'Euro / Yen', 'nameBn' => 'ইউরো / ইয়েন', 'category' => 'forex', 'twelveData' => 'EUR/JPY', 'yahoo' => 'EURJPY=X', 'basePrice' => 164.18, 'precision' => 3, 'volatility' => 0.0011],
+        ['id' => 'gbp-jpy', 'symbol' => 'GBP/JPY', 'name' => 'Pound / Yen', 'nameBn' => 'পাউন্ড / ইয়েন', 'category' => 'forex', 'twelveData' => 'GBP/JPY', 'yahoo' => 'GBPJPY=X', 'basePrice' => 192.54, 'precision' => 3, 'volatility' => 0.0013],
+        ['id' => 'eur-chf', 'symbol' => 'EUR/CHF', 'name' => 'Euro / Swiss Franc', 'nameBn' => 'ইউরো / সুইস ফ্রাঙ্ক', 'category' => 'forex', 'twelveData' => 'EUR/CHF', 'yahoo' => 'EURCHF=X', 'basePrice' => 0.9768, 'precision' => 5, 'volatility' => 0.0007],
+        ['id' => 'aud-jpy', 'symbol' => 'AUD/JPY', 'name' => 'Australian Dollar / Yen', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'AUD/JPY', 'yahoo' => 'AUDJPY=X', 'basePrice' => 99.68, 'precision' => 3, 'volatility' => 0.0014],
+        ['id' => 'chf-jpy', 'symbol' => 'CHF/JPY', 'name' => 'Swiss Franc / Yen', 'nameBn' => 'সুইস ফ্রাঙ্ক / ইয়েন', 'category' => 'forex', 'twelveData' => 'CHF/JPY', 'yahoo' => 'CHFJPY=X', 'basePrice' => 168.02, 'precision' => 3, 'volatility' => 0.0011],
+        ['id' => 'cad-jpy', 'symbol' => 'CAD/JPY', 'name' => 'Canadian Dollar / Yen', 'nameBn' => 'কানাডিয়ান ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'CAD/JPY', 'yahoo' => 'CADJPY=X', 'basePrice' => 111.02, 'precision' => 3, 'volatility' => 0.0012],
+        ['id' => 'nzd-jpy', 'symbol' => 'NZD/JPY', 'name' => 'New Zealand Dollar / Yen', 'nameBn' => 'নিউজিল্যান্ড ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'NZD/JPY', 'yahoo' => 'NZDJPY=X', 'basePrice' => 91.04, 'precision' => 3, 'volatility' => 0.0015],
+        ['id' => 'eur-aud', 'symbol' => 'EUR/AUD', 'name' => 'Euro / Australian Dollar', 'nameBn' => 'ইউরো / অস্ট্রেলিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'EUR/AUD', 'yahoo' => 'EURAUD=X', 'basePrice' => 1.6468, 'precision' => 5, 'volatility' => 0.0011],
+        ['id' => 'eur-cad', 'symbol' => 'EUR/CAD', 'name' => 'Euro / Canadian Dollar', 'nameBn' => 'ইউরো / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'EUR/CAD', 'yahoo' => 'EURCAD=X', 'basePrice' => 1.4792, 'precision' => 5, 'volatility' => 0.001],
+        ['id' => 'gbp-aud', 'symbol' => 'GBP/AUD', 'name' => 'Pound / Australian Dollar', 'nameBn' => 'পাউন্ড / অস্ট্রেলিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'GBP/AUD', 'yahoo' => 'GBPAUD=X', 'basePrice' => 1.9318, 'precision' => 5, 'volatility' => 0.0013],
+        ['id' => 'gbp-cad', 'symbol' => 'GBP/CAD', 'name' => 'Pound / Canadian Dollar', 'nameBn' => 'পাউন্ড / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'GBP/CAD', 'yahoo' => 'GBPCAD=X', 'basePrice' => 1.7324, 'precision' => 5, 'volatility' => 0.0012],
+        ['id' => 'aud-nzd', 'symbol' => 'AUD/NZD', 'name' => 'Australian Dollar / New Zealand Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / নিউজিল্যান্ড ডলার', 'category' => 'forex', 'twelveData' => 'AUD/NZD', 'yahoo' => 'AUDNZD=X', 'basePrice' => 1.0952, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'aud-cad', 'symbol' => 'AUD/CAD', 'name' => 'Australian Dollar / Canadian Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'AUD/CAD', 'yahoo' => 'AUDCAD=X', 'basePrice' => 0.8984, 'precision' => 5, 'volatility' => 0.0011],
+        ['id' => 'usd-sgd', 'symbol' => 'USD/SGD', 'name' => 'US Dollar / Singapore Dollar', 'nameBn' => 'ইউএস ডলার / সিঙ্গাপুর ডলার', 'category' => 'forex', 'twelveData' => 'USD/SGD', 'yahoo' => 'USDSGD=X', 'basePrice' => 1.3428, 'precision' => 5, 'volatility' => 0.0006],
+        ['id' => 'usd-hkd', 'symbol' => 'USD/HKD', 'name' => 'US Dollar / Hong Kong Dollar', 'nameBn' => 'ইউএস ডলার / হংকং ডলার', 'category' => 'forex', 'twelveData' => 'USD/HKD', 'yahoo' => 'USDHKD=X', 'basePrice' => 7.8124, 'precision' => 5, 'volatility' => 0.0002],
+        ['id' => 'usd-mxn', 'symbol' => 'USD/MXN', 'name' => 'US Dollar / Mexican Peso', 'nameBn' => 'ইউএস ডলার / মেক্সিকান পেসো', 'category' => 'forex', 'twelveData' => 'USD/MXN', 'yahoo' => 'USDMXN=X', 'basePrice' => 17.124, 'precision' => 4, 'volatility' => 0.0018],
+        ['id' => 'usd-zar', 'symbol' => 'USD/ZAR', 'name' => 'US Dollar / South African Rand', 'nameBn' => 'ইউএস ডলার / দক্ষিণ আফ্রিকান র্যান্ড', 'category' => 'forex', 'twelveData' => 'USD/ZAR', 'yahoo' => 'USDZAR=X', 'basePrice' => 18.642, 'precision' => 4, 'volatility' => 0.0022],
+        ['id' => 'usd-try', 'symbol' => 'USD/TRY', 'name' => 'US Dollar / Turkish Lira', 'nameBn' => 'ইউএস ডলার / তুর্কি লিরা', 'category' => 'forex', 'twelveData' => 'USD/TRY', 'yahoo' => 'USDTRY=X', 'basePrice' => 32.418, 'precision' => 4, 'volatility' => 0.0028],
+        ['id' => 'xau-usd', 'symbol' => 'XAU/USD', 'name' => 'Gold', 'nameBn' => 'স্বর্ণ (গোল্ড)', 'category' => 'forex', 'twelveData' => 'XAU/USD', 'yahoo' => 'XAUUSD=X', 'basePrice' => 2385.4, 'precision' => 2, 'volatility' => 0.0022],
+        ['id' => 'xag-usd', 'symbol' => 'XAG/USD', 'name' => 'Silver', 'nameBn' => 'রূপা (সিলভার)', 'category' => 'forex', 'twelveData' => 'XAG/USD', 'yahoo' => 'XAGUSD=X', 'basePrice' => 28.142, 'precision' => 3, 'volatility' => 0.0032],
     ];
 }
 
@@ -122,6 +122,64 @@ function tb_timeframes() {
 
 function tb_htf_map() {
     return ['5m' => '15m', '15m' => '1h', '1h' => '4h', '4h' => '1d', '1d' => '1w', '1w' => null];
+}
+
+/* Yahoo Finance chart interval + range per timeframe (keyless live source).
+ * Yahoo has no native 4h interval → aggregate 60m candles into 4h UTC buckets. */
+function tb_yahoo_tf() {
+    return [
+        '5m' => ['interval' => '5m', 'range' => '5d'],
+        '15m' => ['interval' => '15m', 'range' => '1mo'],
+        '1h' => ['interval' => '60m', 'range' => '1mo'],
+        '4h' => ['interval' => '60m', 'range' => '3mo', 'aggregate' => true],
+        '1d' => ['interval' => '1d', 'range' => '2y'],
+        '1w' => ['interval' => '1wk', 'range' => 'max'],
+    ];
+}
+
+/* Roll fine-grained candles up into fixed UTC-aligned buckets (60m → 4h). */
+function tb_aggregate_to_timeframe($candles, $tfMs) {
+    $buckets = [];
+    foreach ($candles as $c) {
+        $bucket = (int) floor($c['time'] / $tfMs) * $tfMs;
+        if (!isset($buckets[$bucket])) {
+            $buckets[$bucket] = ['time' => $bucket, 'open' => $c['open'], 'high' => $c['high'], 'low' => $c['low'], 'close' => $c['close'], 'volume' => $c['volume']];
+        } else {
+            $buckets[$bucket]['high'] = max($buckets[$bucket]['high'], $c['high']);
+            $buckets[$bucket]['low'] = min($buckets[$bucket]['low'], $c['low']);
+            $buckets[$bucket]['close'] = $c['close'];
+            $buckets[$bucket]['volume'] += $c['volume'];
+        }
+    }
+    ksort($buckets);
+    return array_values($buckets);
+}
+
+/* Parse a Yahoo Finance v8 chart response into candles (optionally aggregated). */
+function tb_parse_yahoo($raw, $targetTfMs = null) {
+    $json = json_decode($raw, true);
+    if (!is_array($json) || !isset($json['chart']['result'][0]) || !is_array($json['chart']['result'][0])) return null;
+    $result = $json['chart']['result'][0];
+    if (!isset($result['timestamp']) || !is_array($result['timestamp'])) return null;
+    if (!isset($result['indicators']['quote'][0]) || !is_array($result['indicators']['quote'][0])) return null;
+    $ts = $result['timestamp'];
+    $quote = $result['indicators']['quote'][0];
+    $candles = [];
+    $n = count($ts);
+    for ($i = 0; $i < $n; $i++) {
+        $time = (float) $ts[$i] * 1000;
+        $open = isset($quote['open'][$i]) ? (float) $quote['open'][$i] : NAN;
+        $high = isset($quote['high'][$i]) ? (float) $quote['high'][$i] : NAN;
+        $low = isset($quote['low'][$i]) ? (float) $quote['low'][$i] : NAN;
+        $close = isset($quote['close'][$i]) ? (float) $quote['close'][$i] : NAN;
+        $volume = isset($quote['volume'][$i]) ? (float) $quote['volume'][$i] : 0;
+        if (!is_finite($time) || !is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => $volume];
+    }
+    usort($candles, function ($a, $b) { return $a['time'] <=> $b['time']; });
+    $out = $targetTfMs ? tb_aggregate_to_timeframe($candles, $targetTfMs) : $candles;
+    $out = array_slice($out, -300);
+    return count($out) >= 60 ? $out : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1455,8 +1513,37 @@ function tb_valid_ai_review($s, $snap, $fallback) {
  * Refine the rule-engine suggestion with Gemini when a key is configured.
  * $httpPostJson(url, headers, bodyArray, timeoutSec) → decoded response array|null.
  */
-function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $httpPostJson) {
-    if (!$apiKey || !is_callable($httpPostJson)) return ['suggestion' => $fallback, 'engine' => 'rules'];
+/* Apply a validated AI review onto the rule-engine suggestion (levels stay).
+ * The AI may only LOWER confidence — never raise it. Every level, the score,
+ * checklist and management plan stay 100% rule-engine output. */
+function tb_apply_ai_review($parsed, $fallback) {
+    $rank = ['low' => 0, 'medium' => 1, 'high' => 2];
+    $confBn = ['high' => 'উচ্চ', 'medium' => 'মাঝারি', 'low' => 'কম'];
+    $conf = $rank[$parsed['confidence']] < $rank[$fallback['confidence']] ? $parsed['confidence'] : $fallback['confidence'];
+    $plainBn = $fallback['plainBn'];
+    $plainEn = $fallback['plainEn'];
+    if ($conf !== $fallback['confidence']) {
+        $plainEn = str_replace(', ' . $fallback['confidence'] . ' confidence)', ', ' . $conf . ' confidence)', $plainEn);
+        $plainBn = str_replace('আস্থা ' . $confBn[$fallback['confidence']] . ')', 'আস্থা ' . $confBn[$conf] . ')', $plainBn);
+    }
+    return array_merge($fallback, [
+        'confidence' => $conf,
+        'reasonEn' => mb_substr($parsed['reasonEn'], 0, 600, 'UTF-8'),
+        'reasonBn' => mb_substr($parsed['reasonBn'], 0, 600, 'UTF-8'),
+        'plainBn' => $plainBn,
+        'plainEn' => $plainEn,
+    ]);
+}
+
+function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $httpPostJson, $cachedReview = null) {
+    if (!$apiKey || !is_callable($httpPostJson)) return ['suggestion' => $fallback, 'engine' => 'rules', 'review' => null];
+    // Reuse a recent explanation for the SAME rule-engine decision when it
+    // still fact-checks against the fresh snapshot (mirrors Node aiReviewCache).
+    if (is_array($cachedReview) && isset($cachedReview['review'], $cachedReview['at'])
+        && tb_now_ms() - $cachedReview['at'] < 600000
+        && tb_valid_ai_review($cachedReview['review'], $snap, $fallback)) {
+        return ['suggestion' => tb_apply_ai_review($cachedReview['review'], $fallback), 'engine' => 'gemini', 'review' => null];
+    }
     $tfs = tb_timeframes();
     $p = $asset['precision'];
     $f = function ($v, $d) { return $v !== null ? tb_fixed($v, $d) : 'n/a'; };
@@ -1513,29 +1600,10 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
     ];
     $response = $httpPostJson($url, ['x-goog-api-key: ' . $apiKey, 'Content-Type: application/json'], $body, 9);
     $text = isset($response['candidates'][0]['content']['parts'][0]['text']) ? $response['candidates'][0]['content']['parts'][0]['text'] : null;
-    if (!is_string($text) || $text === '') return ['suggestion' => $fallback, 'engine' => 'rules'];
+    if (!is_string($text) || $text === '') return ['suggestion' => $fallback, 'engine' => 'rules', 'review' => null];
     $parsed = json_decode($text, true);
-    if (!tb_valid_ai_review($parsed, $snap, $fallback)) return ['suggestion' => $fallback, 'engine' => 'rules'];
-
-    // The AI may only LOWER confidence — never raise it. Every level, the
-    // score, checklist and management plan stay 100% rule-engine output.
-    $rank = ['low' => 0, 'medium' => 1, 'high' => 2];
-    $confBn = ['high' => 'উচ্চ', 'medium' => 'মাঝারি', 'low' => 'কম'];
-    $conf = $rank[$parsed['confidence']] < $rank[$fallback['confidence']] ? $parsed['confidence'] : $fallback['confidence'];
-    $plainBn = $fallback['plainBn'];
-    $plainEn = $fallback['plainEn'];
-    if ($conf !== $fallback['confidence']) {
-        $plainEn = str_replace(', ' . $fallback['confidence'] . ' confidence)', ', ' . $conf . ' confidence)', $plainEn);
-        $plainBn = str_replace('আস্থা ' . $confBn[$fallback['confidence']] . ')', 'আস্থা ' . $confBn[$conf] . ')', $plainBn);
-    }
-    $clean = array_merge($fallback, [
-        'confidence' => $conf,
-        'reasonEn' => mb_substr($parsed['reasonEn'], 0, 600, 'UTF-8'),
-        'reasonBn' => mb_substr($parsed['reasonBn'], 0, 600, 'UTF-8'),
-        'plainBn' => $plainBn,
-        'plainEn' => $plainEn,
-    ]);
-    return ['suggestion' => $clean, 'engine' => 'gemini'];
+    if (!tb_valid_ai_review($parsed, $snap, $fallback)) return ['suggestion' => $fallback, 'engine' => 'rules', 'review' => null];
+    return ['suggestion' => tb_apply_ai_review($parsed, $fallback), 'engine' => 'gemini', 'review' => $parsed];
 }
 
 /* ------------------------------------------------------------------ */

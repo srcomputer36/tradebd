@@ -785,39 +785,39 @@ function registerAnalysisAuthRoutes(app2, getBlogPassword) {
 // server-analysis.ts
 var __dirname2 = path2.dirname(fileURLToPath2(import.meta.url));
 var ANALYSIS_ASSETS = [
-  { id: "btc-usdt", symbol: "BTC/USDT", name: "Bitcoin", nameBn: "\u09AC\u09BF\u099F\u0995\u09AF\u09BC\u09C7\u09A8", category: "crypto", binance: "BTCUSDT", basePrice: 67450, precision: 2, volatility: 45e-4 },
-  { id: "eth-usdt", symbol: "ETH/USDT", name: "Ethereum", nameBn: "\u0987\u09A5\u09C7\u09B0\u09BF\u09AF\u09BC\u09BE\u09AE", category: "crypto", binance: "ETHUSDT", basePrice: 3480, precision: 2, volatility: 5e-3 },
-  { id: "sol-usdt", symbol: "SOL/USDT", name: "Solana", nameBn: "\u09B8\u09CB\u09B2\u09BE\u09A8\u09BE", category: "crypto", binance: "SOLUSDT", basePrice: 178.5, precision: 2, volatility: 7e-3 },
-  { id: "bnb-usdt", symbol: "BNB/USDT", name: "BNB", nameBn: "\u09AC\u09BF\u098F\u09A8\u09AC\u09BF", category: "crypto", binance: "BNBUSDT", basePrice: 595.2, precision: 2, volatility: 4e-3 },
-  { id: "xrp-usdt", symbol: "XRP/USDT", name: "XRP", nameBn: "\u098F\u0995\u09CD\u09B8\u0986\u09B0\u09AA\u09BF", category: "crypto", binance: "XRPUSDT", basePrice: 0.624, precision: 4, volatility: 6e-3 },
-  { id: "eur-usd", symbol: "EUR/USD", name: "Euro / US Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/USD", basePrice: 1.0842, precision: 5, volatility: 9e-4 },
-  { id: "gbp-usd", symbol: "GBP/USD", name: "Pound / US Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/USD", basePrice: 1.2718, precision: 5, volatility: 11e-4 },
-  { id: "usd-jpy", symbol: "USD/JPY", name: "US Dollar / Yen", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "USD/JPY", basePrice: 151.42, precision: 3, volatility: 1e-3 },
-  { id: "usd-chf", symbol: "USD/CHF", name: "US Dollar / Swiss Franc", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995", category: "forex", twelveData: "USD/CHF", basePrice: 0.9012, precision: 5, volatility: 9e-4 },
-  { id: "aud-usd", symbol: "AUD/USD", name: "Australian Dollar / US Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/USD", basePrice: 0.6584, precision: 5, volatility: 12e-4 },
-  { id: "usd-cad", symbol: "USD/CAD", name: "US Dollar / Canadian Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/CAD", basePrice: 1.3642, precision: 5, volatility: 9e-4 },
-  { id: "nzd-usd", symbol: "NZD/USD", name: "New Zealand Dollar / US Dollar", nameBn: "\u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "NZD/USD", basePrice: 0.6012, precision: 5, volatility: 13e-4 },
-  { id: "eur-gbp", symbol: "EUR/GBP", name: "Euro / Pound", nameBn: "\u0987\u0989\u09B0\u09CB / \u09AA\u09BE\u0989\u09A8\u09CD\u09A1", category: "forex", twelveData: "EUR/GBP", basePrice: 0.8524, precision: 5, volatility: 8e-4 },
-  { id: "eur-jpy", symbol: "EUR/JPY", name: "Euro / Yen", nameBn: "\u0987\u0989\u09B0\u09CB / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "EUR/JPY", basePrice: 164.18, precision: 3, volatility: 11e-4 },
-  { id: "gbp-jpy", symbol: "GBP/JPY", name: "Pound / Yen", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "GBP/JPY", basePrice: 192.54, precision: 3, volatility: 13e-4 },
-  { id: "eur-chf", symbol: "EUR/CHF", name: "Euro / Swiss Franc", nameBn: "\u0987\u0989\u09B0\u09CB / \u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995", category: "forex", twelveData: "EUR/CHF", basePrice: 0.9768, precision: 5, volatility: 7e-4 },
-  { id: "aud-jpy", symbol: "AUD/JPY", name: "Australian Dollar / Yen", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "AUD/JPY", basePrice: 99.68, precision: 3, volatility: 14e-4 },
-  { id: "chf-jpy", symbol: "CHF/JPY", name: "Swiss Franc / Yen", nameBn: "\u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "CHF/JPY", basePrice: 168.02, precision: 3, volatility: 11e-4 },
-  { id: "cad-jpy", symbol: "CAD/JPY", name: "Canadian Dollar / Yen", nameBn: "\u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "CAD/JPY", basePrice: 111.02, precision: 3, volatility: 12e-4 },
-  { id: "nzd-jpy", symbol: "NZD/JPY", name: "New Zealand Dollar / Yen", nameBn: "\u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "NZD/JPY", basePrice: 91.04, precision: 3, volatility: 15e-4 },
-  { id: "eur-aud", symbol: "EUR/AUD", name: "Euro / Australian Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/AUD", basePrice: 1.6468, precision: 5, volatility: 11e-4 },
-  { id: "eur-cad", symbol: "EUR/CAD", name: "Euro / Canadian Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/CAD", basePrice: 1.4792, precision: 5, volatility: 1e-3 },
-  { id: "gbp-aud", symbol: "GBP/AUD", name: "Pound / Australian Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/AUD", basePrice: 1.9318, precision: 5, volatility: 13e-4 },
-  { id: "gbp-cad", symbol: "GBP/CAD", name: "Pound / Canadian Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/CAD", basePrice: 1.7324, precision: 5, volatility: 12e-4 },
-  { id: "aud-nzd", symbol: "AUD/NZD", name: "Australian Dollar / New Zealand Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/NZD", basePrice: 1.0952, precision: 5, volatility: 9e-4 },
-  { id: "aud-cad", symbol: "AUD/CAD", name: "Australian Dollar / Canadian Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/CAD", basePrice: 0.8984, precision: 5, volatility: 11e-4 },
-  { id: "usd-sgd", symbol: "USD/SGD", name: "US Dollar / Singapore Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B8\u09BF\u0999\u09CD\u0997\u09BE\u09AA\u09C1\u09B0 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/SGD", basePrice: 1.3428, precision: 5, volatility: 6e-4 },
-  { id: "usd-hkd", symbol: "USD/HKD", name: "US Dollar / Hong Kong Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B9\u0982\u0995\u0982 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/HKD", basePrice: 7.8124, precision: 5, volatility: 2e-4 },
-  { id: "usd-mxn", symbol: "USD/MXN", name: "US Dollar / Mexican Peso", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09AE\u09C7\u0995\u09CD\u09B8\u09BF\u0995\u09BE\u09A8 \u09AA\u09C7\u09B8\u09CB", category: "forex", twelveData: "USD/MXN", basePrice: 17.124, precision: 4, volatility: 18e-4 },
-  { id: "usd-zar", symbol: "USD/ZAR", name: "US Dollar / South African Rand", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09A6\u0995\u09CD\u09B7\u09BF\u09A3 \u0986\u09AB\u09CD\u09B0\u09BF\u0995\u09BE\u09A8 \u09B0\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1", category: "forex", twelveData: "USD/ZAR", basePrice: 18.642, precision: 4, volatility: 22e-4 },
-  { id: "usd-try", symbol: "USD/TRY", name: "US Dollar / Turkish Lira", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09A4\u09C1\u09B0\u09CD\u0995\u09BF \u09B2\u09BF\u09B0\u09BE", category: "forex", twelveData: "USD/TRY", basePrice: 32.418, precision: 4, volatility: 28e-4 },
-  { id: "xau-usd", symbol: "XAU/USD", name: "Gold", nameBn: "\u09B8\u09CD\u09AC\u09B0\u09CD\u09A3 (\u0997\u09CB\u09B2\u09CD\u09A1)", category: "forex", twelveData: "XAU/USD", basePrice: 2385.4, precision: 2, volatility: 22e-4 },
-  { id: "xag-usd", symbol: "XAG/USD", name: "Silver", nameBn: "\u09B0\u09C2\u09AA\u09BE (\u09B8\u09BF\u09B2\u09AD\u09BE\u09B0)", category: "forex", twelveData: "XAG/USD", basePrice: 28.142, precision: 3, volatility: 32e-4 }
+  { id: "btc-usdt", symbol: "BTC/USDT", name: "Bitcoin", nameBn: "\u09AC\u09BF\u099F\u0995\u09AF\u09BC\u09C7\u09A8", category: "crypto", binance: "BTCUSDT", yahoo: "BTC-USD", basePrice: 67450, precision: 2, volatility: 45e-4 },
+  { id: "eth-usdt", symbol: "ETH/USDT", name: "Ethereum", nameBn: "\u0987\u09A5\u09C7\u09B0\u09BF\u09AF\u09BC\u09BE\u09AE", category: "crypto", binance: "ETHUSDT", yahoo: "ETH-USD", basePrice: 3480, precision: 2, volatility: 5e-3 },
+  { id: "sol-usdt", symbol: "SOL/USDT", name: "Solana", nameBn: "\u09B8\u09CB\u09B2\u09BE\u09A8\u09BE", category: "crypto", binance: "SOLUSDT", yahoo: "SOL-USD", basePrice: 178.5, precision: 2, volatility: 7e-3 },
+  { id: "bnb-usdt", symbol: "BNB/USDT", name: "BNB", nameBn: "\u09AC\u09BF\u098F\u09A8\u09AC\u09BF", category: "crypto", binance: "BNBUSDT", yahoo: "BNB-USD", basePrice: 595.2, precision: 2, volatility: 4e-3 },
+  { id: "xrp-usdt", symbol: "XRP/USDT", name: "XRP", nameBn: "\u098F\u0995\u09CD\u09B8\u0986\u09B0\u09AA\u09BF", category: "crypto", binance: "XRPUSDT", yahoo: "XRP-USD", basePrice: 0.624, precision: 4, volatility: 6e-3 },
+  { id: "eur-usd", symbol: "EUR/USD", name: "Euro / US Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/USD", yahoo: "EURUSD=X", basePrice: 1.0842, precision: 5, volatility: 9e-4 },
+  { id: "gbp-usd", symbol: "GBP/USD", name: "Pound / US Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/USD", yahoo: "GBPUSD=X", basePrice: 1.2718, precision: 5, volatility: 11e-4 },
+  { id: "usd-jpy", symbol: "USD/JPY", name: "US Dollar / Yen", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "USD/JPY", yahoo: "USDJPY=X", basePrice: 151.42, precision: 3, volatility: 1e-3 },
+  { id: "usd-chf", symbol: "USD/CHF", name: "US Dollar / Swiss Franc", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995", category: "forex", twelveData: "USD/CHF", yahoo: "USDCHF=X", basePrice: 0.9012, precision: 5, volatility: 9e-4 },
+  { id: "aud-usd", symbol: "AUD/USD", name: "Australian Dollar / US Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/USD", yahoo: "AUDUSD=X", basePrice: 0.6584, precision: 5, volatility: 12e-4 },
+  { id: "usd-cad", symbol: "USD/CAD", name: "US Dollar / Canadian Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/CAD", yahoo: "USDCAD=X", basePrice: 1.3642, precision: 5, volatility: 9e-4 },
+  { id: "nzd-usd", symbol: "NZD/USD", name: "New Zealand Dollar / US Dollar", nameBn: "\u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "NZD/USD", yahoo: "NZDUSD=X", basePrice: 0.6012, precision: 5, volatility: 13e-4 },
+  { id: "eur-gbp", symbol: "EUR/GBP", name: "Euro / Pound", nameBn: "\u0987\u0989\u09B0\u09CB / \u09AA\u09BE\u0989\u09A8\u09CD\u09A1", category: "forex", twelveData: "EUR/GBP", yahoo: "EURGBP=X", basePrice: 0.8524, precision: 5, volatility: 8e-4 },
+  { id: "eur-jpy", symbol: "EUR/JPY", name: "Euro / Yen", nameBn: "\u0987\u0989\u09B0\u09CB / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "EUR/JPY", yahoo: "EURJPY=X", basePrice: 164.18, precision: 3, volatility: 11e-4 },
+  { id: "gbp-jpy", symbol: "GBP/JPY", name: "Pound / Yen", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "GBP/JPY", yahoo: "GBPJPY=X", basePrice: 192.54, precision: 3, volatility: 13e-4 },
+  { id: "eur-chf", symbol: "EUR/CHF", name: "Euro / Swiss Franc", nameBn: "\u0987\u0989\u09B0\u09CB / \u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995", category: "forex", twelveData: "EUR/CHF", yahoo: "EURCHF=X", basePrice: 0.9768, precision: 5, volatility: 7e-4 },
+  { id: "aud-jpy", symbol: "AUD/JPY", name: "Australian Dollar / Yen", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "AUD/JPY", yahoo: "AUDJPY=X", basePrice: 99.68, precision: 3, volatility: 14e-4 },
+  { id: "chf-jpy", symbol: "CHF/JPY", name: "Swiss Franc / Yen", nameBn: "\u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "CHF/JPY", yahoo: "CHFJPY=X", basePrice: 168.02, precision: 3, volatility: 11e-4 },
+  { id: "cad-jpy", symbol: "CAD/JPY", name: "Canadian Dollar / Yen", nameBn: "\u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "CAD/JPY", yahoo: "CADJPY=X", basePrice: 111.02, precision: 3, volatility: 12e-4 },
+  { id: "nzd-jpy", symbol: "NZD/JPY", name: "New Zealand Dollar / Yen", nameBn: "\u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "NZD/JPY", yahoo: "NZDJPY=X", basePrice: 91.04, precision: 3, volatility: 15e-4 },
+  { id: "eur-aud", symbol: "EUR/AUD", name: "Euro / Australian Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/AUD", yahoo: "EURAUD=X", basePrice: 1.6468, precision: 5, volatility: 11e-4 },
+  { id: "eur-cad", symbol: "EUR/CAD", name: "Euro / Canadian Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/CAD", yahoo: "EURCAD=X", basePrice: 1.4792, precision: 5, volatility: 1e-3 },
+  { id: "gbp-aud", symbol: "GBP/AUD", name: "Pound / Australian Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/AUD", yahoo: "GBPAUD=X", basePrice: 1.9318, precision: 5, volatility: 13e-4 },
+  { id: "gbp-cad", symbol: "GBP/CAD", name: "Pound / Canadian Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/CAD", yahoo: "GBPCAD=X", basePrice: 1.7324, precision: 5, volatility: 12e-4 },
+  { id: "aud-nzd", symbol: "AUD/NZD", name: "Australian Dollar / New Zealand Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/NZD", yahoo: "AUDNZD=X", basePrice: 1.0952, precision: 5, volatility: 9e-4 },
+  { id: "aud-cad", symbol: "AUD/CAD", name: "Australian Dollar / Canadian Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/CAD", yahoo: "AUDCAD=X", basePrice: 0.8984, precision: 5, volatility: 11e-4 },
+  { id: "usd-sgd", symbol: "USD/SGD", name: "US Dollar / Singapore Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B8\u09BF\u0999\u09CD\u0997\u09BE\u09AA\u09C1\u09B0 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/SGD", yahoo: "USDSGD=X", basePrice: 1.3428, precision: 5, volatility: 6e-4 },
+  { id: "usd-hkd", symbol: "USD/HKD", name: "US Dollar / Hong Kong Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B9\u0982\u0995\u0982 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/HKD", yahoo: "USDHKD=X", basePrice: 7.8124, precision: 5, volatility: 2e-4 },
+  { id: "usd-mxn", symbol: "USD/MXN", name: "US Dollar / Mexican Peso", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09AE\u09C7\u0995\u09CD\u09B8\u09BF\u0995\u09BE\u09A8 \u09AA\u09C7\u09B8\u09CB", category: "forex", twelveData: "USD/MXN", yahoo: "USDMXN=X", basePrice: 17.124, precision: 4, volatility: 18e-4 },
+  { id: "usd-zar", symbol: "USD/ZAR", name: "US Dollar / South African Rand", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09A6\u0995\u09CD\u09B7\u09BF\u09A3 \u0986\u09AB\u09CD\u09B0\u09BF\u0995\u09BE\u09A8 \u09B0\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1", category: "forex", twelveData: "USD/ZAR", yahoo: "USDZAR=X", basePrice: 18.642, precision: 4, volatility: 22e-4 },
+  { id: "usd-try", symbol: "USD/TRY", name: "US Dollar / Turkish Lira", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09A4\u09C1\u09B0\u09CD\u0995\u09BF \u09B2\u09BF\u09B0\u09BE", category: "forex", twelveData: "USD/TRY", yahoo: "USDTRY=X", basePrice: 32.418, precision: 4, volatility: 28e-4 },
+  { id: "xau-usd", symbol: "XAU/USD", name: "Gold", nameBn: "\u09B8\u09CD\u09AC\u09B0\u09CD\u09A3 (\u0997\u09CB\u09B2\u09CD\u09A1)", category: "forex", twelveData: "XAU/USD", yahoo: "XAUUSD=X", basePrice: 2385.4, precision: 2, volatility: 22e-4 },
+  { id: "xag-usd", symbol: "XAG/USD", name: "Silver", nameBn: "\u09B0\u09C2\u09AA\u09BE (\u09B8\u09BF\u09B2\u09AD\u09BE\u09B0)", category: "forex", twelveData: "XAG/USD", yahoo: "XAGUSD=X", basePrice: 28.142, precision: 3, volatility: 32e-4 }
 ];
 var SCAN_ASSET_IDS = ["btc-usdt", "eth-usdt", "sol-usdt", "eur-usd", "gbp-usd", "usd-jpy", "xau-usd"];
 var TIMEFRAMES = {
@@ -839,7 +839,7 @@ var HTF_MAP = {
 };
 var CANDLE_COUNT = 300;
 var CHART_CANDLES = 180;
-var CACHE_TTL_MS = 3 * 6e4;
+var CACHE_TTL_MS = 6e4;
 var FORCE_MIN_AGE_MS = 3e4;
 function hashSeed(str) {
   let h = 2166136261;
@@ -863,16 +863,24 @@ function round(value, precision) {
   const f = Math.pow(10, precision);
   return Math.round(value * f) / f;
 }
-async function fetchWithTimeout(url, timeoutMs) {
+var MARKET_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+async function fetchWithTimeout(url, timeoutMs, headers) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { signal: controller.signal });
+    return await fetch(url, { signal: controller.signal, headers });
   } finally {
     clearTimeout(timer);
   }
 }
-var liveFetchBlockedUntil = 0;
+var PROVIDER_BACKOFF_MS = 6e4;
+var providerBlockedUntil = { binance: 0, twelvedata: 0, yahoo: 0 };
+function providerBlocked(name) {
+  return Date.now() < (providerBlockedUntil[name] ?? 0);
+}
+function blockProvider(name) {
+  providerBlockedUntil[name] = Date.now() + PROVIDER_BACKOFF_MS;
+}
 var TD_CREDIT_BUDGET = 7;
 var tdCreditWindowStart = 0;
 var tdCreditsUsed = 0;
@@ -890,39 +898,64 @@ function tdConsumeCredits(n) {
 }
 async function prewarmForexCache(assets, tfKey) {
   const twelveKey = process.env.TWELVE_DATA_API_KEY;
-  if (!twelveKey || Date.now() < liveFetchBlockedUntil) return;
-  const tf = TIMEFRAMES[tfKey];
   const needed = assets.filter((a) => {
-    if (!a.twelveData) return false;
     const hit = candleCache.get(`${a.id}|${tfKey}`);
     return !(hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS);
   });
   if (needed.length === 0) return;
-  const budget = tdRemainingCredits();
-  if (budget <= 0) return;
-  const batch = needed.slice(0, budget);
-  const symbols = batch.map((a) => a.twelveData).join(",");
-  try {
-    const res = await fetchWithTimeout(
-      `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
-      8e3
-    );
-    if (res.ok) {
-      const json = await res.json();
-      tdConsumeCredits(batch.length);
-      for (const a of batch) {
-        const sym = a.twelveData;
-        const node = batch.length === 1 ? json : json?.[sym];
-        const parsed = parseTwelveData(node);
-        if (parsed) {
-          candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: "live" }, at: Date.now() });
+  if (twelveKey && !providerBlocked("twelvedata")) {
+    const batch = needed.filter((a) => a.twelveData).slice(0, tdRemainingCredits());
+    if (batch.length > 0) {
+      const tf = TIMEFRAMES[tfKey];
+      const symbols = batch.map((a) => a.twelveData).join(",");
+      try {
+        const res = await fetchWithTimeout(
+          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+          8e3
+        );
+        if (res.ok) {
+          const json = await res.json();
+          tdConsumeCredits(batch.length);
+          let any = false;
+          for (const a of batch) {
+            const sym = a.twelveData;
+            const node = batch.length === 1 ? json : json?.[sym];
+            const parsed = parseTwelveData(node);
+            if (parsed) {
+              candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: "live", note: "twelvedata" }, at: Date.now() });
+              any = true;
+            }
+          }
+          if (any) return;
         }
+      } catch {
       }
-      return;
+      blockProvider("twelvedata");
     }
-  } catch {
   }
-  liveFetchBlockedUntil = Date.now() + 6e4;
+  await prewarmYahooCache(needed, tfKey);
+}
+async function prewarmYahooCache(assets, tfKey) {
+  if (providerBlocked("yahoo")) return;
+  const needed = assets.filter((a) => {
+    if (!a.yahoo) return false;
+    const hit = candleCache.get(`${a.id}|${tfKey}`);
+    return !(hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS);
+  });
+  if (needed.length === 0) return;
+  const CONCURRENCY = 6;
+  for (let i = 0; i < needed.length; i += CONCURRENCY) {
+    const chunk = needed.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (a) => {
+        const parsed = await fetchYahooCandles(a, tfKey);
+        if (parsed) {
+          candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: "live", note: "yahoo" }, at: Date.now() });
+        }
+      })
+    );
+    if (providerBlocked("yahoo")) return;
+  }
 }
 function sanitizeCandles(candles) {
   const valid = candles.filter(
@@ -1147,6 +1180,70 @@ function parseTwelveData(json) {
   candles.sort((a, b) => a.time - b.time);
   return candles.length >= 60 ? candles : null;
 }
+var YAHOO_TF = {
+  "5m": { interval: "5m", range: "5d" },
+  "15m": { interval: "15m", range: "1mo" },
+  "1h": { interval: "60m", range: "1mo" },
+  "4h": { interval: "60m", range: "3mo", aggregate: true },
+  "1d": { interval: "1d", range: "2y" },
+  "1w": { interval: "1wk", range: "max" }
+};
+function aggregateToTimeframe(candles, tfMs) {
+  const buckets = /* @__PURE__ */ new Map();
+  for (const c of candles) {
+    const bucket = Math.floor(c.time / tfMs) * tfMs;
+    const existing = buckets.get(bucket);
+    if (!existing) {
+      buckets.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
+    } else {
+      existing.high = Math.max(existing.high, c.high);
+      existing.low = Math.min(existing.low, c.low);
+      existing.close = c.close;
+      existing.volume += c.volume;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.time - b.time);
+}
+function parseYahooChart(json, targetTfMs) {
+  const result = json?.chart?.result?.[0];
+  const ts = result?.timestamp;
+  const quote = result?.indicators?.quote?.[0];
+  if (!Array.isArray(ts) || !quote) return null;
+  const candles = [];
+  for (let i = 0; i < ts.length; i++) {
+    const time = Number(ts[i]) * 1e3;
+    const open = Number(quote.open?.[i]);
+    const high = Number(quote.high?.[i]);
+    const low = Number(quote.low?.[i]);
+    const close = Number(quote.close?.[i]);
+    const volume = Number(quote.volume?.[i]) || 0;
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume });
+  }
+  candles.sort((a, b) => a.time - b.time);
+  let out = targetTfMs ? aggregateToTimeframe(candles, targetTfMs) : candles;
+  out = out.slice(-CANDLE_COUNT);
+  return out.length >= 60 ? out : null;
+}
+async function fetchYahooCandles(asset, tfKey) {
+  if (!asset.yahoo || providerBlocked("yahoo")) return null;
+  const map = YAHOO_TF[tfKey];
+  if (!map) return null;
+  const hosts = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"];
+  for (const host of hosts) {
+    try {
+      const url = `${host}/v8/finance/chart/${encodeURIComponent(asset.yahoo)}?interval=${map.interval}&range=${map.range}&includePrePost=false`;
+      const res = await fetchWithTimeout(url, 6e3, { "User-Agent": MARKET_UA, Accept: "application/json" });
+      if (res.ok) {
+        const parsed = parseYahooChart(await res.json(), map.aggregate ? TIMEFRAMES[tfKey].ms : void 0);
+        if (parsed) return parsed;
+      }
+    } catch {
+    }
+  }
+  blockProvider("yahoo");
+  return null;
+}
 function simulateCandles(asset, tfKey) {
   const tf = TIMEFRAMES[tfKey];
   const bucket = Math.floor(Date.now() / (5 * 6e4));
@@ -1178,7 +1275,7 @@ function simulateCandles(asset, tfKey) {
   return candles;
 }
 var candleCache = /* @__PURE__ */ new Map();
-var CANDLE_CACHE_TTL_MS = 6e4;
+var CANDLE_CACHE_TTL_MS = 3e4;
 async function fetchCandles(asset, tfKey) {
   const key = `${asset.id}|${tfKey}`;
   const hit = candleCache.get(key);
@@ -1194,10 +1291,7 @@ function cachedCandlesOnly(asset, tfKey) {
 }
 async function fetchCandlesLive(asset, tfKey) {
   const tf = TIMEFRAMES[tfKey];
-  if (Date.now() < liveFetchBlockedUntil) {
-    return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "live-unreachable" };
-  }
-  if (asset.category === "crypto" && asset.binance) {
+  if (asset.category === "crypto" && asset.binance && !providerBlocked("binance")) {
     const hosts = ["https://api.binance.com", "https://data-api.binance.vision"];
     for (const host of hosts) {
       try {
@@ -1207,34 +1301,34 @@ async function fetchCandlesLive(asset, tfKey) {
         );
         if (res.ok) {
           const parsed = parseBinanceKlines(await res.json());
-          if (parsed) return { candles: parsed, dataSource: "live" };
+          if (parsed) return { candles: parsed, dataSource: "live", note: "binance" };
         }
       } catch {
       }
     }
-    liveFetchBlockedUntil = Date.now() + 10 * 6e4;
-    return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "live-unreachable" };
+    blockProvider("binance");
   }
   const twelveKey = process.env.TWELVE_DATA_API_KEY;
-  if (asset.twelveData && twelveKey) {
-    if (tdRemainingCredits() <= 0) {
-      return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "rate-limited" };
-    }
-    tdConsumeCredits(1);
-    try {
-      const res = await fetchWithTimeout(
-        `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
-        6e3
-      );
-      if (res.ok) {
-        const parsed = parseTwelveData(await res.json());
-        if (parsed) return { candles: parsed, dataSource: "live" };
+  if (asset.category === "forex" && asset.twelveData && twelveKey && !providerBlocked("twelvedata")) {
+    if (tdRemainingCredits() > 0) {
+      tdConsumeCredits(1);
+      try {
+        const res = await fetchWithTimeout(
+          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+          6e3
+        );
+        if (res.ok) {
+          const parsed = parseTwelveData(await res.json());
+          if (parsed) return { candles: parsed, dataSource: "live", note: "twelvedata" };
+        }
+      } catch {
       }
-    } catch {
+      blockProvider("twelvedata");
     }
-    return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "live-unreachable" };
   }
-  return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "forex-key-missing" };
+  const yahoo = await fetchYahooCandles(asset, tfKey);
+  if (yahoo) return { candles: yahoo, dataSource: "live", note: "yahoo" };
+  return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "live-unreachable" };
 }
 function last(arr) {
   for (let i = arr.length - 1; i >= 0; i--) {
@@ -1916,6 +2010,25 @@ function aiNumbersAllowed(text, snap, fallback) {
   }
   return true;
 }
+var AI_REVIEW_TTL_MS = 10 * 6e4;
+var aiReviewCache = /* @__PURE__ */ new Map();
+function applyAiReview(parsed, fallback) {
+  const conf = CONF_RANK[parsed.confidence] < CONF_RANK[fallback.confidence] ? parsed.confidence : fallback.confidence;
+  let plainBn = fallback.plainBn;
+  let plainEn = fallback.plainEn;
+  if (conf !== fallback.confidence) {
+    plainEn = plainEn.replace(`, ${fallback.confidence} confidence)`, `, ${conf} confidence)`);
+    plainBn = plainBn.replace(`\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[fallback.confidence]})`, `\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[conf]})`);
+  }
+  return {
+    ...fallback,
+    confidence: conf,
+    reasonEn: parsed.reasonEn.slice(0, 600),
+    reasonBn: parsed.reasonBn.slice(0, 600),
+    plainBn,
+    plainEn
+  };
+}
 function validAiReview(s, snap, fallback) {
   if (!s || !["BUY", "SELL", "NEUTRAL"].includes(s.signal)) return false;
   if (s.signal !== fallback.signal) return false;
@@ -1938,6 +2051,11 @@ function validAiReview(s, snap, fallback) {
 async function geminiSuggestion(asset, tfKey, snap, candles, fallback) {
   const client = getGeminiClient();
   if (!client) return { suggestion: fallback, engine: "rules" };
+  const reviewKey = `${asset.id}|${tfKey}|${fallback.signal}|${fallback.confidence}`;
+  const cachedReview = aiReviewCache.get(reviewKey);
+  if (cachedReview && Date.now() - cachedReview.at < AI_REVIEW_TTL_MS && validAiReview(cachedReview.review, snap, fallback)) {
+    return { suggestion: applyAiReview(cachedReview.review, fallback), engine: "gemini" };
+  }
   const p = asset.precision;
   const okCount = fallback.checks.filter((c) => c.ok).length;
   const decisionBlock = fallback.signal === "NEUTRAL" ? `Signal: NEUTRAL (no trade \u2014 wait)
@@ -2002,22 +2120,8 @@ Return ONLY JSON:
     if (text) {
       const parsed = JSON.parse(text);
       if (validAiReview(parsed, snap, fallback)) {
-        const conf = CONF_RANK[parsed.confidence] < CONF_RANK[fallback.confidence] ? parsed.confidence : fallback.confidence;
-        let plainBn = fallback.plainBn;
-        let plainEn = fallback.plainEn;
-        if (conf !== fallback.confidence) {
-          plainEn = plainEn.replace(`, ${fallback.confidence} confidence)`, `, ${conf} confidence)`);
-          plainBn = plainBn.replace(`\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[fallback.confidence]})`, `\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[conf]})`);
-        }
-        const clean = {
-          ...fallback,
-          confidence: conf,
-          reasonEn: parsed.reasonEn.slice(0, 600),
-          reasonBn: parsed.reasonBn.slice(0, 600),
-          plainBn,
-          plainEn
-        };
-        return { suggestion: clean, engine: "gemini" };
+        aiReviewCache.set(reviewKey, { review: parsed, at: Date.now() });
+        return { suggestion: applyAiReview(parsed, fallback), engine: "gemini" };
       }
     }
   } catch {
@@ -2340,7 +2444,9 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
       timeframes: Object.keys(TIMEFRAMES).filter((t) => t !== "1w"),
       scanAssets: SCAN_ASSET_IDS,
       aiEnabled: Boolean(getGeminiClient()),
-      forexLiveEnabled: Boolean(process.env.TWELVE_DATA_API_KEY)
+      // Forex/metals are live out-of-the-box via keyless Yahoo Finance;
+      // TWELVE_DATA_API_KEY is an optional quality upgrade, not a requirement.
+      forexLiveEnabled: true
     });
   });
   app2.get("/api/analysis/analyze", requireAnalysisAdmin, async (req, res) => {

@@ -38,10 +38,15 @@ define('TB_MIN_PW', 8);
 define('TB_MAX_PW', 200);
 define('TB_COOKIE', 'tb_analysis_sess');
 define('TB_DEFAULT_PW', 'Tradebd@2026');
-define('TB_CANDLE_CACHE_TTL', 60000);
+define('TB_CANDLE_CACHE_TTL', 30000);
 define('TB_TD_CREDIT_BUDGET', 7);
-define('TB_ANALYSIS_CACHE_TTL', 180000);
+// Short analysis cache so prices track the live market closely; the AI
+// explanation is cached separately per decision so this does not multiply
+// Gemini calls (mirrors Node CACHE_TTL_MS / AI_REVIEW_TTL_MS).
+define('TB_ANALYSIS_CACHE_TTL', 60000);
+define('TB_AI_REVIEW_TTL', 600000);
 define('TB_FORCE_MIN_AGE', 30000);
+define('TB_MARKET_UA', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36');
 define('TB_CHART_CANDLES', 180);
 
 /* ------------------------------------------------------------------ */
@@ -257,7 +262,7 @@ function tb_guard_prune(&$guard) {
 /* HTTP transport (curl when available; graceful fallback)             */
 /* ------------------------------------------------------------------ */
 
-function tb_http_get($url, $timeoutSec) {
+function tb_http_get($url, $timeoutSec, $userAgent = null) {
     if (function_exists('curl_init')) {
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -265,12 +270,15 @@ function tb_http_get($url, $timeoutSec) {
         curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSec);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeoutSec);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        if ($userAgent !== null) curl_setopt($ch, CURLOPT_USERAGENT, $userAgent);
         $body = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
         return ($body !== false && $code >= 200 && $code < 300) ? $body : null;
     }
-    $ctx = stream_context_create(['http' => ['timeout' => $timeoutSec, 'ignore_errors' => true]]);
+    $http = ['timeout' => $timeoutSec, 'ignore_errors' => true];
+    if ($userAgent !== null) $http['header'] = 'User-Agent: ' . $userAgent . "\r\n";
+    $ctx = stream_context_create(['http' => $http]);
     $body = @file_get_contents($url, false, $ctx);
     if ($body === false) return null;
     if (isset($http_response_header[0]) && strpos($http_response_header[0], '200') === false) return null;
@@ -305,14 +313,24 @@ function tb_http_post_json($url, $headers, $bodyArray, $timeoutSec) {
 function &tb_cache($cacheFile) {
     static $loaded = null;
     if ($loaded === null) {
-        $loaded = tb_store_load($cacheFile, ['candles' => [], 'analysis' => [], 'liveBlockedUntil' => 0, 'tdWindowStart' => 0, 'tdCreditsUsed' => 0]);
+        $loaded = tb_store_load($cacheFile, ['candles' => [], 'analysis' => [], 'providerBlocked' => [], 'aiReviews' => [], 'tdWindowStart' => 0, 'tdCreditsUsed' => 0]);
         if (!isset($loaded['candles'])) $loaded['candles'] = [];
         if (!isset($loaded['analysis'])) $loaded['analysis'] = [];
-        if (!isset($loaded['liveBlockedUntil'])) $loaded['liveBlockedUntil'] = 0;
+        if (!isset($loaded['providerBlocked']) || !is_array($loaded['providerBlocked'])) $loaded['providerBlocked'] = [];
+        if (!isset($loaded['aiReviews']) || !is_array($loaded['aiReviews'])) $loaded['aiReviews'] = [];
         if (!isset($loaded['tdWindowStart'])) $loaded['tdWindowStart'] = 0;
         if (!isset($loaded['tdCreditsUsed'])) $loaded['tdCreditsUsed'] = 0;
     }
     return $loaded;
+}
+
+/* Per-provider circuit breakers (mirrors Node providerBlockedUntil). A failure
+ * of ONE provider only backs off that provider for 60s — never the others. */
+function tb_provider_blocked(&$cache, $name) {
+    return tb_now_ms() < (isset($cache['providerBlocked'][$name]) ? $cache['providerBlocked'][$name] : 0);
+}
+function tb_block_provider(&$cache, $name) {
+    $cache['providerBlocked'][$name] = tb_now_ms() + 60000;
 }
 
 function tb_cache_save($cacheFile) {
@@ -320,6 +338,7 @@ function tb_cache_save($cacheFile) {
     $now = tb_now_ms();
     foreach ($cache['candles'] as $k => $v) { if ($now - $v['at'] > TB_CANDLE_CACHE_TTL) unset($cache['candles'][$k]); }
     foreach ($cache['analysis'] as $k => $v) { if ($now - $v['at'] > TB_ANALYSIS_CACHE_TTL) unset($cache['analysis'][$k]); }
+    foreach ($cache['aiReviews'] as $k => $v) { if ($now - $v['at'] > TB_AI_REVIEW_TTL) unset($cache['aiReviews'][$k]); }
     tb_store_save($cacheFile, $cache);
 }
 
@@ -367,40 +386,87 @@ function tb_td_consume(&$cache, $n) {
     $cache['tdCreditsUsed'] += $n;
 }
 
-/* Batch-fetch forex symbols in ONE request (credit-budget aware), warming cache. */
+/* Keyless live candles from Yahoo Finance (forex/metals primary, crypto fallback). */
+function tb_fetch_yahoo($asset, $tfKey, &$cache) {
+    if (!isset($asset['yahoo']) || tb_provider_blocked($cache, 'yahoo')) return null;
+    $map = tb_yahoo_tf();
+    if (!isset($map[$tfKey])) return null;
+    $m = $map[$tfKey];
+    $tfs = tb_timeframes();
+    $hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+    foreach ($hosts as $host) {
+        $url = $host . '/v8/finance/chart/' . rawurlencode($asset['yahoo']) . '?interval=' . $m['interval'] . '&range=' . $m['range'] . '&includePrePost=false';
+        $raw = tb_http_get($url, 6, TB_MARKET_UA);
+        if ($raw !== null) {
+            $parsed = tb_parse_yahoo($raw, !empty($m['aggregate']) ? $tfs[$tfKey]['ms'] : null);
+            if ($parsed) return $parsed;
+        }
+    }
+    tb_block_provider($cache, 'yahoo');
+    return null;
+}
+
+/* Warm the candle cache from Yahoo for several assets (keyless). */
+function tb_prewarm_yahoo($assets, $tfKey, $cacheFile) {
+    $cache = &tb_cache($cacheFile);
+    if (tb_provider_blocked($cache, 'yahoo')) return;
+    $now = tb_now_ms();
+    foreach ($assets as $a) {
+        if (!isset($a['yahoo'])) continue;
+        $key = $a['id'] . '|' . $tfKey;
+        if (isset($cache['candles'][$key]) && $now - $cache['candles'][$key]['at'] < TB_CANDLE_CACHE_TTL) continue;
+        $parsed = tb_fetch_yahoo($a, $tfKey, $cache);
+        if ($parsed) {
+            $cache['candles'][$key] = ['result' => ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'yahoo'], 'at' => tb_now_ms()];
+        }
+        if (tb_provider_blocked($cache, 'yahoo')) return; // stop early once Yahoo backs off
+    }
+}
+
+/* Batch-fetch forex symbols in ONE Twelve Data request when a key exists,
+ * otherwise (or on failure) warm the cache from keyless Yahoo Finance. */
 function tb_prewarm_forex($assets, $tfKey, $cacheFile) {
-    $twelveKey = tb_env('TWELVE_DATA_API_KEY');
-    if (!$twelveKey) return;
     $cache = &tb_cache($cacheFile);
     $now = tb_now_ms();
-    if ($now < $cache['liveBlockedUntil']) return;
-    $tfs = tb_timeframes();
-    $tf = $tfs[$tfKey];
     $needed = [];
     foreach ($assets as $a) {
-        if (!isset($a['twelveData'])) continue;
         $key = $a['id'] . '|' . $tfKey;
         if (isset($cache['candles'][$key]) && $now - $cache['candles'][$key]['at'] < TB_CANDLE_CACHE_TTL) continue;
         $needed[] = $a;
     }
     if (count($needed) === 0) return;
-    $budget = tb_td_remaining($cache);
-    if ($budget <= 0) return;
-    $batch = array_slice($needed, 0, $budget);
-    $symbols = implode(',', array_map(function ($a) { return $a['twelveData']; }, $batch));
-    $raw = tb_http_get('https://api.twelvedata.com/time_series?symbol=' . rawurlencode($symbols) . '&interval=' . $tf['twelveData'] . '&outputsize=300&apikey=' . rawurlencode($twelveKey), 8);
-    if ($raw === null) { $cache['liveBlockedUntil'] = $now + 60000; return; }
-    $json = json_decode($raw, true);
-    if (!is_array($json)) { $cache['liveBlockedUntil'] = $now + 60000; return; }
-    tb_td_consume($cache, count($batch));
-    foreach ($batch as $a) {
-        $sym = $a['twelveData'];
-        $node = count($batch) === 1 ? $json : (isset($json[$sym]) ? $json[$sym] : null);
-        $parsed = $node !== null ? tb_parse_twelvedata(json_encode($node)) : null;
-        if ($parsed) {
-            $cache['candles'][$a['id'] . '|' . $tfKey] = ['result' => ['candles' => $parsed, 'dataSource' => 'live'], 'at' => tb_now_ms()];
+
+    $twelveKey = tb_env('TWELVE_DATA_API_KEY');
+    if ($twelveKey && !tb_provider_blocked($cache, 'twelvedata')) {
+        $batch = [];
+        foreach ($needed as $a) { if (isset($a['twelveData'])) $batch[] = $a; }
+        $batch = array_slice($batch, 0, tb_td_remaining($cache));
+        if (count($batch) > 0) {
+            $tfs = tb_timeframes();
+            $tf = $tfs[$tfKey];
+            $symbols = implode(',', array_map(function ($a) { return $a['twelveData']; }, $batch));
+            $raw = tb_http_get('https://api.twelvedata.com/time_series?symbol=' . rawurlencode($symbols) . '&interval=' . $tf['twelveData'] . '&outputsize=300&apikey=' . rawurlencode($twelveKey), 8);
+            $json = $raw !== null ? json_decode($raw, true) : null;
+            if (is_array($json)) {
+                tb_td_consume($cache, count($batch));
+                $any = false;
+                foreach ($batch as $a) {
+                    $sym = $a['twelveData'];
+                    $node = count($batch) === 1 ? $json : (isset($json[$sym]) ? $json[$sym] : null);
+                    $parsed = $node !== null ? tb_parse_twelvedata(json_encode($node)) : null;
+                    if ($parsed) {
+                        $cache['candles'][$a['id'] . '|' . $tfKey] = ['result' => ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'twelvedata'], 'at' => tb_now_ms()];
+                        $any = true;
+                    }
+                }
+                if ($any) return;
+            }
+            tb_block_provider($cache, 'twelvedata');
         }
     }
+
+    // Keyless fallback: Yahoo covers every forex pair + metals without a key.
+    tb_prewarm_yahoo($needed, $tfKey, $cacheFile);
 }
 
 function tb_fetch_candles($asset, $tfKey, $cacheFile) {
@@ -414,38 +480,42 @@ function tb_fetch_candles($asset, $tfKey, $cacheFile) {
     $tf = $tfs[$tfKey];
     $result = null;
 
-    if ($now < $cache['liveBlockedUntil']) {
-        $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'live-unreachable'];
-    } elseif ($asset['category'] === 'crypto' && isset($asset['binance'])) {
+    // Crypto: Binance public klines (keyless), mirror fallback. A Binance
+    // outage only backs off Binance — Yahoo still serves live crypto.
+    if ($asset['category'] === 'crypto' && isset($asset['binance']) && !tb_provider_blocked($cache, 'binance')) {
         $hosts = ['https://api.binance.com', 'https://data-api.binance.vision'];
         foreach ($hosts as $host) {
             $raw = tb_http_get($host . '/api/v3/klines?symbol=' . $asset['binance'] . '&interval=' . $tf['binance'] . '&limit=300', 5);
             if ($raw !== null) {
                 $parsed = tb_parse_binance($raw);
-                if ($parsed) { $result = ['candles' => $parsed, 'dataSource' => 'live']; break; }
+                if ($parsed) { $result = ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'binance']; break; }
             }
         }
-        if ($result === null) {
-            $cache['liveBlockedUntil'] = $now + 600000;
-            $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'live-unreachable'];
-        }
-    } else {
+        if ($result === null) tb_block_provider($cache, 'binance');
+    }
+
+    // Forex/metals: Twelve Data first when a key is configured.
+    if ($result === null && $asset['category'] === 'forex' && isset($asset['twelveData']) && !tb_provider_blocked($cache, 'twelvedata')) {
         $twelveKey = tb_env('TWELVE_DATA_API_KEY');
-        if (isset($asset['twelveData']) && $twelveKey) {
-            if (tb_td_remaining($cache) <= 0) {
-                $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'rate-limited'];
-                $cache['candles'][$key] = ['result' => $result, 'at' => tb_now_ms()];
-                return $result;
-            }
+        if ($twelveKey && tb_td_remaining($cache) > 0) {
             tb_td_consume($cache, 1);
             $raw = tb_http_get('https://api.twelvedata.com/time_series?symbol=' . rawurlencode($asset['twelveData']) . '&interval=' . $tf['twelveData'] . '&outputsize=300&apikey=' . rawurlencode($twelveKey), 6);
             $parsed = $raw !== null ? tb_parse_twelvedata($raw) : null;
-            $result = $parsed
-                ? ['candles' => $parsed, 'dataSource' => 'live']
-                : ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'live-unreachable'];
-        } else {
-            $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'forex-key-missing'];
+            if ($parsed) $result = ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'twelvedata'];
+            else tb_block_provider($cache, 'twelvedata');
         }
+        // Out of credits / no key → Yahoo below (no forced simulation).
+    }
+
+    // Keyless Yahoo Finance: live forex, metals AND crypto fallback.
+    if ($result === null) {
+        $yahoo = tb_fetch_yahoo($asset, $tfKey, $cache);
+        if ($yahoo) $result = ['candles' => $yahoo, 'dataSource' => 'live', 'note' => 'yahoo'];
+    }
+
+    // Every live source failed/backed off → clearly-labelled simulated fallback.
+    if ($result === null) {
+        $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'live-unreachable'];
     }
 
     $result['candles'] = tb_sanitize_candles($result['candles']);
@@ -543,7 +613,13 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
     $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
     $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx);
     $geminiKey = tb_env('GEMINI_API_KEY');
-    $refined = tb_gemini_refine($asset, $tfKey, $snapshot, $allCandles, $fallback, $geminiKey ? $geminiKey : null, 'tb_http_post_json');
+    $cache = &tb_cache($cacheFile);
+    $reviewKey = $asset['id'] . '|' . $tfKey . '|' . $fallback['signal'] . '|' . $fallback['confidence'];
+    $cachedReview = isset($cache['aiReviews'][$reviewKey]) ? $cache['aiReviews'][$reviewKey] : null;
+    $refined = tb_gemini_refine($asset, $tfKey, $snapshot, $allCandles, $fallback, $geminiKey ? $geminiKey : null, 'tb_http_post_json', $cachedReview);
+    if (!empty($refined['review'])) {
+        $cache['aiReviews'][$reviewKey] = ['review' => $refined['review'], 'at' => tb_now_ms()];
+    }
     $suggestion = $refined['suggestion'];
     $engine = $refined['engine'];
     if ($engine === 'gemini') {
@@ -794,7 +870,9 @@ if ($route === '/assets' && $method === 'GET') {
         'timeframes' => ['5m', '15m', '1h', '4h', '1d'],
         'scanAssets' => tb_scan_asset_ids(),
         'aiEnabled' => (bool) tb_env('GEMINI_API_KEY'),
-        'forexLiveEnabled' => (bool) tb_env('TWELVE_DATA_API_KEY'),
+        // Forex/metals are live out-of-the-box via keyless Yahoo Finance;
+        // TWELVE_DATA_API_KEY is an optional quality upgrade, not a requirement.
+        'forexLiveEnabled' => true,
     ]);
 }
 
