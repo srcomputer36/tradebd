@@ -218,8 +218,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Clear background (warm dark #14110c)
-    ctx.fillStyle = '#14110c';
+    // Clear background (solid deep black #000000)
+    ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, width, height);
 
     if (candles.length === 0) return;
@@ -289,7 +289,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
     // 1. Draw horizontal price grid & right-axis labels
     const gridSteps = 5;
-    ctx.strokeStyle = 'rgba(240, 235, 224, 0.08)';
+    ctx.strokeStyle = 'rgba(240, 240, 240, 0.08)';
     ctx.lineWidth = 1;
     ctx.fillStyle = '#d8d0c0';
     ctx.font = '600 10px "JetBrains Mono", monospace';
@@ -309,7 +309,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
     // Subtle right price axis vertical separator line
     ctx.beginPath();
-    ctx.strokeStyle = 'rgba(240, 235, 224, 0.14)';
+    ctx.strokeStyle = 'rgba(240, 240, 240, 0.14)';
     ctx.moveTo(chartWidth, 0);
     ctx.lineTo(chartWidth, height);
     ctx.stroke();
@@ -509,7 +509,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
     // 8. Render Sub-Chart: RSI (14)
     if (hasRSI && subHeight > 20) {
-      ctx.strokeStyle = 'rgba(240, 235, 224, 0.12)';
+      ctx.strokeStyle = 'rgba(240, 240, 240, 0.12)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, subTop - 5);
@@ -587,7 +587,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       const x = globalIdxToX(g);
       if (x < 25 || x > chartWidth - 25) continue;
       ctx.beginPath();
-      ctx.strokeStyle = 'rgba(240, 235, 224, 0.06)';
+      ctx.strokeStyle = 'rgba(240, 240, 240, 0.06)';
       ctx.lineWidth = 1;
       ctx.moveTo(x, 0);
       ctx.lineTo(x, mainHeight);
@@ -630,7 +630,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       const hy = hoverCoord.y;
 
       if (hx >= 0 && hx <= chartWidth) {
-        ctx.strokeStyle = 'rgba(240, 235, 224, 0.35)';
+        ctx.strokeStyle = 'rgba(240, 240, 240, 0.35)';
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
@@ -646,7 +646,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
           const cursorPrice =
             minPrice + ((mainHeight - 15 - hy) / (mainHeight - 30)) * priceRange;
-          ctx.fillStyle = '#2e2820';
+          ctx.fillStyle = '#1a1a1a';
           ctx.fillRect(chartWidth + 2, hy - 9, rightPriceBarWidth - 4, 18);
           ctx.fillStyle = '#f8f4ec';
           ctx.font = 'bold 10px "JetBrains Mono", monospace';
@@ -664,9 +664,9 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         const candleColor =
           cDiff >= 0 ? ('#2e8b57') : '#c0405a';
 
-        ctx.fillStyle = '#26211a';
+        ctx.fillStyle = '#121212';
         ctx.fillRect(6, 6, Math.min(width - 100, 480), 22);
-        ctx.strokeStyle = 'rgba(240, 235, 224, 0.2)';
+        ctx.strokeStyle = 'rgba(240, 240, 240, 0.2)';
         ctx.strokeRect(6, 6, Math.min(width - 100, 480), 22);
 
         const labelColor = '#b8b0a0';

@@ -13,10 +13,10 @@ interface AnalysisChartProps {
   fib?: FibInfo | null;
 }
 
-// Warm dark-theme palette — readable on a dark canvas.
+// Solid deep-black palette — readable on a black canvas.
 const COLORS = {
-  bg: '#14110c',
-  grid: 'rgba(240, 235, 224, 0.08)',
+  bg: '#000000',
+  grid: 'rgba(240, 240, 240, 0.08)',
   axisText: '#d8d0c0',
   up: '#3fa06a',
   down: '#d16070',
@@ -297,6 +297,37 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         if (suggestion.stopLoss !== null) hLine(suggestion.stopLoss, COLORS.sl, 'SL');
         if (suggestion.takeProfit1 !== null) hLine(suggestion.takeProfit1, COLORS.tp, 'TP1');
         if (suggestion.takeProfit2 !== null) hLine(suggestion.takeProfit2, COLORS.tp, 'TP2', [2, 4]);
+      }
+
+      // ---- live last-price line + axis tag (moves with every tick)
+      {
+        const lc = candles[n - 1];
+        const lp = lc.close;
+        if (lp >= pMin && lp <= pMax) {
+          const y = yPrice(lp);
+          const col = lc.close >= lc.open ? COLORS.up : COLORS.down;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.moveTo(8, y);
+          ctx.lineTo(8 + plotW, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const tag = fmt(lp, precision);
+          ctx.font = 'bold 9px "JetBrains Mono", ui-monospace, monospace';
+          const tw = Math.min(ctx.measureText(tag).width + 8, padRight - 4);
+          ctx.fillStyle = col;
+          ctx.fillRect(8 + plotW + 2, y - 8, tw, 16);
+          ctx.fillStyle = '#000000';
+          ctx.textAlign = 'left';
+          ctx.fillText(tag, 8 + plotW + 6, y);
+          // glowing dot on the forming candle
+          ctx.beginPath();
+          ctx.arc(xAt(n - 1), y, 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = col;
+          ctx.fill();
+        }
       }
 
       // ---- RSI pane

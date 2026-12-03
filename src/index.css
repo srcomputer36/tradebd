@@ -5,11 +5,11 @@
 
 @layer base {
   * {
-    border-color: rgba(240, 235, 224, 0.1);
+    border-color: rgba(240, 240, 240, 0.1);
   }
   body {
     font-family: 'Plus Jakarta Sans', 'Hind Siliguri', system-ui, -apple-system, sans-serif;
-    background-color: #14110c;
+    background-color: #000000;
     color: #eae4d8;
   }
 }
@@ -20,14 +20,14 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #14110c;
+  background: #000000;
 }
 ::-webkit-scrollbar-thumb {
-  background: #3d362b;
+  background: #2a2a2a;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4a4234;
+  background: #3a3a3a;
 }
 
 .tabular-numbers {
@@ -38,27 +38,27 @@
 /* ==========================================================================
    DARK THEME (the site's only theme).
    Components use slate/cyan utility names; the rules below map them to the
-   final warm dark palette: surfaces, borders, typography, buttons and diagrams.
+   final solid deep-black palette: surfaces, borders, typography, buttons and diagrams.
    ========================================================================== */
 html.dark-mode {
   color-scheme: dark;
 }
 
 html.dark-mode * {
-  border-color: rgba(240, 235, 224, 0.1);
+  border-color: rgba(240, 240, 240, 0.1);
 }
 
 html.dark-mode body {
-  background-color: #14110c !important;
+  background-color: #000000 !important;
   color: #f8f4ec !important;
   -webkit-font-smoothing: subpixel-antialiased !important;
   -moz-osx-font-smoothing: auto !important;
   text-rendering: optimizeLegibility !important;
 }
 
-/* Warm white surfaces & cohesive text selection */
+/* Near-black surfaces & cohesive text selection */
 html.dark-mode .bg-white {
-  background-color: #1e1a14 !important;
+  background-color: #0a0a0a !important;
 }
 html.dark-mode ::selection {
   background-color: #1d3d3c !important;
@@ -66,13 +66,13 @@ html.dark-mode ::selection {
 }
 
 html.dark-mode ::-webkit-scrollbar-track {
-  background: #14110c;
+  background: #000000;
 }
 html.dark-mode ::-webkit-scrollbar-thumb {
-  background: #3d362b;
+  background: #2a2a2a;
 }
 html.dark-mode ::-webkit-scrollbar-thumb:hover {
-  background: #4a4234;
+  background: #3a3a3a;
 }
 
 /* --------------------------------------------------------------------------
@@ -81,21 +81,21 @@ html.dark-mode ::-webkit-scrollbar-thumb:hover {
 /* Level 0: Outer Application Canvas */
 html.dark-mode .bg-\[\#070b12\],
 html.dark-mode .bg-\[\#070b12\]\/95 {
-  background-color: #14110c !important;
+  background-color: #000000 !important;
 }
 
 /* Level 1: Primary Cards, Sticky Navbar & Global Footer */
 html.dark-mode .bg-\[\#0b0f19\],
 html.dark-mode .bg-\[\#0b0f19\]\/90,
 html.dark-mode .bg-\[\#080c14\] {
-  background-color: #1e1a14 !important;
+  background-color: #0a0a0a !important;
   box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.06), 0 1px 3px 0 rgba(0, 0, 0, 0.04);
 }
 
 html.dark-mode header.bg-\[\#0b0f19\] {
-  background-color: rgba(30, 26, 20, 0.96) !important;
+  background-color: rgba(10, 10, 10, 0.96) !important;
   backdrop-filter: blur(12px);
-  border-bottom-color: #3d362b !important;
+  border-bottom-color: #2a2a2a !important;
   box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.06) !important;
 }
 
@@ -105,7 +105,7 @@ html.dark-mode .bg-\[\#0f172a\]\/70,
 html.dark-mode .bg-\[\#090d16\],
 html.dark-mode .bg-\[\#090d16\]\/95,
 html.dark-mode .bg-\[\#0c121e\] {
-  background-color: #26211a !important;
+  background-color: #121212 !important;
 }
 
 /* Level 3: Inner Sub-containers, Asset Pair Tiles, Stat Boxes & Recessed Panels */
@@ -129,7 +129,7 @@ html.dark-mode .bg-slate-900\/60,
 html.dark-mode .bg-slate-900\/50,
 html.dark-mode .bg-slate-900\/40,
 html.dark-mode .bg-slate-900\/30 {
-  background-color: #26211a !important;
+  background-color: #121212 !important;
 }
 
 /* Preserve Translucent Dim Backdrop for Modals & Sliding Navigation Drawer */
@@ -150,13 +150,13 @@ html.dark-mode .bg-slate-800\/70,
 html.dark-mode .bg-slate-800\/60,
 html.dark-mode .bg-slate-800\/50,
 html.dark-mode .bg-slate-800\/40 {
-  background-color: #2e2820 !important;
+  background-color: #1a1a1a !important;
 }
 
 html.dark-mode .disabled\:bg-slate-800:disabled {
-  background-color: #383026 !important;
+  background-color: #222222 !important;
   color: #bcb3a0 !important;
-  border-color: #3d362b !important;
+  border-color: #2a2a2a !important;
 }
 
 html.dark-mode .disabled\:bg-slate-800:disabled * {
@@ -174,16 +174,16 @@ html.dark-mode .hover\:bg-slate-800\/70:hover,
 html.dark-mode .hover\:bg-slate-800\/60:hover,
 html.dark-mode .hover\:bg-slate-800\/50:hover,
 html.dark-mode .hover\:bg-slate-700:hover {
-  background-color: #383026 !important;
+  background-color: #222222 !important;
 }
 
-/* Warm-dark form inputs, selects, textareas & range sliders — bright solid text */
+/* Deep-black form inputs, selects, textareas & range sliders — bright solid text */
 html.dark-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 html.dark-mode select,
 html.dark-mode textarea {
-  background-color: #1e1a14 !important;
+  background-color: #0a0a0a !important;
   color: #f8f4ec !important;
-  border-color: #4a4234 !important;
+  border-color: #3a3a3a !important;
   font-weight: 500;
 }
 
@@ -203,11 +203,11 @@ html.dark-mode textarea:focus {
 }
 
 html.dark-mode input[type="range"] {
-  background-color: #3d362b !important;
+  background-color: #2a2a2a !important;
   accent-color: #2f9aa6 !important;
 }
 
-/* Soft warm shadows for depth on dark surfaces */
+/* Soft shadows for depth on black surfaces */
 html.dark-mode .shadow-emerald-900,
 html.dark-mode .shadow-emerald-900\/30,
 html.dark-mode .shadow-emerald-950,
@@ -358,17 +358,17 @@ html.dark-mode .border-slate-700\/70,
 html.dark-mode .border-slate-700\/60,
 html.dark-mode .border-slate-700\/50,
 html.dark-mode .border-slate-600 {
-  border-color: #3d362b !important;
+  border-color: #2a2a2a !important;
 }
 
 html.dark-mode .hover\:border-slate-700:hover {
-  border-color: #4a4234 !important;
+  border-color: #3a3a3a !important;
 }
 
 html.dark-mode .divide-slate-800 > :not(:last-child),
 html.dark-mode .divide-slate-800\/80 > :not(:last-child),
 html.dark-mode .divide-slate-800\/60 > :not(:last-child) {
-  border-color: #3d362b !important;
+  border-color: #2a2a2a !important;
 }
 
 html.dark-mode .border-cyan-900,
@@ -449,7 +449,7 @@ html.dark-mode .border-purple-500\/30 {
 }
 
 /* --------------------------------------------------------------------------
-   5. TYPOGRAPHY — HIGH-CONTRAST SOLID TEXT ON WARM-DARK SURFACES
+   5. TYPOGRAPHY — HIGH-CONTRAST SOLID TEXT ON SOLID BLACK SURFACES
    -------------------------------------------------------------------------- */
 /* Primary & Secondary Headings / Key Numbers: Bright Warm White (#f8f4ec) */
 html.dark-mode .text-white,
@@ -481,7 +481,7 @@ html.dark-mode .hover\:text-slate-300:hover {
   color: #f8f4ec !important;
 }
 
-/* Luminous Accent Text — high contrast on warm-dark surfaces */
+/* Luminous Accent Text — high contrast on black surfaces */
 html.dark-mode .text-cyan-200,
 html.dark-mode .text-cyan-300,
 html.dark-mode .text-cyan-400,
@@ -543,12 +543,12 @@ html.dark-mode .text-orange-400 {
 /* --------------------------------------------------------------------------
    6. SOLID ACTION BUTTONS & ACTIVE TABS — DEEP INK ON BRIGHT ACCENTS
    -------------------------------------------------------------------------- */
-/* Solid warm accent buttons with deep-ink (#14110c) bold labels for max contrast */
+/* Solid accent buttons with deep-ink (#000000) bold labels for max contrast */
 html.dark-mode .bg-cyan-400.text-slate-950,
 html.dark-mode .bg-cyan-500.text-slate-950 {
   background-color: #2f9aa6 !important;
   border-color: #238692 !important;
-  color: #14110c !important;
+  color: #000000 !important;
   font-weight: 700 !important;
 }
 
@@ -561,7 +561,7 @@ html.dark-mode .bg-emerald-400.text-slate-950,
 html.dark-mode .bg-emerald-500.text-slate-950 {
   background-color: #3fa06a !important;
   border-color: #2e8b57 !important;
-  color: #14110c !important;
+  color: #000000 !important;
   font-weight: 700 !important;
 }
 
@@ -574,7 +574,7 @@ html.dark-mode .bg-amber-400.text-slate-950,
 html.dark-mode .bg-amber-500.text-slate-950 {
   background-color: #cf9a3a !important;
   border-color: #8f5e0a !important;
-  color: #14110c !important;
+  color: #000000 !important;
   font-weight: 700 !important;
 }
 
@@ -584,7 +584,7 @@ html.dark-mode .bg-amber-500.text-slate-950:hover {
 }
 
 html.dark-mode .bg-slate-700.text-white {
-  background-color: #2e2820 !important;
+  background-color: #1a1a1a !important;
   color: #f8f4ec !important;
   font-weight: 700 !important;
 }
@@ -606,7 +606,7 @@ html.dark-mode .bg-emerald-600.text-white:not(:disabled) *,
 html.dark-mode .bg-cyan-600.text-white:not(:disabled) *,
 html.dark-mode .bg-blue-600.text-white:not(:disabled) *,
 html.dark-mode .bg-purple-600.text-white:not(:disabled) * {
-  color: #14110c !important;
+  color: #000000 !important;
   font-weight: 700 !important;
 }
 
@@ -681,7 +681,7 @@ html.dark-mode .text-rose-700 {
   color: #f5a9b3 !important;
 }
 
-/* ---- Convert leftover light-island panels to warm-dark tints ---- */
+/* ---- Convert leftover light-island panels to dark semantic tints ---- */
 html.dark-mode .bg-emerald-50 {
   background-color: #16301f !important;
 }
@@ -689,21 +689,21 @@ html.dark-mode .border-emerald-200 {
   border-color: #2a5236 !important;
 }
 html.dark-mode .border-slate-200 {
-  border-color: #3d362b !important;
+  border-color: #2a2a2a !important;
 }
 html.dark-mode .bg-white\/80 {
-  background-color: rgba(30, 26, 20, 0.88) !important;
+  background-color: rgba(10, 10, 10, 0.88) !important;
 }
 
-/* ---- Solid warm rose action buttons (deep ink label) ---- */
+/* ---- Solid rose action buttons (deep ink label) ---- */
 html.dark-mode .bg-rose-400.text-slate-950 {
   background-color: #e88290 !important;
   border-color: #d16070 !important;
-  color: #14110c !important;
+  color: #000000 !important;
   font-weight: 700 !important;
 }
 html.dark-mode .bg-rose-400.text-slate-950 * {
-  color: #14110c !important;
+  color: #000000 !important;
 }
 
 /* ---- Hover states for bright accent buttons keep deep-ink labels ---- */
@@ -730,7 +730,7 @@ html.dark-mode .group:hover .group-hover\:bg-emerald-400 {
   background-color: #6cc796 !important;
 }
 html.dark-mode .group:hover .group-hover\:text-slate-950 {
-  color: #14110c !important;
+  color: #000000 !important;
 }
 
 /* Hide Google Translate default top bar & hover tooltips when translating into additional languages */
