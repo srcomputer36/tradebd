@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Tradebd Favicon">
   <rect width="64" height="64" rx="14" fill="#1e1a14" stroke="#3d362b" stroke-width="2" />
   <!-- Bullish & Bearish Candlesticks -->
-  <line x1="18" y1="14" x2="18" y2="50" stroke="#3fa06a" stroke-width="3" stroke-linecap="round" />
-  <rect x="13" y="22" width="10" height="18" rx="2.5" fill="#3fa06a" />
-  <line x1="32" y1="18" x2="32" y2="48" stroke="#d16070" stroke-width="3" stroke-linecap="round" />
-  <rect x="27" y="25" width="10" height="14" rx="2.5" fill="#d16070" />
-  <line x1="46" y1="10" x2="46" y2="44" stroke="#2f9aa6" stroke-width="3" stroke-linecap="round" />
-  <rect x="41" y="16" width="10" height="20" rx="2.5" fill="#2f9aa6" />
+  <line x1="18" y1="14" x2="18" y2="50" stroke="#16a34a" stroke-width="3" stroke-linecap="round" />
+  <rect x="13" y="22" width="10" height="18" rx="2.5" fill="#16a34a" />
+  <line x1="32" y1="18" x2="32" y2="48" stroke="#e11d48" stroke-width="3" stroke-linecap="round" />
+  <rect x="27" y="25" width="10" height="14" rx="2.5" fill="#e11d48" />
+  <line x1="46" y1="10" x2="46" y2="44" stroke="#0891b2" stroke-width="3" stroke-linecap="round" />
+  <rect x="41" y="16" width="10" height="20" rx="2.5" fill="#0891b2" />
 </svg>

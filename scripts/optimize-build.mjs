@@ -70,14 +70,14 @@ const PRERENDER_ROUTES = [
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">Featured Financial Education Articles</h2>
       <ul>
-        <li><a href="https://tradebd.online/blog/forex-trading-bangla-complete-guide" style="color: #93e1ea;">What is Forex Trading &amp; How Beginners Can Start Learning from Scratch</a></li>
-        <li><a href="https://tradebd.online/blog/candlestick-chart-patterns-bangla-guide" style="color: #93e1ea;">Top 7 Bullish &amp; Bearish Candlestick Chart Patterns Every Trader Must Know</a></li>
-        <li><a href="https://tradebd.online/blog/risk-management-lot-size-stop-loss-formula" style="color: #93e1ea;">Stop Loss, Position Sizing &amp; The 1% Risk Management Formula</a></li>
-        <li><a href="https://tradebd.online/blog/best-forex-trading-sessions-bangladesh-time-bst" style="color: #93e1ea;">Forex Trading Sessions in Bangladesh Time (BST UTC+6) &amp; Best Hours to Trade</a></li>
-        <li><a href="https://tradebd.online/blog/support-and-resistance-trading-strategy-bangla" style="color: #93e1ea;">How to Draw Support &amp; Resistance Zones Like Institutional Traders</a></li>
-        <li><a href="https://tradebd.online/blog/rsi-ema-bollinger-bands-indicator-strategy-bangla" style="color: #93e1ea;">How to Combine RSI, EMA 20/50/200 &amp; Bollinger Bands for High-Probability Setups</a></li>
-        <li><a href="https://tradebd.online/blog/crypto-paper-trading-simulator-beginner-guide" style="color: #93e1ea;">Crypto &amp; Bitcoin Paper Trading: Master Trading Without Financial Risk</a></li>
-        <li><a href="https://tradebd.online/blog/trading-psychology-fomo-revenge-trading-control" style="color: #93e1ea;">Trading Psychology: 10 Golden Rules to Conquer FOMO &amp; Revenge Trading</a></li>
+        <li><a href="https://tradebd.online/blog/forex-trading-bangla-complete-guide" style="color: #06b6d4;">What is Forex Trading &amp; How Beginners Can Start Learning from Scratch</a></li>
+        <li><a href="https://tradebd.online/blog/candlestick-chart-patterns-bangla-guide" style="color: #06b6d4;">Top 7 Bullish &amp; Bearish Candlestick Chart Patterns Every Trader Must Know</a></li>
+        <li><a href="https://tradebd.online/blog/risk-management-lot-size-stop-loss-formula" style="color: #06b6d4;">Stop Loss, Position Sizing &amp; The 1% Risk Management Formula</a></li>
+        <li><a href="https://tradebd.online/blog/best-forex-trading-sessions-bangladesh-time-bst" style="color: #06b6d4;">Forex Trading Sessions in Bangladesh Time (BST UTC+6) &amp; Best Hours to Trade</a></li>
+        <li><a href="https://tradebd.online/blog/support-and-resistance-trading-strategy-bangla" style="color: #06b6d4;">How to Draw Support &amp; Resistance Zones Like Institutional Traders</a></li>
+        <li><a href="https://tradebd.online/blog/rsi-ema-bollinger-bands-indicator-strategy-bangla" style="color: #06b6d4;">How to Combine RSI, EMA 20/50/200 &amp; Bollinger Bands for High-Probability Setups</a></li>
+        <li><a href="https://tradebd.online/blog/crypto-paper-trading-simulator-beginner-guide" style="color: #06b6d4;">Crypto &amp; Bitcoin Paper Trading: Master Trading Without Financial Risk</a></li>
+        <li><a href="https://tradebd.online/blog/trading-psychology-fomo-revenge-trading-control" style="color: #06b6d4;">Trading Psychology: 10 Golden Rules to Conquer FOMO &amp; Revenge Trading</a></li>
       </ul>
     `,
   },
@@ -138,7 +138,7 @@ const PRERENDER_ROUTES = [
     lead: 'Have questions about our technical analysis tools, virtual paper trading simulator, or educational articles? Reach out to our team directly.',
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">Official Contact Channels</h2>
-      <p>Email: <a href="mailto:support@tradebd.online" style="color: #93e1ea;">support@tradebd.online</a> — Website: <a href="https://tradebd.online/" style="color: #93e1ea;">https://tradebd.online/</a>. We respond to all educational and technical feedback within 24–48 hours.</p>
+      <p>Email: <a href="mailto:support@tradebd.online" style="color: #06b6d4;">support@tradebd.online</a> — Website: <a href="https://tradebd.online/" style="color: #06b6d4;">https://tradebd.online/</a>. We respond to all educational and technical feedback within 24–48 hours.</p>
     `,
   },
   {
@@ -186,7 +186,7 @@ const PRERENDER_ROUTES = [
     lead: 'ফরেক্স মার্কেট কীভাবে কাজ করে, কারেন্সি পেয়ার (EUR/USD, GBP/USD), পিপস, লট সাইজ এবং আসল টাকা ঝুঁকিতে না ফেলে ডেমো বা পেপার ট্রেডিং করার সঠিক নিয়ম বিস্তারিত জানুন।',
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">How Currency Pairs, Pips, Lot Size &amp; Leverage Work</h2>
-      <p>Forex (Foreign Exchange) is the global decentralized market where currencies are traded in pairs such as EUR/USD and GBP/USD with over $7.5 trillion in daily volume. Beginners should master market structure, Support and Resistance zones, a minimum 1:2 Risk-to-Reward ratio, and practice at least 50 trades on the <a href="https://tradebd.online/simulator" style="color: #93e1ea;">Tradebd Virtual Paper Trading Simulator</a> before risking real capital.</p>
+      <p>Forex (Foreign Exchange) is the global decentralized market where currencies are traded in pairs such as EUR/USD and GBP/USD with over $7.5 trillion in daily volume. Beginners should master market structure, Support and Resistance zones, a minimum 1:2 Risk-to-Reward ratio, and practice at least 50 trades on the <a href="https://tradebd.online/simulator" style="color: #06b6d4;">Tradebd Virtual Paper Trading Simulator</a> before risking real capital.</p>
     `,
   },
   {
@@ -198,7 +198,7 @@ const PRERENDER_ROUTES = [
     lead: 'হ্যামার (Hammer), বুলিশ এনগালফিং (Bullish Engulfing), শুটিং স্টার, ডোজি এবং মর্নিং স্টার ক্যান্ডেলস্টিক প্যাটার্ন দেখে মার্কেট রিভার্সাল ও সঠিক এন্ট্রি নেওয়ার কৌশল।',
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">Hammer, Shooting Star, Engulfing &amp; Morning Star Rules</h2>
-      <p>Every candlestick reveals Open, High, Low, and Close (OHLC) psychology. Combining reversal patterns at major Support or Resistance zones with RSI Oversold/Overbought confirmation dramatically improves trade accuracy. Explore interactive diagrams on our <a href="https://tradebd.online/patterns" style="color: #93e1ea;">Candlestick Pattern Library</a>.</p>
+      <p>Every candlestick reveals Open, High, Low, and Close (OHLC) psychology. Combining reversal patterns at major Support or Resistance zones with RSI Oversold/Overbought confirmation dramatically improves trade accuracy. Explore interactive diagrams on our <a href="https://tradebd.online/patterns" style="color: #06b6d4;">Candlestick Pattern Library</a>.</p>
     `,
   },
   {
@@ -210,7 +210,7 @@ const PRERENDER_ROUTES = [
     lead: 'কেন ৯০% নতুন ট্রেডার একাউন্ট জিরো করে? কিভাবে ১% রিস্ক রুল ও ১:২ রিস্ক-রিওয়ার্ড রেশিও ব্যবহার করে মাত্র ৪০% উইন রেটেও প্রফিটেবল থাকা যায় তার গাণিতিক হিসাব।',
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">Position Size Formula &amp; 1:2 Risk-to-Reward Math</h2>
-      <p>Position Size = (Account Balance × Risk %) ÷ |Entry Price - Stop Loss Price|. By risking strictly 1% to 2% per trade and targeting a 1:2 Risk-to-Reward ratio, winning just 4 out of 10 trades yields net profitability. Compute your exact lot size instantly with the <a href="https://tradebd.online/calculator" style="color: #93e1ea;">Tradebd Risk &amp; Lot Size Calculator</a>.</p>
+      <p>Position Size = (Account Balance × Risk %) ÷ |Entry Price - Stop Loss Price|. By risking strictly 1% to 2% per trade and targeting a 1:2 Risk-to-Reward ratio, winning just 4 out of 10 trades yields net profitability. Compute your exact lot size instantly with the <a href="https://tradebd.online/calculator" style="color: #06b6d4;">Tradebd Risk &amp; Lot Size Calculator</a>.</p>
     `,
   },
   {
@@ -222,7 +222,7 @@ const PRERENDER_ROUTES = [
     lead: 'বাংলাদেশ সময় (UTC+6) অনুযায়ী সিডনি, টোকিও, লন্ডন এবং নিউ ইয়র্ক সেশন কখন শুরু ও শেষ হয় এবং কোন সময়ে মার্কেটে সবচেয়ে বেশি মুভমেন্ট থাকে জানুন।',
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">Sydney, Tokyo, London &amp; New York Hours in BST (UTC+6)</h2>
-      <p>In Bangladesh Standard Time (UTC+6), Sydney runs 4:00 AM – 1:00 PM, Tokyo 6:00 AM – 3:00 PM, London 2:00 PM – 11:00 PM, and New York 7:00 PM – 4:00 AM. Peak institutional liquidity and tightest spreads occur during the London–New York overlap between 7:00 PM and 11:00 PM BST. Track live sessions on the <a href="https://tradebd.online/calendar" style="color: #93e1ea;">Tradebd Economic Calendar</a>.</p>
+      <p>In Bangladesh Standard Time (UTC+6), Sydney runs 4:00 AM – 1:00 PM, Tokyo 6:00 AM – 3:00 PM, London 2:00 PM – 11:00 PM, and New York 7:00 PM – 4:00 AM. Peak institutional liquidity and tightest spreads occur during the London–New York overlap between 7:00 PM and 11:00 PM BST. Track live sessions on the <a href="https://tradebd.online/calendar" style="color: #06b6d4;">Tradebd Economic Calendar</a>.</p>
     `,
   },
   {
@@ -258,7 +258,7 @@ const PRERENDER_ROUTES = [
     lead: 'পেপার ট্রেডিং বা ডেমো ট্রেডিং কী? কেন সরাসরি রিয়েল মার্কেটে ট্রেড না করে কাস্টম ডেমো ফান্ড দিয়ে প্র্যাকটিস করলে ৯০% প্রাথমিক লস এড়ানো সম্ভব?',
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">Build a Verified 30-Trade Journal Before Risking Capital</h2>
-      <p>Practice executing Bitcoin (BTC/USDT), Ethereum (ETH/USDT), and Solana (SOL/USDT) setups on the <a href="https://tradebd.online/simulator" style="color: #93e1ea;">Tradebd Paper Trading Simulator</a> using a realistic custom balance until you achieve consistent positive expectancy.</p>
+      <p>Practice executing Bitcoin (BTC/USDT), Ethereum (ETH/USDT), and Solana (SOL/USDT) setups on the <a href="https://tradebd.online/simulator" style="color: #06b6d4;">Tradebd Paper Trading Simulator</a> using a realistic custom balance until you achieve consistent positive expectancy.</p>
     `,
   },
   {
@@ -270,7 +270,7 @@ const PRERENDER_ROUTES = [
     lead: 'ভালো চার্ট অ্যানালাইসিস জানার পরেও কেন ট্রেডাররা লস করেন? ভয়, লোভ (Greed), FOMO এবং লস কভার করার জন্য ওভার-ট্রেডিং বন্ধ করার বাস্তবসম্মত মনস্তাত্ত্বিক কৌশল।',
     bodyHtml: `
       <h2 style="font-size: 20px; font-weight: 700; color: #eae4d8; margin: 24px 0 10px 0;">The 2-Strike Daily Loss Rule &amp; Pre-Trade Discipline</h2>
-      <p>Trading success is 20% technical strategy and 80% risk management and emotional discipline. Enforce a strict 2-strike daily stop-loss limit, never chase impulsive candles out of FOMO, and validate every setup with the <a href="https://tradebd.online/mentor" style="color: #93e1ea;">Tradebd Setup Evaluator Mentor</a>.</p>
+      <p>Trading success is 20% technical strategy and 80% risk management and emotional discipline. Enforce a strict 2-strike daily stop-loss limit, never chase impulsive candles out of FOMO, and validate every setup with the <a href="https://tradebd.online/mentor" style="color: #06b6d4;">Tradebd Setup Evaluator Mentor</a>.</p>
     `,
   },
 ];
@@ -424,7 +424,7 @@ function buildRouteHtml(baseHtml, item) {
             <p>${safeLead}</p>
             ${item.bodyHtml.trim()}
             <p style="margin-top: 20px;">
-              Explore all interactive modules on <a href="https://tradebd.online/" style="color: #93e1ea;">Tradebd Live Chart Analysis</a>, <a href="https://tradebd.online/simulator" style="color: #93e1ea;">Paper Trading Simulator</a>, <a href="https://tradebd.online/calendar" style="color: #93e1ea;">Forex Economic Calendar (BST)</a>, <a href="https://tradebd.online/academy" style="color: #93e1ea;">Trading Academy</a>, <a href="https://tradebd.online/blog" style="color: #93e1ea;">Trading Blog</a>, <a href="https://tradebd.online/patterns" style="color: #93e1ea;">Candlestick Patterns</a>, <a href="https://tradebd.online/calculator" style="color: #93e1ea;">Lot Size Calculator</a>, and <a href="https://tradebd.online/mentor" style="color: #93e1ea;">AI Trade Mentor</a>. Official policies: <a href="https://tradebd.online/about" style="color: #93e1ea;">About Us</a>, <a href="https://tradebd.online/privacy" style="color: #93e1ea;">Privacy Policy</a>, <a href="https://tradebd.online/terms" style="color: #93e1ea;">Terms of Use</a>, <a href="https://tradebd.online/disclaimer" style="color: #93e1ea;">Risk Disclaimer</a>, and <a href="https://tradebd.online/contact" style="color: #93e1ea;">Contact Us</a>.
+              Explore all interactive modules on <a href="https://tradebd.online/" style="color: #06b6d4;">Tradebd Live Chart Analysis</a>, <a href="https://tradebd.online/simulator" style="color: #06b6d4;">Paper Trading Simulator</a>, <a href="https://tradebd.online/calendar" style="color: #06b6d4;">Forex Economic Calendar (BST)</a>, <a href="https://tradebd.online/academy" style="color: #06b6d4;">Trading Academy</a>, <a href="https://tradebd.online/blog" style="color: #06b6d4;">Trading Blog</a>, <a href="https://tradebd.online/patterns" style="color: #06b6d4;">Candlestick Patterns</a>, <a href="https://tradebd.online/calculator" style="color: #06b6d4;">Lot Size Calculator</a>, and <a href="https://tradebd.online/mentor" style="color: #06b6d4;">AI Trade Mentor</a>. Official policies: <a href="https://tradebd.online/about" style="color: #06b6d4;">About Us</a>, <a href="https://tradebd.online/privacy" style="color: #06b6d4;">Privacy Policy</a>, <a href="https://tradebd.online/terms" style="color: #06b6d4;">Terms of Use</a>, <a href="https://tradebd.online/disclaimer" style="color: #06b6d4;">Risk Disclaimer</a>, and <a href="https://tradebd.online/contact" style="color: #06b6d4;">Contact Us</a>.
             </p>
           </article>`;
 
