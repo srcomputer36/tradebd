@@ -29,6 +29,7 @@ $TB_SESSIONS_FILE = __DIR__ . '/.tradebd-analysis-sessions.php';
 $TB_GUARD_FILE    = __DIR__ . '/.tradebd-analysis-guard.php';
 $TB_CACHE_FILE    = __DIR__ . '/.tradebd-analysis-cache.php';
 $TB_HISTORY_FILE  = __DIR__ . '/market-analysis-history.json';
+$TB_LEARNING_FILE = __DIR__ . '/market-analysis-learning.json';
 
 define('TB_IDLE_TIMEOUT_MS', 30 * 60000);
 define('TB_ABSOLUTE_TIMEOUT_MS', 12 * 3600000);
@@ -547,6 +548,17 @@ function tb_history_save($file, $history) {
     @file_put_contents($file, json_encode(array_values($history), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX);
 }
 
+function tb_learning_load($file) {
+    if (!file_exists($file)) return tb_learning_empty();
+    $decoded = json_decode(@file_get_contents($file), true);
+    if (!is_array($decoded) || !isset($decoded['version']) || $decoded['version'] !== 1) return tb_learning_empty();
+    return array_merge(tb_learning_empty(), $decoded);
+}
+
+function tb_learning_save($file, $learning) {
+    @file_put_contents($file, json_encode($learning, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX);
+}
+
 /* ------------------------------------------------------------------ */
 /* Analysis pipeline                                                   */
 /* ------------------------------------------------------------------ */
@@ -588,7 +600,7 @@ function tb_get_fear_greed($cacheFile) {
     return isset($cache['fng']) ? ['value' => $cache['fng']['value'], 'label' => $cache['fng']['label']] : null;
 }
 
-function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
+function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile) {
     $tfs = tb_timeframes();
     $htfMap = tb_htf_map();
     $fetch = tb_fetch_candles($asset, $tfKey, $cacheFile);
@@ -601,17 +613,20 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
     }
 
     $history = tb_history_load($historyFile);
+    $learning = tb_learning_load($learningFile);
+    $samplesBefore = $learning['samples'];
     $tfMs = $tfs[$tfKey]['ms'];
-    if (tb_evaluate_outcomes($history, $asset['id'], $tfKey, $allCandles, $tfMs, tb_now_ms())) {
+    if (tb_evaluate_outcomes($history, $asset['id'], $tfKey, $allCandles, $tfMs, tb_now_ms(), $learning)) {
         tb_history_save($historyFile, $history);
     }
+    if ($learning['samples'] !== $samplesBefore) tb_learning_save($learningFile, $learning);
 
     $dataQuality = tb_assess_data_quality($allCandles, $tfMs, $asset['category'], tb_now_ms());
     $events = tb_get_economic_calendar($cacheFile);
     $fng = $asset['category'] === 'crypto' ? tb_get_fear_greed($cacheFile) : null;
     $ctx = tb_build_context($asset, $tfKey, tb_now_ms(), $events, $fng, $cacheFile);
     $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
-    $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx);
+    $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx, $tfKey, $learning);
     $geminiKey = tb_env('GEMINI_API_KEY');
     $cache = &tb_cache($cacheFile);
     $reviewKey = $asset['id'] . '|' . $tfKey . '|' . $fallback['signal'] . '|' . $fallback['confidence'];
@@ -693,7 +708,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
     return $analysis;
 }
 
-function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile) {
+function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile, $learningFile) {
     $cache = &tb_cache($cacheFile);
     $key = $asset['id'] . '|' . $tfKey;
     $now = tb_now_ms();
@@ -704,7 +719,7 @@ function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile) {
             return ['analysis' => $hit['analysis'], 'cached' => true];
         }
     }
-    $analysis = tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile);
+    $analysis = tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile);
     $cache = &tb_cache($cacheFile);
     $cache['analysis'][$key] = ['analysis' => $analysis, 'at' => tb_now_ms()];
     tb_cache_save($cacheFile);
@@ -889,7 +904,7 @@ if ($route === '/analyze' && $method === 'GET') {
     $tf = $resolveTf();
     $force = isset($_GET['force']) && $_GET['force'] === '1';
     try {
-        $res = tb_get_analysis($asset, $tf, $force, $TB_CACHE_FILE, $TB_HISTORY_FILE);
+        $res = tb_get_analysis($asset, $tf, $force, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE);
         tb_json_out(['status' => 'success', 'cached' => $res['cached'], 'analysis' => $res['analysis']]);
     } catch (Throwable $e) {
         tb_json_out(['status' => 'error', 'error' => 'Analysis failed. Please try again.'], 500);
@@ -927,7 +942,7 @@ if ($route === '/scan' && $method === 'GET') {
         $items = [];
         $at = tb_now_ms();
         foreach ($scanAssets as $asset) {
-            $res = tb_get_analysis($asset, $tf, false, $TB_CACHE_FILE, $TB_HISTORY_FILE);
+            $res = tb_get_analysis($asset, $tf, false, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE);
             $an = $res['analysis'];
             $items[] = [
                 'asset' => ['id' => $an['asset']['id'], 'symbol' => $an['asset']['symbol'], 'name' => $an['asset']['name'], 'nameBn' => $an['asset']['nameBn'], 'category' => $an['asset']['category'], 'precision' => $an['asset']['precision']],
@@ -977,6 +992,19 @@ if ($route === '/history/clear' && $method === 'POST') {
     tb_require_csrf($s);
     tb_history_save($TB_HISTORY_FILE, []);
     tb_json_out(['status' => 'success', 'message' => 'Analysis history cleared.']);
+}
+
+/* ---------------- data: self-learning ---------------- */
+if ($route === '/learning' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    tb_json_out(['status' => 'success', 'learning' => tb_learning_summary(tb_learning_load($TB_LEARNING_FILE))]);
+}
+
+if ($route === '/learning/reset' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    tb_learning_save($TB_LEARNING_FILE, tb_learning_empty());
+    tb_json_out(['status' => 'success', 'message' => 'Learning state reset. The engine will learn again from new outcomes.']);
 }
 
 tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);

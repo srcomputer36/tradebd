@@ -35,6 +35,7 @@ import {
   ChevronDown,
   Search,
   ShieldCheck,
+  Brain,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
@@ -47,6 +48,7 @@ import {
   type FullAnalysis,
   type HistoryEntry,
   type PerformanceStats,
+  type LearningSummary,
   type ScanItem,
   type SignalFactor,
   type MtfCell,
@@ -333,6 +335,16 @@ const IndicatorGlossary: React.FC<{ isBn: boolean }> = ({ isBn }) => {
       )}
     </div>
   );
+};
+
+/** Human-readable labels for self-learning factor category keys. */
+const LEARN_FACTOR_LABELS: Record<string, string> = {
+  supertrend: 'Supertrend', emaStack: 'EMA Stack', ema200: 'EMA 200', macd: 'MACD',
+  bb: 'Bollinger', support: 'Support', resistance: 'Resistance', adx: 'ADX',
+  volume: 'Volume', pattern: 'Candle Pattern', fib: 'Fibonacci', stoch: 'Stochastic',
+  donchian: 'Donchian', pivot: 'Pivots', vwap: 'VWAP', htf: 'Higher TF',
+  fng: 'Fear & Greed', risk: 'Risk Sentiment', strength: 'Currency Strength',
+  rsi: 'RSI', divergence: 'Divergence', other: 'Other',
 };
 
 /** Cumulative-R equity sparkline for the performance scorecard. */
@@ -728,6 +740,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [performance, setPerformance] = useState<PerformanceStats | null>(null);
+  const [learning, setLearning] = useState<LearningSummary | null>(null);
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'BUY' | 'SELL' | 'NEUTRAL'>('ALL');
   const [showChangePw, setShowChangePw] = useState(false);
   const [sessionLeft, setSessionLeft] = useState<number | null>(null);
@@ -753,6 +766,15 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       }
     } catch {
       // history is non-critical (or session expired — hook handles it)
+    }
+    try {
+      const res = await authFetch('/api/analysis/learning');
+      if (res.ok) {
+        const json = await res.json();
+        if (json.learning?.summary) setLearning(json.learning.summary);
+      }
+    } catch {
+      // learning state is non-critical
     }
   }, [authFetch]);
 
@@ -925,6 +947,24 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       if (res.ok) {
         setHistory([]);
         setPerformance(null);
+        loadHistory();
+      }
+    } catch {
+      // session expiry handled by hook
+    }
+  };
+
+  const handleResetLearning = async () => {
+    const ok = window.confirm(
+      isBn
+        ? 'ইঞ্জিনের শেখা সব তথ্য মুছে ফেলবেন? নতুন ফলাফল থেকে আবার শিখবে।'
+        : 'Reset everything the engine has learned? It will learn again from new outcomes.'
+    );
+    if (!ok) return;
+    try {
+      const res = await authFetch('/api/analysis/learning/reset', { method: 'POST' });
+      if (res.ok) {
+        setLearning(null);
         loadHistory();
       }
     } catch {
@@ -1974,6 +2014,97 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               ? 'R-মাল্টিপল ম্যানেজমেন্ট প্ল্যান অনুসরণ করে (SL = −1R; TP1 = অর্ধেক TP1-এ + অর্ধেক ব্রেক-ইভন; TP2 = অর্ধেক TP1-এ + অর্ধেক TP2-তে)। ফলাফল একই ডেটা সোর্সে ট্র্যাক করা হয় (সিমুলেটেড ডেটার ফলাফলও সিমুলেটেড)। শুধুমাত্র শিক্ষামূলক।'
               : 'R-multiples follow the management plan (SL = −1R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source (simulated data produces simulated outcomes). Educational only.'}
           </p>
+        </div>
+      )}
+
+      {/* Self-learning engine — what the engine learned from real outcomes */}
+      {learning && (
+        <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <h2 className="text-xs font-extrabold text-slate-200 flex items-center gap-2">
+              <Brain className="w-4 h-4 text-[#a855f7]" />
+              {isBn ? 'স্ব-শিক্ষা ইঞ্জিন' : 'Self-learning engine'}
+            </h2>
+            {learning.samples > 0 && (
+              <button
+                onClick={handleResetLearning}
+                className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/60 px-2 py-1 text-[9px] font-bold text-slate-400 hover:text-rose-300 hover:border-rose-500/40 transition-colors"
+              >
+                <Trash2 className="w-3 h-3" />
+                {isBn ? 'শেখা রিসেট' : 'Reset learning'}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-2">
+              <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'শেখা নমুনা' : 'Learned outcomes'}</div>
+              <div className="text-sm font-mono font-extrabold text-[#a855f7]">{learning.samples}</div>
+            </div>
+            <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-2">
+              <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'সক্রিয় সমন্বয়' : 'Active adjustments'}</div>
+              <div className="text-sm font-mono font-extrabold text-slate-100">
+                {learning.factors.filter((f) => f.mult != null && f.mult !== 1).length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-2">
+              <div className="text-[9px] text-slate-400 font-bold">{isBn ? 'সর্বশেষ শেখা' : 'Last learned'}</div>
+              <div className="text-[10px] font-mono font-extrabold text-slate-300">
+                {learning.updatedAt > 0 ? new Date(learning.updatedAt).toLocaleString(isBn ? 'bn-BD' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}
+              </div>
+            </div>
+          </div>
+
+          {learning.samples === 0 ? (
+            <p className="mt-3 text-[10px] text-slate-400">
+              {isBn
+                ? 'এখনো শেখার মতো ফলাফল জমা হয়নি। প্রতিটি BUY/SELL সিগন্যালের TP/SL ফলাফল ট্র্যাক করে ইঞ্জিন নিজে থেকে শিখবে — কোন ফ্যাক্টর কাজ করছে, কোন পেয়ার/টাইমফ্রেম বা রেজিমে পারফরম্যান্স খারাপ। ৮+ নমুনা জমলে ওজন সমন্বয় শুরু হবে।'
+                : 'No resolved outcomes to learn from yet. The engine tracks every BUY/SELL signal to its TP/SL result and learns which factors work and which pairs/timeframes or regimes underperform. Weight adjustments begin after 8+ samples.'}
+            </p>
+          ) : (
+            <>
+              {learning.factors.some((f) => f.mult != null && f.mult !== 1) && (
+                <div className="mt-3">
+                  <div className="text-[9px] font-bold text-slate-400 mb-1.5">{isBn ? 'ফ্যাক্টর ওজন সমন্বয় (জয়ের হার থেকে)' : 'Factor weight adjustments (from win rates)'}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {learning.factors.filter((f) => f.mult != null && f.mult !== 1).slice(0, 6).map((f) => {
+                      const [cat, side] = f.key.split(':');
+                      const up = (f.mult ?? 1) > 1;
+                      return (
+                        <div key={f.key} className="flex items-center justify-between rounded-lg bg-slate-800/40 border border-slate-700 px-2 py-1.5">
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-bold text-slate-200 truncate">{LEARN_FACTOR_LABELS[cat] ?? cat} <span className="text-slate-500">({side})</span></div>
+                            <div className="text-[8px] text-slate-500 font-mono">{f.wins}/{f.n} {isBn ? 'জয়' : 'wins'} · {f.winRate ?? 0}%</div>
+                          </div>
+                          <span className={`ml-2 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-mono font-extrabold ${up ? 'bg-[#052e16] text-emerald-300' : 'bg-[#4c0519] text-rose-300'}`}>
+                            ×{f.mult}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {(learning.assets.some((a) => a.n >= 10 && (a.winRate ?? 100) < 40) || learning.regimes.some((r) => r.n >= 10 && (r.winRate ?? 100) < 35)) && (
+                <div className="mt-3 rounded-lg border border-amber-500/30 bg-[#451a03]/60 px-3 py-2">
+                  <div className="text-[9px] font-bold text-amber-300 mb-1 flex items-center gap-1">
+                    <AlertTriangle className="w-3 h-3" /> {isBn ? 'শেখা সতর্কতা — আস্থা কমানো হয়েছে' : 'Learned cautions — confidence capped'}
+                  </div>
+                  <ul className="space-y-0.5 text-[9px] text-amber-200/90">
+                    {learning.assets.filter((a) => a.n >= 10 && (a.winRate ?? 100) < 40).slice(0, 4).map((a) => (
+                      <li key={a.key} className="font-mono">{a.key.replace('|', ' · ')} — {a.winRate}% {isBn ? 'জয়' : 'win rate'} ({a.n})</li>
+                    ))}
+                    {learning.regimes.filter((r) => r.n >= 10 && (r.winRate ?? 100) < 35).map((r) => (
+                      <li key={r.key} className="font-mono">{r.key} {isBn ? 'রেজিম' : 'regime'} — {r.winRate}% {isBn ? 'জয়' : 'win rate'} ({r.n})</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+
+          <p className="mt-2 text-[9px] text-slate-500">{isBn ? learning.noteBn : learning.note}</p>
         </div>
       )}
 
