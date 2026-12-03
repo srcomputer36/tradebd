@@ -1262,7 +1262,7 @@ function buildSetupChecks(snap: IndicatorSnapshot, dir: 'BUY' | 'SELL'): SetupCh
   return checks;
 }
 
-function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[], ctx: AnalysisContext | null = null): TradeSuggestion {
+function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[], ctx: AnalysisContext | null = null, tfKey: string | null = null, learn: LearningStore = learning): TradeSuggestion {
   const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap, trend } = snap;
   const a = atr && atr > 0 ? atr : price * 0.004;
   const p = asset.precision;
@@ -1271,9 +1271,15 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   let sell = 0;
   const factors: SignalFactor[] = [];
   const addFactor = (side: SignalFactor['side'], weight: number, labelEn: string, labelBn: string) => {
-    factors.push({ side, weight, labelEn, labelBn });
-    if (side === 'BUY') buy += weight;
-    else if (side === 'SELL') sell += weight;
+    // Self-learning: re-weight directional votes by their tracked real-world
+    // win rate (bounded, sample-gated). Fresh engines use the base weights.
+    let w = weight;
+    if ((side === 'BUY' || side === 'SELL') && weight > 0) {
+      w = Math.round(weight * learnedMultiplier(learn, factorKey(labelEn, side)) * 100) / 100;
+    }
+    factors.push({ side, weight: w, labelEn, labelBn });
+    if (side === 'BUY') buy += w;
+    else if (side === 'SELL') sell += w;
   };
 
   // Trend-aware mean-reversion damping: in a strong, clearly-directional market
@@ -1547,6 +1553,33 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   if (asset.category !== 'crypto' && session.quality === 'LOW' && signal !== 'NEUTRAL') {
     if (confidence === 'high') confidence = 'medium';
     factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: 'Thin-liquidity session — wider spreads and less reliable fills; extra caution', labelBn: 'লিকুইডিটি কম এমন সেশন — স্প্রেড বেশি ও ফিল কম নির্ভরযোগ্য; বাড়তি সতর্কতা' });
+  }
+
+  // Self-learning calibration: recent REAL outcomes on this pair/timeframe.
+  // A persistently losing pair/timeframe stands aside; a weak one gets capped.
+  if (tfKey && signal !== 'NEUTRAL') {
+    const st = learn.assets[`${asset.id}|${tfKey}`];
+    const n = st ? st.wins + st.losses : 0;
+    if (st && n >= 12 && st.wins / n < 0.25) {
+      const wr = Math.round((st.wins / n) * 100);
+      signal = 'NEUTRAL';
+      confidence = 'low';
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `Self-learning: ${asset.symbol} ${tfKey} signals won only ${wr}% of the last ${n} — standing aside until performance recovers`, labelBn: `স্ব-শিক্ষা: ${asset.symbol} ${tfKey}-এ সাম্প্রতিক ${n}টি সিগন্যালের মাত্র ${wr}% জিতেছে — পারফরম্যান্স না ফেরা পর্যন্ত বিরত থাকা হচ্ছে` });
+    } else if (st && n >= 10 && st.wins / n < 0.4) {
+      const wr = Math.round((st.wins / n) * 100);
+      if (confidence === 'high') confidence = 'medium';
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `Self-learning: recent win rate ${wr}% (${n} signals) on this pair/timeframe — confidence reduced`, labelBn: `স্ব-শিক্ষা: এই পেয়ার/টাইমফ্রেমে সাম্প্রতিক জয়ের হার ${wr}% (${n}টি সিগন্যাল) — আস্থা কমানো হলো` });
+    }
+  }
+  // Self-learning calibration: regime-level performance.
+  if (signal !== 'NEUTRAL') {
+    const rst = learn.regimes[regime];
+    const rn = rst ? rst.wins + rst.losses : 0;
+    if (rst && rn >= 10 && rst.wins / rn < 0.35) {
+      const wr = Math.round((rst.wins / rn) * 100);
+      if (confidence === 'high') confidence = 'medium';
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `Self-learning: ${regimeLabelEn} regime signals won only ${wr}% recently (${rn} signals) — confidence reduced`, labelBn: `স্ব-শিক্ষা: ${regimeLabelBn} রেজিমে সাম্প্রতিক জয়ের হার মাত্র ${wr}% (${rn}টি সিগন্যাল) — আস্থা কমানো হলো` });
+    }
   }
 
   // Regime-adaptive stop distance and reward targets.
@@ -1957,6 +1990,144 @@ const inflight = new Map<string, Promise<FullAnalysis>>();
 
 const historyFile = path.resolve(__dirname, 'market-analysis-history.json');
 type SignalOutcome = 'PENDING' | 'TP1' | 'TP2' | 'SL' | 'EXPIRED';
+/* ------------------------------------------------------------------ */
+/* Self-learning feedback loop                                         */
+/* ------------------------------------------------------------------ */
+/* The engine learns from every resolved signal (TP1/TP2 = win, SL = loss):
+   it tracks which factor categories, pairs/timeframes, regimes and sessions
+   actually worked, then conservatively re-weights future votes and caps
+   confidence where recent real-world performance was poor. Learning is
+   bounded (multipliers clamped to 0.6–1.4), sample-gated (>= 8 outcomes
+   before a factor's weight moves) and shrunk toward 1 for small samples,
+   so a handful of lucky/unlucky trades can never destabilize the engine. */
+
+interface LearningStat { wins: number; losses: number }
+interface LearningStore {
+  version: 1;
+  updatedAt: number;
+  samples: number;
+  learnedIds: string[];
+  factors: Record<string, LearningStat>;
+  assets: Record<string, LearningStat>;
+  regimes: Record<string, LearningStat>;
+  sessions: Record<string, LearningStat>;
+}
+
+const learningFile = path.resolve(__dirname, 'market-analysis-learning.json');
+
+function emptyLearning(): LearningStore {
+  return { version: 1, updatedAt: 0, samples: 0, learnedIds: [], factors: {}, assets: {}, regimes: {}, sessions: {} };
+}
+
+let learning: LearningStore = emptyLearning();
+try {
+  if (fs.existsSync(learningFile)) {
+    const parsed = JSON.parse(fs.readFileSync(learningFile, 'utf-8'));
+    if (parsed && parsed.version === 1) learning = { ...emptyLearning(), ...parsed };
+  }
+} catch {
+  learning = emptyLearning();
+}
+
+function saveLearning() {
+  try {
+    fs.writeFileSync(learningFile, JSON.stringify(learning), 'utf-8');
+  } catch {
+    // read-only filesystem — keep in-memory only
+  }
+}
+
+/** Stable category key for a directional factor label (mirrored in PHP). */
+function factorKey(labelEn: string, side: string): string {
+  const rules: [string, string][] = [
+    ['divergence', 'divergence'],
+    ['EMAs are stacked', 'emaStack'],
+    ['200 EMA', 'ema200'],
+    ['MACD momentum', 'macd'],
+    ['Bollinger Band', 'bb'],
+    ['near support', 'support'],
+    ['near resistance', 'resistance'],
+    ['ADX', 'adx'],
+    ['Volume spike', 'volume'],
+    ['Candlestick pattern', 'pattern'],
+    ['golden retracement', 'fib'],
+    ['Stochastic', 'stoch'],
+    ['Donchian', 'donchian'],
+    ['pivot support', 'pivot'],
+    ['pivot resistance', 'pivot'],
+    ['Supertrend', 'supertrend'],
+    ['VWAP', 'vwap'],
+    ['Higher timeframe', 'htf'],
+    ['Fear & Greed', 'fng'],
+    ['Risk sentiment', 'risk'],
+    ['stronger across pairs', 'strength'],
+    ['RSI', 'rsi'],
+  ];
+  for (const [needle, cat] of rules) {
+    if (labelEn.includes(needle)) return `${cat}:${side}`;
+  }
+  return `other:${side}`;
+}
+
+/** Conservative learned multiplier: gated at 8 samples, shrunk toward 1, clamped. */
+function learnedMultiplier(store: LearningStore, key: string): number {
+  const st = store.factors[key];
+  if (!st) return 1;
+  const n = st.wins + st.losses;
+  if (n < 8) return 1;
+  const winRate = st.wins / n;
+  const raw = 1 + (winRate - 0.5) * (n / (n + 20));
+  return Math.round(Math.max(0.6, Math.min(1.4, raw)) * 100) / 100;
+}
+
+/** Record one resolved signal into the learning store (deduped by history id). */
+function learnFromOutcome(h: HistoryEntry, store: LearningStore = learning, now: number = Date.now()): boolean {
+  const win = h.outcome === 'TP1' || h.outcome === 'TP2';
+  const loss = h.outcome === 'SL';
+  if ((!win && !loss) || store.learnedIds.includes(h.id)) return false;
+  const bump = (rec: Record<string, LearningStat>, key: string) => {
+    if (!rec[key]) rec[key] = { wins: 0, losses: 0 };
+    if (win) rec[key].wins += 1;
+    else rec[key].losses += 1;
+  };
+  for (const key of h.factorKeys ?? []) {
+    if (key.split(':')[1] === h.signal) bump(store.factors, key);
+  }
+  bump(store.assets, `${h.assetId}|${h.timeframe}`);
+  if (h.regime) bump(store.regimes, h.regime);
+  if (h.sessionQuality) bump(store.sessions, h.sessionQuality);
+  store.samples += 1;
+  store.updatedAt = now;
+  store.learnedIds.unshift(h.id);
+  store.learnedIds = store.learnedIds.slice(0, 500);
+  return true;
+}
+
+/** Public summary for the UI + API (raw store included for engine parity). */
+function learningSummary(store: LearningStore = learning) {
+  const rows = (rec: Record<string, LearningStat>) =>
+    Object.entries(rec)
+      .map(([key, s]) => {
+        const n = s.wins + s.losses;
+        return { key, wins: s.wins, losses: s.losses, n, winRate: n > 0 ? Math.round((s.wins / n) * 100) : null };
+      })
+      .sort((x, y) => y.n - x.n);
+  const factorRows = rows(store.factors).map((r) => ({ ...r, mult: learnedMultiplier(store, r.key) }));
+  return {
+    store,
+    summary: {
+      samples: store.samples,
+      updatedAt: store.updatedAt,
+      factors: factorRows,
+      assets: rows(store.assets),
+      regimes: rows(store.regimes),
+      sessions: rows(store.sessions),
+      note: 'The engine learns from every resolved signal (TP1/TP2 = win, SL = loss). Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Simulated data produces simulated learning. Educational only.',
+      noteBn: 'ইঞ্জিন প্রতিটি সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। সিমুলেটেড ডেটায় শেখাও সিমুলেটেড। শুধুমাত্র শিক্ষামূলক।',
+    },
+  };
+}
+
 interface HistoryEntry {
   id: string;
   at: number;
@@ -1979,6 +2150,10 @@ interface HistoryEntry {
   rr1?: number | null;
   rr2?: number | null;
   regime?: MarketRegime;
+  /** Directional factor category keys at signal time (for self-learning). */
+  factorKeys?: string[];
+  /** Session liquidity quality at signal time (for self-learning). */
+  sessionQuality?: string;
   outcome?: SignalOutcome;
   outcomeAt?: number;
 }
@@ -2023,6 +2198,8 @@ function pushHistory(a: FullAnalysis) {
     rr1: a.suggestion.riskReward,
     rr2: a.suggestion.rr2,
     regime: a.snapshot.regime,
+    factorKeys: [...new Set(a.suggestion.factors.filter((f) => (f.side === 'BUY' || f.side === 'SELL') && f.weight > 0).map((f) => factorKey(f.labelEn, f.side)))],
+    sessionQuality: a.snapshot.session.quality,
     outcome: actionable ? 'PENDING' : undefined,
   });
   history = history.slice(0, 60);
@@ -2067,6 +2244,8 @@ function evaluateOutcomes(asset: AnalysisAsset, tfKey: string, candles: Candle[]
         h.outcome = hit;
         h.outcomeAt = c.time;
         changed = true;
+        // Self-learning: every decided signal teaches the engine.
+        if (learnFromOutcome(h)) saveLearning();
         break;
       }
     }
@@ -2201,7 +2380,7 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
   const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
   const ctx = buildContext(asset, tfKey, Date.now(), events, fng);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
-  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx);
+  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey);
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
   if (engine === 'gemini') {
     suggestion.factors.unshift({
@@ -2432,6 +2611,20 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
   // Signal scorecard: how earlier BUY/SELL signals actually played out.
   app.get('/api/analysis/performance', requireAnalysisAdmin, (_req, res) => {
     res.json({ status: 'success', performance: performanceStats() });
+  });
+
+  // Self-learning state: what the engine has learned from resolved signals.
+  app.get('/api/analysis/learning', requireAnalysisAdmin, (_req, res) => {
+    res.json({ status: 'success', learning: learningSummary() });
+  });
+
+  // Reset the learned state (keeps history; the engine starts learning fresh).
+  app.post('/api/analysis/learning/reset', requireAnalysisAdmin, (req, res) => {
+    const s = requireAnalysisCsrf(req, res);
+    if (!s) return;
+    learning = emptyLearning();
+    saveLearning();
+    res.json({ status: 'success', message: 'Learning state reset. The engine will learn again from new outcomes.' });
   });
 
   // Clear history (admin, CSRF-protected POST).

@@ -108,6 +108,16 @@ check('history + performance', r.status === 200 && Array.isArray(r.json.history)
 r = await req('/api/analysis/performance', { token });
 check('performance route', r.status === 200 && !!r.json.performance);
 
+console.log('--- self-learning ---');
+r = await req('/api/analysis/learning', { token });
+check('learning state shape', r.status === 200 && r.json.learning && r.json.learning.store && r.json.learning.store.version === 1 && typeof r.json.learning.summary.samples === 'number' && Array.isArray(r.json.learning.summary.factors) && typeof r.json.learning.summary.noteBn === 'string', JSON.stringify(r.json).slice(0, 200));
+r = await req('/api/analysis/learning/reset', { method: 'POST', token });
+check('learning reset without csrf 403', r.status === 403 && r.json.code === 'CSRF_INVALID');
+r = await req('/api/analysis/learning/reset', { method: 'POST', token, csrf });
+check('learning reset with csrf 200', r.status === 200);
+r = await req('/api/analysis/learning', { token });
+check('learning reset persisted (samples 0)', r.status === 200 && r.json.learning.store.samples === 0 && php.fileExists('/www/market-analysis-learning.json'));
+
 r = await req('/api/analysis/history/clear', { method: 'POST', token });
 check('clear without csrf 403', r.status === 403 && r.json.code === 'CSRF_INVALID');
 r = await req('/api/analysis/history/clear', { method: 'POST', token, csrf });
@@ -185,6 +195,17 @@ try {
   const login = await fetch('http://localhost:3000/api/analysis/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'Tradebd@2026' }),
   }).then(r => r.json());
+  // Align self-learning state for deterministic parity: seed PHP with Node's
+  // learned store and clear BOTH histories so no outcomes resolve mid-compare.
+  await fetch('http://localhost:3000/api/analysis/history/clear', {
+    method: 'POST', headers: { Authorization: `Bearer ${login.token}`, 'x-csrf-token': login.csrfToken },
+  });
+  const nodeLearning = await fetch('http://localhost:3000/api/analysis/learning', {
+    headers: { Authorization: `Bearer ${login.token}` },
+  }).then(r => r.json());
+  php.writeFile('/www/market-analysis-learning.json', JSON.stringify(nodeLearning.learning?.store ?? { version: 1, updatedAt: 0, samples: 0, learnedIds: [], factors: {}, assets: {}, regimes: {}, sessions: {} }));
+  const phpLogin = await req('/api/analysis/auth/login', { body: { password: 'Tradebd@2026' } });
+  await req('/api/analysis/history/clear', { token: phpLogin.json?.token, csrf: phpLogin.json?.csrfToken });
   const bucketBefore = Math.floor(Date.now() / 300000);
   const nodeRes = await fetch('http://localhost:3000/api/analysis/analyze?asset=btc-usdt&tf=1h&force=1', {
     headers: { Authorization: `Bearer ${login.token}` },
@@ -239,6 +260,9 @@ try {
 } catch (e) {
   console.log('  SKIP  Node parity (Node server not reachable): ' + e.message);
 }
+
+// Reset PHP learning state so the unit tests below run on a fresh engine.
+try { php.unlink('/www/market-analysis-learning.json'); } catch { /* not created */ }
 
 console.log('--- accuracy engine unit tests (PHP) ---');
 try {
@@ -523,6 +547,72 @@ foreach ($sgR['factors'] as $f) {
 }
 $out['damp_ranging_keeps_vote'] = $rangingBuyRsi && !$rangingIgnored;
 
+// 12) Self-learning loop: classifier, multiplier math, outcome learning,
+//     weight application, pair/timeframe + regime calibration.
+$out['fk_supertrend'] = tb_factor_key('Supertrend is bullish (price above the trend line)', 'BUY');
+$out['fk_divergence'] = tb_factor_key('Bullish RSI divergence (price lower low, RSI higher low)', 'BUY');
+$out['fk_rsi'] = tb_factor_key('RSI 25.0 is near oversold', 'BUY');
+$out['fk_ema'] = tb_factor_key('EMAs are stacked bullishly (20 > 50 > 200)', 'BUY');
+
+$ls = tb_learning_empty();
+$out['mult_gate'] = tb_learned_multiplier($ls, 'supertrend:BUY');
+$ls['factors']['supertrend:BUY'] = ['wins' => 3, 'losses' => 0];
+$out['mult_small'] = tb_learned_multiplier($ls, 'supertrend:BUY');
+$ls['factors']['supertrend:BUY'] = ['wins' => 10, 'losses' => 0];
+$out['mult_win'] = tb_learned_multiplier($ls, 'supertrend:BUY');
+$ls['factors']['supertrend:BUY'] = ['wins' => 0, 'losses' => 10];
+$out['mult_loss'] = tb_learned_multiplier($ls, 'supertrend:BUY');
+$ls['factors']['supertrend:BUY'] = ['wins' => 1000, 'losses' => 0];
+$out['mult_clamp'] = tb_learned_multiplier($ls, 'supertrend:BUY');
+
+$ls2 = tb_learning_empty();
+$h1 = ['id' => 'sig-1', 'assetId' => 'eur-usd', 'timeframe' => '1h', 'signal' => 'BUY', 'outcome' => 'TP1', 'regime' => 'TRENDING', 'sessionQuality' => 'HIGH', 'factorKeys' => ['supertrend:BUY', 'emaStack:BUY', 'rsi:SELL']];
+$out['learn_first'] = tb_learn_outcome($ls2, $h1, 1700000000000);
+$out['learn_dedup'] = tb_learn_outcome($ls2, $h1, 1700000000001);
+$out['learn_samples'] = $ls2['samples'];
+$out['learn_st_wins'] = $ls2['factors']['supertrend:BUY']['wins'];
+$out['learn_opposite_skipped'] = !isset($ls2['factors']['rsi:SELL']);
+$out['learn_asset'] = $ls2['assets']['eur-usd|1h']['wins'];
+$out['learn_regime'] = $ls2['regimes']['TRENDING']['wins'];
+$out['learn_session'] = $ls2['sessions']['HIGH']['wins'];
+$h2 = $h1; $h2['id'] = 'sig-2'; $h2['outcome'] = 'SL';
+tb_learn_outcome($ls2, $h2, 1700000000002);
+$out['learn_loss_counted'] = $ls2['factors']['supertrend:BUY']['losses'];
+
+// losing supertrend history reduces its vote weight (2 -> 1.5 at 0/20)
+$lsW = tb_learning_empty();
+$lsW['factors']['supertrend:BUY'] = ['wins' => 0, 'losses' => 20];
+[$snL, $csL] = $mkBare();
+$buyVotes($snL);
+$sgBase = tb_rule_suggestion($asset, $snL, $csL, null, '1h', tb_learning_empty());
+$sgLearn = tb_rule_suggestion($asset, $snL, $csL, null, '1h', $lsW);
+$wBase = null; $wLearn = null;
+foreach ($sgBase['factors'] as $f) { if (strpos($f['labelEn'], 'Supertrend') === 0) $wBase = $f['weight']; }
+foreach ($sgLearn['factors'] as $f) { if (strpos($f['labelEn'], 'Supertrend') === 0) $wLearn = $f['weight']; }
+$out['weight_base'] = $wBase; $out['weight_learned'] = $wLearn;
+
+// pair/timeframe calibration: 0/12 -> stand aside; 3/10 -> cap to medium
+[$snA, $csA] = $mkBare();
+$buyVotes($snA);
+$snA['rsi'] = 55.0; $snA['macdHist'] = 0.5; $snA['macdHistPrev'] = 0.4;
+$snA['volumeRatio'] = 1.5; $snA['adx'] = 30.0; $snA['plusDI'] = 25.0; $snA['minusDI'] = 15.0;
+$lsA = tb_learning_empty();
+$lsA['assets']['eur-usd|1h'] = ['wins' => 0, 'losses' => 12];
+$sgA = tb_rule_suggestion($asset, $snA, $csA, null, '1h', $lsA);
+$out['asset_block_signal'] = $sgA['signal'];
+$lsA2 = tb_learning_empty();
+$lsA2['assets']['eur-usd|1h'] = ['wins' => 3, 'losses' => 7];
+$sgA2 = tb_rule_suggestion($asset, $snA, $csA, null, '1h', $lsA2);
+$out['asset_cap_signal'] = $sgA2['signal'];
+$out['asset_cap_conf'] = $sgA2['confidence'];
+
+// regime calibration: RANGING 2/10 -> cap high to medium
+$lsR = tb_learning_empty();
+$lsR['regimes']['RANGING'] = ['wins' => 2, 'losses' => 8];
+$sgR2 = tb_rule_suggestion($asset, $snA, $csA, null, '1h', $lsR);
+$out['regime_cap_conf'] = $sgR2['confidence'];
+$out['regime_cap_signal'] = $sgR2['signal'];
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -554,6 +644,12 @@ echo json_encode($out);
   check('resistance just before TP1 keeps BUY but caps confidence', u.room_cap_signal === 'BUY' && u.room_cap_conf === 'medium' && u.room_cap_factor === true && u.room_cap_rr === 2, JSON.stringify({ s: u.room_cap_signal, c: u.room_cap_conf, f: u.room_cap_factor, rr: u.room_cap_rr }));
   check('thin session caps forex confidence, crypto unaffected', u.session_forex_signal === 'BUY' && u.session_forex_conf === 'medium' && u.session_forex_factor === true && u.session_crypto_conf === 'high', JSON.stringify({ fx: u.session_forex_conf, f: u.session_forex_factor, crypto: u.session_crypto_conf }));
   check('damping only in strong trends: ADX 15 keeps oversold vote', u.damp_ranging_keeps_vote === true, String(u.damp_ranging_keeps_vote));
+  check('factor keys classify correctly', u.fk_supertrend === 'supertrend:BUY' && u.fk_divergence === 'divergence:BUY' && u.fk_rsi === 'rsi:BUY' && u.fk_ema === 'emaStack:BUY', JSON.stringify({ st: u.fk_supertrend, div: u.fk_divergence, rsi: u.fk_rsi, ema: u.fk_ema }));
+  check('multiplier: gated <8, wins raise, losses lower, clamped 1.4', u.mult_gate === 1 && u.mult_small === 1 && u.mult_win > 1 && u.mult_win <= 1.4 && u.mult_loss < 1 && u.mult_loss >= 0.6 && u.mult_clamp === 1.4, JSON.stringify({ g: u.mult_gate, s: u.mult_small, w: u.mult_win, l: u.mult_loss, c: u.mult_clamp }));
+  check('learn outcome: dedup, counts, opposite-side skipped', u.learn_first === true && u.learn_dedup === false && u.learn_samples === 1 && u.learn_st_wins === 1 && u.learn_opposite_skipped === true && u.learn_asset === 1 && u.learn_regime === 1 && u.learn_session === 1 && u.learn_loss_counted === 1, JSON.stringify(u));
+  check('learned losses reduce factor weight (2 -> 1.5)', u.weight_base === 2 && u.weight_learned === 1.5, `${u.weight_base} -> ${u.weight_learned}`);
+  check('losing pair/timeframe stands aside; weak one capped', u.asset_block_signal === 'NEUTRAL' && u.asset_cap_signal === 'BUY' && u.asset_cap_conf === 'medium', JSON.stringify({ block: u.asset_block_signal, cap: u.asset_cap_signal, conf: u.asset_cap_conf }));
+  check('poor regime performance caps confidence', u.regime_cap_signal === 'BUY' && u.regime_cap_conf === 'medium', `${u.regime_cap_signal}/${u.regime_cap_conf}`);
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }

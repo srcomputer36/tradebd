@@ -1067,7 +1067,8 @@ function tb_build_setup_checks($snap, $dir) {
     return $checks;
 }
 
-function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
+function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null, $learn = null) {
+    if ($learn === null) $learn = tb_learning_empty();
     $price = $snap['price'];
     $rsi = $snap['rsi'];
     $macdHist = $snap['macdHist'];
@@ -1087,10 +1088,16 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
 
     $buy = 0; $sell = 0;
     $factors = [];
-    $addFactor = function ($side, $weight, $labelEn, $labelBn) use (&$factors, &$buy, &$sell) {
-        $factors[] = ['side' => $side, 'weight' => $weight, 'labelEn' => $labelEn, 'labelBn' => $labelBn];
-        if ($side === 'BUY') $buy += $weight;
-        elseif ($side === 'SELL') $sell += $weight;
+    $addFactor = function ($side, $weight, $labelEn, $labelBn) use (&$factors, &$buy, &$sell, $learn) {
+        // Self-learning: re-weight directional votes by their tracked real-world
+        // win rate (bounded, sample-gated). Fresh engines use the base weights.
+        $w = $weight;
+        if (($side === 'BUY' || $side === 'SELL') && $weight > 0) {
+            $w = round($weight * tb_learned_multiplier($learn, tb_factor_key($labelEn, $side)), 2);
+        }
+        $factors[] = ['side' => $side, 'weight' => $w, 'labelEn' => $labelEn, 'labelBn' => $labelBn];
+        if ($side === 'BUY') $buy += $w;
+        elseif ($side === 'SELL') $sell += $w;
     };
 
     // Trend-aware mean-reversion damping: in a strong, clearly-directional market
@@ -1355,6 +1362,34 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     if ($asset['category'] !== 'crypto' && $session['quality'] === 'LOW' && $signal !== 'NEUTRAL') {
         if ($confidence === 'high') $confidence = 'medium';
         array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Thin-liquidity session — wider spreads and less reliable fills; extra caution', 'labelBn' => 'লিকুইডিটি কম এমন সেশন — স্প্রেড বেশি ও ফিল কম নির্ভরযোগ্য; বাড়তি সতর্কতা']);
+    }
+
+    // Self-learning calibration: recent REAL outcomes on this pair/timeframe.
+    // A persistently losing pair/timeframe stands aside; a weak one gets capped.
+    if ($tfKey && $signal !== 'NEUTRAL') {
+        $ak = $asset['id'] . '|' . $tfKey;
+        $st = isset($learn['assets'][$ak]) ? $learn['assets'][$ak] : null;
+        $n = $st ? $st['wins'] + $st['losses'] : 0;
+        if ($st && $n >= 12 && $st['wins'] / $n < 0.25) {
+            $wr = (int) round($st['wins'] / $n * 100);
+            $signal = 'NEUTRAL';
+            $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Self-learning: ' . $asset['symbol'] . ' ' . $tfKey . ' signals won only ' . $wr . '% of the last ' . $n . ' — standing aside until performance recovers', 'labelBn' => 'স্ব-শিক্ষা: ' . $asset['symbol'] . ' ' . $tfKey . '-এ সাম্প্রতিক ' . $n . 'টি সিগন্যালের মাত্র ' . $wr . '% জিতেছে — পারফরম্যান্স না ফেরা পর্যন্ত বিরত থাকা হচ্ছে']);
+        } elseif ($st && $n >= 10 && $st['wins'] / $n < 0.4) {
+            $wr = (int) round($st['wins'] / $n * 100);
+            if ($confidence === 'high') $confidence = 'medium';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Self-learning: recent win rate ' . $wr . '% (' . $n . ' signals) on this pair/timeframe — confidence reduced', 'labelBn' => 'স্ব-শিক্ষা: এই পেয়ার/টাইমফ্রেমে সাম্প্রতিক জয়ের হার ' . $wr . '% (' . $n . 'টি সিগন্যাল) — আস্থা কমানো হলো']);
+        }
+    }
+    // Self-learning calibration: regime-level performance.
+    if ($signal !== 'NEUTRAL') {
+        $rst = isset($learn['regimes'][$regime]) ? $learn['regimes'][$regime] : null;
+        $rn = $rst ? $rst['wins'] + $rst['losses'] : 0;
+        if ($rst && $rn >= 10 && $rst['wins'] / $rn < 0.35) {
+            $wr = (int) round($rst['wins'] / $rn * 100);
+            if ($confidence === 'high') $confidence = 'medium';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Self-learning: ' . $regimeLabelEn . ' regime signals won only ' . $wr . '% recently (' . $rn . ' signals) — confidence reduced', 'labelBn' => 'স্ব-শিক্ষা: ' . $regimeLabelBn . ' রেজিমে সাম্প্রতিক জয়ের হার মাত্র ' . $wr . '% (' . $rn . 'টি সিগন্যাল) — আস্থা কমানো হলো']);
+        }
     }
 
     // Regime-adaptive stop distance and reward targets.
@@ -1676,7 +1711,111 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
 /* History outcomes + performance math                                 */
 /* ------------------------------------------------------------------ */
 
-function tb_evaluate_outcomes(&$history, $assetId, $tfKey, $candles, $tfMs, $now) {
+/* ------------------------------------------------------------------ */
+/* Self-learning feedback loop (1:1 with server-analysis.ts)           */
+/* ------------------------------------------------------------------ */
+
+function tb_learning_empty() {
+    return ['version' => 1, 'updatedAt' => 0, 'samples' => 0, 'learnedIds' => [], 'factors' => [], 'assets' => [], 'regimes' => [], 'sessions' => []];
+}
+
+/** Stable category key for a directional factor label (mirrored in Node). */
+function tb_factor_key($labelEn, $side) {
+    $rules = [
+        ['divergence', 'divergence'],
+        ['EMAs are stacked', 'emaStack'],
+        ['200 EMA', 'ema200'],
+        ['MACD momentum', 'macd'],
+        ['Bollinger Band', 'bb'],
+        ['near support', 'support'],
+        ['near resistance', 'resistance'],
+        ['ADX', 'adx'],
+        ['Volume spike', 'volume'],
+        ['Candlestick pattern', 'pattern'],
+        ['golden retracement', 'fib'],
+        ['Stochastic', 'stoch'],
+        ['Donchian', 'donchian'],
+        ['pivot support', 'pivot'],
+        ['pivot resistance', 'pivot'],
+        ['Supertrend', 'supertrend'],
+        ['VWAP', 'vwap'],
+        ['Higher timeframe', 'htf'],
+        ['Fear & Greed', 'fng'],
+        ['Risk sentiment', 'risk'],
+        ['stronger across pairs', 'strength'],
+        ['RSI', 'rsi'],
+    ];
+    foreach ($rules as $r) {
+        if (strpos($labelEn, $r[0]) !== false) return $r[1] . ':' . $side;
+    }
+    return 'other:' . $side;
+}
+
+/** Conservative learned multiplier: gated at 8 samples, shrunk toward 1, clamped. */
+function tb_learned_multiplier($store, $key) {
+    if (!isset($store['factors'][$key])) return 1;
+    $st = $store['factors'][$key];
+    $n = $st['wins'] + $st['losses'];
+    if ($n < 8) return 1;
+    $winRate = $st['wins'] / $n;
+    $raw = 1 + ($winRate - 0.5) * ($n / ($n + 20));
+    return round(max(0.6, min(1.4, $raw)), 2);
+}
+
+/** Record one resolved signal into the learning store (deduped by history id). */
+function tb_learn_outcome(&$store, $h, $now) {
+    $outcome = isset($h['outcome']) ? $h['outcome'] : null;
+    $win = $outcome === 'TP1' || $outcome === 'TP2';
+    $loss = $outcome === 'SL';
+    if ((!$win && !$loss) || in_array($h['id'], $store['learnedIds'], true)) return false;
+    $bump = function (&$rec, $key) use ($win) {
+        if (!isset($rec[$key])) $rec[$key] = ['wins' => 0, 'losses' => 0];
+        if ($win) $rec[$key]['wins'] += 1;
+        else $rec[$key]['losses'] += 1;
+    };
+    $keys = isset($h['factorKeys']) ? $h['factorKeys'] : [];
+    foreach ($keys as $key) {
+        $parts = explode(':', $key);
+        if (isset($parts[1]) && $parts[1] === $h['signal']) $bump($store['factors'], $key);
+    }
+    $bump($store['assets'], $h['assetId'] . '|' . $h['timeframe']);
+    if (isset($h['regime']) && $h['regime']) $bump($store['regimes'], $h['regime']);
+    if (isset($h['sessionQuality']) && $h['sessionQuality']) $bump($store['sessions'], $h['sessionQuality']);
+    $store['samples'] += 1;
+    $store['updatedAt'] = $now;
+    array_unshift($store['learnedIds'], $h['id']);
+    $store['learnedIds'] = array_slice($store['learnedIds'], 0, 500);
+    return true;
+}
+
+/** Public summary for the UI + API (raw store included for engine parity). */
+function tb_learning_summary($store) {
+    $rows = function ($rec) {
+        $out = [];
+        foreach ($rec as $key => $s) {
+            $n = $s['wins'] + $s['losses'];
+            $out[] = ['key' => $key, 'wins' => $s['wins'], 'losses' => $s['losses'], 'n' => $n, 'winRate' => $n > 0 ? (int) round($s['wins'] / $n * 100) : null];
+        }
+        tb_usort_stable($out, function ($x, $y) { return $y['n'] <=> $x['n']; });
+        return $out;
+    };
+    $factorRows = array_map(function ($r) use ($store) { $r['mult'] = tb_learned_multiplier($store, $r['key']); return $r; }, $rows($store['factors']));
+    return [
+        'store' => $store,
+        'summary' => [
+            'samples' => $store['samples'],
+            'updatedAt' => $store['updatedAt'],
+            'factors' => $factorRows,
+            'assets' => $rows($store['assets']),
+            'regimes' => $rows($store['regimes']),
+            'sessions' => $rows($store['sessions']),
+            'note' => 'The engine learns from every resolved signal (TP1/TP2 = win, SL = loss). Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Simulated data produces simulated learning. Educational only.',
+            'noteBn' => 'ইঞ্জিন প্রতিটি সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। সিমুলেটেড ডেটায় শেখাও সিমুলেটেড। শুধুমাত্র শিক্ষামূলক।',
+        ],
+    ];
+}
+
+function tb_evaluate_outcomes(&$history, $assetId, $tfKey, $candles, $tfMs, $now, &$learning = null) {
     $changed = false;
     foreach ($history as &$h) {
         if ($h['assetId'] !== $assetId || $h['timeframe'] !== $tfKey) continue;
@@ -1698,7 +1837,12 @@ function tb_evaluate_outcomes(&$history, $assetId, $tfKey, $candles, $tfMs, $now
                 elseif (isset($h['takeProfit2']) && $h['takeProfit2'] !== null && $c['low'] <= $h['takeProfit2']) $hit = 'TP2';
                 elseif ($c['low'] <= $h['takeProfit1']) $hit = 'TP1';
             }
-            if ($hit) { $h['outcome'] = $hit; $h['outcomeAt'] = $c['time']; $changed = true; break; }
+            if ($hit) {
+                $h['outcome'] = $hit; $h['outcomeAt'] = $c['time']; $changed = true;
+                // Self-learning: every decided signal teaches the engine.
+                if ($learning !== null) tb_learn_outcome($learning, $h, $now);
+                break;
+            }
         }
     }
     unset($h);
@@ -1729,6 +1873,12 @@ function tb_push_history(&$history, $a) {
         'rr2' => $a['suggestion']['rr2'],
         'regime' => $a['snapshot']['regime'],
     ];
+    $keys = [];
+    foreach ($a['suggestion']['factors'] as $f) {
+        if (($f['side'] === 'BUY' || $f['side'] === 'SELL') && $f['weight'] > 0) $keys[] = tb_factor_key($f['labelEn'], $f['side']);
+    }
+    $entry['factorKeys'] = array_values(array_unique($keys));
+    $entry['sessionQuality'] = $a['snapshot']['session']['quality'];
     if ($actionable) $entry['outcome'] = 'PENDING';
     array_unshift($history, $entry);
     $history = array_slice($history, 0, 60);

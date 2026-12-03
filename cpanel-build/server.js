@@ -1623,7 +1623,7 @@ function buildSetupChecks(snap, dir) {
   checks.push({ id: "htf", ok: htfOk, labelEn: "Bigger trend", labelBn: "\u09AC\u09A1\u09BC \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1", detailEn: htfOk ? "Higher timeframe agrees" : "Higher timeframe conflicts", detailBn: htfOk ? "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u098F\u0995\u09AE\u09A4" : "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4" });
   return checks;
 }
-function ruleBasedSuggestion(asset, snap, candles, ctx = null) {
+function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, learn = learning) {
   const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap, trend } = snap;
   const a = atr && atr > 0 ? atr : price * 4e-3;
   const p = asset.precision;
@@ -1631,9 +1631,13 @@ function ruleBasedSuggestion(asset, snap, candles, ctx = null) {
   let sell = 0;
   const factors = [];
   const addFactor = (side, weight, labelEn, labelBn) => {
-    factors.push({ side, weight, labelEn, labelBn });
-    if (side === "BUY") buy += weight;
-    else if (side === "SELL") sell += weight;
+    let w = weight;
+    if ((side === "BUY" || side === "SELL") && weight > 0) {
+      w = Math.round(weight * learnedMultiplier(learn, factorKey(labelEn, side)) * 100) / 100;
+    }
+    factors.push({ side, weight: w, labelEn, labelBn });
+    if (side === "BUY") buy += w;
+    else if (side === "SELL") sell += w;
   };
   const strongTrend = adx !== null && adx >= 25 && trend !== "MIXED";
   const addMeanRev = (side, weight, labelEn, labelBn) => {
@@ -1845,6 +1849,29 @@ function ruleBasedSuggestion(asset, snap, candles, ctx = null) {
   if (asset.category !== "crypto" && session.quality === "LOW" && signal !== "NEUTRAL") {
     if (confidence === "high") confidence = "medium";
     factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "Thin-liquidity session \u2014 wider spreads and less reliable fills; extra caution", labelBn: "\u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u0995\u09AE \u098F\u09AE\u09A8 \u09B8\u09C7\u09B6\u09A8 \u2014 \u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09AC\u09C7\u09B6\u09BF \u0993 \u09AB\u09BF\u09B2 \u0995\u09AE \u09A8\u09BF\u09B0\u09CD\u09AD\u09B0\u09AF\u09CB\u0997\u09CD\u09AF; \u09AC\u09BE\u09A1\u09BC\u09A4\u09BF \u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE" });
+  }
+  if (tfKey && signal !== "NEUTRAL") {
+    const st = learn.assets[`${asset.id}|${tfKey}`];
+    const n = st ? st.wins + st.losses : 0;
+    if (st && n >= 12 && st.wins / n < 0.25) {
+      const wr = Math.round(st.wins / n * 100);
+      signal = "NEUTRAL";
+      confidence = "low";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Self-learning: ${asset.symbol} ${tfKey} signals won only ${wr}% of the last ${n} \u2014 standing aside until performance recovers`, labelBn: `\u09B8\u09CD\u09AC-\u09B6\u09BF\u0995\u09CD\u09B7\u09BE: ${asset.symbol} ${tfKey}-\u098F \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 ${n}\u099F\u09BF \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2\u09C7\u09B0 \u09AE\u09BE\u09A4\u09CD\u09B0 ${wr}% \u099C\u09BF\u09A4\u09C7\u099B\u09C7 \u2014 \u09AA\u09BE\u09B0\u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u09A8\u09BE \u09AB\u09C7\u09B0\u09BE \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u09AC\u09BF\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE \u09B9\u099A\u09CD\u099B\u09C7` });
+    } else if (st && n >= 10 && st.wins / n < 0.4) {
+      const wr = Math.round(st.wins / n * 100);
+      if (confidence === "high") confidence = "medium";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Self-learning: recent win rate ${wr}% (${n} signals) on this pair/timeframe \u2014 confidence reduced`, labelBn: `\u09B8\u09CD\u09AC-\u09B6\u09BF\u0995\u09CD\u09B7\u09BE: \u098F\u0987 \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u099C\u09AF\u09BC\u09C7\u09B0 \u09B9\u09BE\u09B0 ${wr}% (${n}\u099F\u09BF \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2) \u2014 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB` });
+    }
+  }
+  if (signal !== "NEUTRAL") {
+    const rst = learn.regimes[regime];
+    const rn = rst ? rst.wins + rst.losses : 0;
+    if (rst && rn >= 10 && rst.wins / rn < 0.35) {
+      const wr = Math.round(rst.wins / rn * 100);
+      if (confidence === "high") confidence = "medium";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Self-learning: ${regimeLabelEn} regime signals won only ${wr}% recently (${rn} signals) \u2014 confidence reduced`, labelBn: `\u09B8\u09CD\u09AC-\u09B6\u09BF\u0995\u09CD\u09B7\u09BE: ${regimeLabelBn} \u09B0\u09C7\u099C\u09BF\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u099C\u09AF\u09BC\u09C7\u09B0 \u09B9\u09BE\u09B0 \u09AE\u09BE\u09A4\u09CD\u09B0 ${wr}% (${rn}\u099F\u09BF \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2) \u2014 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB` });
+    }
   }
   const slMult = regime === "VOLATILE" ? 2 : regime === "RANGING" ? 1.2 : 1.5;
   const tp1R = 2;
@@ -2182,6 +2209,105 @@ Return ONLY JSON:
 var analysisCache = /* @__PURE__ */ new Map();
 var inflight = /* @__PURE__ */ new Map();
 var historyFile = path2.resolve(__dirname2, "market-analysis-history.json");
+var learningFile = path2.resolve(__dirname2, "market-analysis-learning.json");
+function emptyLearning() {
+  return { version: 1, updatedAt: 0, samples: 0, learnedIds: [], factors: {}, assets: {}, regimes: {}, sessions: {} };
+}
+var learning = emptyLearning();
+try {
+  if (fs2.existsSync(learningFile)) {
+    const parsed = JSON.parse(fs2.readFileSync(learningFile, "utf-8"));
+    if (parsed && parsed.version === 1) learning = { ...emptyLearning(), ...parsed };
+  }
+} catch {
+  learning = emptyLearning();
+}
+function saveLearning() {
+  try {
+    fs2.writeFileSync(learningFile, JSON.stringify(learning), "utf-8");
+  } catch {
+  }
+}
+function factorKey(labelEn, side) {
+  const rules = [
+    ["divergence", "divergence"],
+    ["EMAs are stacked", "emaStack"],
+    ["200 EMA", "ema200"],
+    ["MACD momentum", "macd"],
+    ["Bollinger Band", "bb"],
+    ["near support", "support"],
+    ["near resistance", "resistance"],
+    ["ADX", "adx"],
+    ["Volume spike", "volume"],
+    ["Candlestick pattern", "pattern"],
+    ["golden retracement", "fib"],
+    ["Stochastic", "stoch"],
+    ["Donchian", "donchian"],
+    ["pivot support", "pivot"],
+    ["pivot resistance", "pivot"],
+    ["Supertrend", "supertrend"],
+    ["VWAP", "vwap"],
+    ["Higher timeframe", "htf"],
+    ["Fear & Greed", "fng"],
+    ["Risk sentiment", "risk"],
+    ["stronger across pairs", "strength"],
+    ["RSI", "rsi"]
+  ];
+  for (const [needle, cat] of rules) {
+    if (labelEn.includes(needle)) return `${cat}:${side}`;
+  }
+  return `other:${side}`;
+}
+function learnedMultiplier(store, key) {
+  const st = store.factors[key];
+  if (!st) return 1;
+  const n = st.wins + st.losses;
+  if (n < 8) return 1;
+  const winRate = st.wins / n;
+  const raw = 1 + (winRate - 0.5) * (n / (n + 20));
+  return Math.round(Math.max(0.6, Math.min(1.4, raw)) * 100) / 100;
+}
+function learnFromOutcome(h, store = learning, now = Date.now()) {
+  const win = h.outcome === "TP1" || h.outcome === "TP2";
+  const loss = h.outcome === "SL";
+  if (!win && !loss || store.learnedIds.includes(h.id)) return false;
+  const bump = (rec, key) => {
+    if (!rec[key]) rec[key] = { wins: 0, losses: 0 };
+    if (win) rec[key].wins += 1;
+    else rec[key].losses += 1;
+  };
+  for (const key of h.factorKeys ?? []) {
+    if (key.split(":")[1] === h.signal) bump(store.factors, key);
+  }
+  bump(store.assets, `${h.assetId}|${h.timeframe}`);
+  if (h.regime) bump(store.regimes, h.regime);
+  if (h.sessionQuality) bump(store.sessions, h.sessionQuality);
+  store.samples += 1;
+  store.updatedAt = now;
+  store.learnedIds.unshift(h.id);
+  store.learnedIds = store.learnedIds.slice(0, 500);
+  return true;
+}
+function learningSummary(store = learning) {
+  const rows = (rec) => Object.entries(rec).map(([key, s]) => {
+    const n = s.wins + s.losses;
+    return { key, wins: s.wins, losses: s.losses, n, winRate: n > 0 ? Math.round(s.wins / n * 100) : null };
+  }).sort((x, y) => y.n - x.n);
+  const factorRows = rows(store.factors).map((r) => ({ ...r, mult: learnedMultiplier(store, r.key) }));
+  return {
+    store,
+    summary: {
+      samples: store.samples,
+      updatedAt: store.updatedAt,
+      factors: factorRows,
+      assets: rows(store.assets),
+      regimes: rows(store.regimes),
+      sessions: rows(store.sessions),
+      note: "The engine learns from every resolved signal (TP1/TP2 = win, SL = loss). Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6\u20131.4\xD7. Poor recent performance on a pair/timeframe or regime caps confidence. Simulated data produces simulated learning. Educational only.",
+      noteBn: "\u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BF \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2\u09C7\u09B0 \u09AA\u09CD\u09B0\u0995\u09C3\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2 (TP1/TP2 = \u099C\u09AF\u09BC, SL = \u09AA\u09B0\u09BE\u099C\u09AF\u09BC) \u09A5\u09C7\u0995\u09C7 \u09B6\u09C7\u0996\u09C7\u0964 \u09EE\u099F\u09BF\u09B0 \u0995\u09AE \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09AF\u09BE\u0995\u09CD\u099F\u09B0\u09C7\u09B0 \u0993\u099C\u09A8 \u09AC\u09A6\u09B2\u09BE\u09AF\u09BC \u09A8\u09BE; \u099B\u09CB\u099F \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09AA\u09CD\u09B0\u09B6\u09AE\u09BF\u09A4 \u098F\u09AC\u0982 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09E6.\u09EC\u2013\u09E7.\u09EA \u0997\u09C1\u09A3\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B8\u09C0\u09AE\u09BE\u09AC\u09A6\u09CD\u09A7\u0964 \u0995\u09CB\u09A8\u09CB \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BE \u09B0\u09C7\u099C\u09BF\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09AA\u09BE\u09B0\u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u0996\u09BE\u09B0\u09BE\u09AA \u09B9\u09B2\u09C7 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09AF\u09BC\u0964 \u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1 \u09A1\u09C7\u099F\u09BE\u09AF\u09BC \u09B6\u09C7\u0996\u09BE\u0993 \u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1\u0964 \u09B6\u09C1\u09A7\u09C1\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B6\u09BF\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995\u0964"
+    }
+  };
+}
 var history = [];
 try {
   if (fs2.existsSync(historyFile)) {
@@ -2220,6 +2346,8 @@ function pushHistory(a) {
     rr1: a.suggestion.riskReward,
     rr2: a.suggestion.rr2,
     regime: a.snapshot.regime,
+    factorKeys: [...new Set(a.suggestion.factors.filter((f) => (f.side === "BUY" || f.side === "SELL") && f.weight > 0).map((f) => factorKey(f.labelEn, f.side)))],
+    sessionQuality: a.snapshot.session.quality,
     outcome: actionable ? "PENDING" : void 0
   });
   history = history.slice(0, 60);
@@ -2256,6 +2384,7 @@ function evaluateOutcomes(asset, tfKey, candles) {
         h.outcome = hit;
         h.outcomeAt = c.time;
         changed = true;
+        if (learnFromOutcome(h)) saveLearning();
         break;
       }
     }
@@ -2362,7 +2491,7 @@ async function runAnalysis(asset, tfKey) {
   const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
   const ctx = buildContext(asset, tfKey, Date.now(), events, fng);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
-  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx);
+  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey);
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
   if (engine === "gemini") {
     suggestion.factors.unshift({
@@ -2566,6 +2695,16 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
   });
   app2.get("/api/analysis/performance", requireAnalysisAdmin, (_req, res) => {
     res.json({ status: "success", performance: performanceStats() });
+  });
+  app2.get("/api/analysis/learning", requireAnalysisAdmin, (_req, res) => {
+    res.json({ status: "success", learning: learningSummary() });
+  });
+  app2.post("/api/analysis/learning/reset", requireAnalysisAdmin, (req, res) => {
+    const s = requireAnalysisCsrf(req, res);
+    if (!s) return;
+    learning = emptyLearning();
+    saveLearning();
+    res.json({ status: "success", message: "Learning state reset. The engine will learn again from new outcomes." });
   });
   app2.post("/api/analysis/history/clear", requireAnalysisAdmin, (req, res) => {
     const s = requireAnalysisCsrf(req, res);

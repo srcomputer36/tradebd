@@ -296,4 +296,27 @@ export interface PerformanceStats {
   note: string;
 }
 
+/** One tracked category in the self-learning store (factor / pair / regime / session). */
+export interface LearningRow {
+  key: string;
+  wins: number;
+  losses: number;
+  n: number;
+  winRate: number | null;
+  /** Learned weight multiplier (factors only; 1 = unchanged). */
+  mult?: number;
+}
+
+/** What the engine has learned from resolved signals (TP/SL outcomes). */
+export interface LearningSummary {
+  samples: number;
+  updatedAt: number;
+  factors: LearningRow[];
+  assets: LearningRow[];
+  regimes: LearningRow[];
+  sessions: LearningRow[];
+  note: string;
+  noteBn: string;
+}
+
 export const ANALYSIS_TIMEFRAMES = ['5m', '15m', '1h', '4h', '1d'] as const;
