@@ -406,6 +406,123 @@ foreach (['btc-usdt', 'eth-usdt', 'eur-usd', 'gbp-usd', 'xau-usd'] as $id) {
 $out['rr_min2'] = $rrOk;
 $out['rr_found'] = $rrFound;
 
+// 11) Accuracy guards v2: trend damping, weak-setup gate, room-to-target, session caution
+$mkTrend = function ($dir) {
+  // 260 bars so the 200-EMA seeds and the EMA stack defines a clear trend;
+  // a small counter-tick every 3rd bar keeps RSI realistic (not pinned at 0/100).
+  $cs = []; $now = 1700000000000; $tf = 3600000; $n = 260;
+  for ($i = 0; $i < $n; $i++) {
+    $p = $dir === 'DOWN' ? 100 - 0.15 * $i + ($i % 3 === 0 ? 0.2 : 0) : 100 + 0.15 * $i - ($i % 3 === 0 ? 0.2 : 0);
+    $cs[] = ['time' => $now - ($n - 1 - $i) * $tf, 'open' => $p, 'high' => $p * 1.001, 'low' => $p * 0.999, 'close' => $p, 'volume' => 100];
+  }
+  return $cs;
+};
+$downCs = $mkTrend('DOWN');
+$downSnap = tb_build_snapshot($downCs, 5);
+$downSg = tb_rule_suggestion($asset, $downSnap, $downCs);
+$out['damp_down_not_buy'] = $downSg['signal'] !== 'BUY';
+$hasIgnored = false; $hasBuyRsi = false;
+foreach ($downSg['factors'] as $f) {
+  if ($f['side'] === 'NEUTRAL' && strpos($f['labelEn'], 'ignored against the strong downtrend') !== false) $hasIgnored = true;
+  if ($f['side'] === 'BUY' && strpos($f['labelEn'], 'RSI') === 0) $hasBuyRsi = true;
+}
+$out['damp_down_rsi_ignored'] = $hasIgnored && !$hasBuyRsi;
+$out['damp_down_adx'] = $downSnap['adx']; $out['damp_down_trend'] = $downSnap['trend']; $out['damp_down_rsi'] = $downSnap['rsi'];
+$upCs = $mkTrend('UP');
+$upSnap = tb_build_snapshot($upCs, 5);
+$upSg = tb_rule_suggestion($asset, $upSnap, $upCs);
+$out['damp_up_not_sell'] = $upSg['signal'] !== 'SELL';
+$hasIgnoredUp = false; $hasSellRsi = false;
+foreach ($upSg['factors'] as $f) {
+  if ($f['side'] === 'NEUTRAL' && strpos($f['labelEn'], 'ignored against the strong uptrend') !== false) $hasIgnoredUp = true;
+  if ($f['side'] === 'SELL' && strpos($f['labelEn'], 'RSI') === 0) $hasSellRsi = true;
+}
+$out['damp_up_rsi_ignored'] = $hasIgnoredUp && !$hasSellRsi;
+
+// crafted-snapshot helper: strip every vote/check source, then re-add selectively
+$mkBare = function () use ($asset) {
+  $sim = tb_simulate_candles($asset, '1h');
+  $sn = tb_build_snapshot($sim, $asset['precision']);
+  foreach (['rsi','macdHist','macdHistPrev','bbUpper','bbLower','adx','plusDI','minusDI','volumeRatio','pattern','fib','stochK','stochD','divergence','donchian','pivots','htf','supertrend','vwap','ema20','ema50','ema200','dataQuality'] as $k) $sn[$k] = null;
+  $sn['levels'] = [];
+  $sn['trend'] = 'MIXED';
+  $sn['regime'] = 'RANGING';
+  $sn['session'] = ['nameEn' => 'London Session', 'nameBn' => 'লন্ডন সেশন', 'overlap' => false, 'quality' => 'HIGH', 'noteEn' => '', 'noteBn' => ''];
+  return [$sn, $sim];
+};
+$buyVotes = function (&$sn) {
+  $pr = $sn['price'];
+  $sn['ema20'] = $pr * 0.99; $sn['ema50'] = $pr * 0.98; $sn['ema200'] = $pr * 0.97;
+  $sn['supertrend'] = ['direction' => 'UP', 'value' => $pr * 0.95];
+  $sn['vwap'] = $pr * 0.99;
+  $sn['trend'] = 'UP';
+};
+
+// weak-setup gate: net >= 3 votes but only 2/6 checks -> NEUTRAL + low
+[$snW, $csW] = $mkBare();
+$buyVotes($snW);
+$sgW = tb_rule_suggestion($asset, $snW, $csW);
+$out['weak_gate_signal'] = $sgW['signal'];
+$out['weak_gate_conf'] = $sgW['confidence'];
+$weakFactor = false;
+foreach ($sgW['factors'] as $f) { if (strpos($f['labelEn'], '/6 setup conditions met — too weak to trade') !== false) $weakFactor = true; }
+$out['weak_gate_factor'] = $weakFactor;
+
+// room-to-target: strong BUY but resistance 0.5 ATR above -> blocked NEUTRAL
+[$snB, $csB] = $mkBare();
+$buyVotes($snB);
+$snB['rsi'] = 55.0; $snB['macdHist'] = 0.5; $snB['macdHistPrev'] = 0.4;
+$snB['volumeRatio'] = 1.5; $snB['adx'] = 30.0; $snB['plusDI'] = 25.0; $snB['minusDI'] = 15.0;
+$aB = $snB['atr'];
+$snB['levels'] = [['type' => 'RESISTANCE', 'price' => $snB['price'] + 0.5 * $aB]];
+$sgB = tb_rule_suggestion($asset, $snB, $csB);
+$out['room_block_signal'] = $sgB['signal'];
+$out['room_block_conf'] = $sgB['confidence'];
+$roomFactor = false;
+foreach ($sgB['factors'] as $f) { if (strpos($f['labelEn'], 'not enough room for a 1:2 target') !== false) $roomFactor = true; }
+$out['room_block_factor'] = $roomFactor;
+$out['room_block_plain'] = strpos($sgB['plainEn'], 'no room for a 1:2 reward') !== false;
+
+// room cap: resistance 2.0 ATR above (between 1.6R and 2.2R) -> BUY kept, high capped to medium
+[$snC, $csC] = $mkBare();
+$buyVotes($snC);
+$snC['rsi'] = 55.0; $snC['macdHist'] = 0.5; $snC['macdHistPrev'] = 0.4;
+$snC['volumeRatio'] = 1.5; $snC['adx'] = 30.0; $snC['plusDI'] = 25.0; $snC['minusDI'] = 15.0;
+$snC['levels'] = [['type' => 'RESISTANCE', 'price' => $snC['price'] + 2.0 * $snC['atr']]];
+$sgC = tb_rule_suggestion($asset, $snC, $csC);
+$out['room_cap_signal'] = $sgC['signal'];
+$out['room_cap_conf'] = $sgC['confidence'];
+$capFactor = false;
+foreach ($sgC['factors'] as $f) { if (strpos($f['labelEn'], 'sits just before TP1') !== false) $capFactor = true; }
+$out['room_cap_factor'] = $capFactor;
+$out['room_cap_rr'] = $sgC['riskReward'];
+
+// thin-session caution: forex LOW session caps high -> medium; crypto unaffected
+[$snS, $csS] = $mkBare();
+$buyVotes($snS);
+$snS['rsi'] = 55.0; $snS['macdHist'] = 0.5; $snS['macdHistPrev'] = 0.4;
+$snS['volumeRatio'] = 1.5; $snS['adx'] = 30.0; $snS['plusDI'] = 25.0; $snS['minusDI'] = 15.0;
+$snS['session']['quality'] = 'LOW';
+$sgS = tb_rule_suggestion($asset, $snS, $csS);
+$out['session_forex_signal'] = $sgS['signal'];
+$out['session_forex_conf'] = $sgS['confidence'];
+$thinFactor = false;
+foreach ($sgS['factors'] as $f) { if (strpos($f['labelEn'], 'Thin-liquidity session') !== false) $thinFactor = true; }
+$out['session_forex_factor'] = $thinFactor;
+$sgSC = tb_rule_suggestion($btc, $snS, $csS);
+$out['session_crypto_conf'] = $sgSC['confidence'];
+
+// damping is trend-strength aware: ADX 15 downtrend keeps the oversold BUY vote
+[$snR, $csR] = $mkBare();
+$snR['rsi'] = 25.0; $snR['adx'] = 15.0; $snR['trend'] = 'DOWN';
+$sgR = tb_rule_suggestion($asset, $snR, $csR);
+$rangingBuyRsi = false; $rangingIgnored = false;
+foreach ($sgR['factors'] as $f) {
+  if ($f['side'] === 'BUY' && strpos($f['labelEn'], 'near oversold') !== false) $rangingBuyRsi = true;
+  if (strpos($f['labelEn'], 'ignored against') !== false) $rangingIgnored = true;
+}
+$out['damp_ranging_keeps_vote'] = $rangingBuyRsi && !$rangingIgnored;
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -430,6 +547,13 @@ echo json_encode($out);
   check('risk sentiment: RISK_ON / RISK_OFF / null', u.risk_on === 'RISK_ON' && u.risk_off === 'RISK_OFF' && u.risk_null === null, `${u.risk_on}/${u.risk_off}/${u.risk_null}`);
   check('currency strength: USD weak, EUR strong, <6 pairs null', u.strength_usd_weak === true && u.strength_eur_strong === true && u.strength_null_few === null, JSON.stringify({ usd: u.strength_usd_weak, eur: u.strength_eur_strong, few: u.strength_null_few }));
   check('every trade signal carries >= 1:2 reward:risk', u.rr_min2 === true && u.rr_found === true, `min2=${u.rr_min2} found=${u.rr_found}`);
+  check('strong downtrend: oversold RSI vote ignored, never BUY', u.damp_down_not_buy === true && u.damp_down_rsi_ignored === true && u.damp_down_adx >= 25 && u.damp_down_trend === 'DOWN' && u.damp_down_rsi < 32, JSON.stringify({ sig: u.damp_down_not_buy, ign: u.damp_down_rsi_ignored, adx: u.damp_down_adx, trend: u.damp_down_trend, rsi: u.damp_down_rsi }));
+  check('strong uptrend: overbought RSI vote ignored, never SELL', u.damp_up_not_sell === true && u.damp_up_rsi_ignored === true, JSON.stringify({ sig: u.damp_up_not_sell, ign: u.damp_up_rsi_ignored }));
+  check('weak setup (<3/6 checks) forces NEUTRAL + low', u.weak_gate_signal === 'NEUTRAL' && u.weak_gate_conf === 'low' && u.weak_gate_factor === true, `${u.weak_gate_signal}/${u.weak_gate_conf}/${u.weak_gate_factor}`);
+  check('blocked target (resistance <1.6R) forces NEUTRAL + explanation', u.room_block_signal === 'NEUTRAL' && u.room_block_conf === 'low' && u.room_block_factor === true && u.room_block_plain === true, JSON.stringify({ s: u.room_block_signal, c: u.room_block_conf, f: u.room_block_factor, p: u.room_block_plain }));
+  check('resistance just before TP1 keeps BUY but caps confidence', u.room_cap_signal === 'BUY' && u.room_cap_conf === 'medium' && u.room_cap_factor === true && u.room_cap_rr === 2, JSON.stringify({ s: u.room_cap_signal, c: u.room_cap_conf, f: u.room_cap_factor, rr: u.room_cap_rr }));
+  check('thin session caps forex confidence, crypto unaffected', u.session_forex_signal === 'BUY' && u.session_forex_conf === 'medium' && u.session_forex_factor === true && u.session_crypto_conf === 'high', JSON.stringify({ fx: u.session_forex_conf, f: u.session_forex_factor, crypto: u.session_crypto_conf }));
+  check('damping only in strong trends: ADX 15 keeps oversold vote', u.damp_ranging_keeps_vote === true, String(u.damp_ranging_keeps_vote));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }
