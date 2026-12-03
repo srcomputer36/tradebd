@@ -1001,7 +1001,7 @@ export const MarketIntelView: React.FC<MarketIntelViewProps> = ({
                 style={{ left: `${(activeBstHourFloat / 24) * 100}%` }}
                 className="absolute top-0 bottom-0 w-0.5 bg-[#2f9aa6] z-20 pointer-events-none"
               >
-                <div className=" -translate-x-1/2 -top-1 bg-[#2f9aa6] text-[#f0ebe0] text-[9px] font-mono font-bold px-1 rounded">
+                <div className=" -translate-x-1/2 -top-1 bg-[#2f9aa6] text-[#f8f4ec] text-[9px] font-mono font-bold px-1 rounded">
                   {formatBstClock(activeBstHourFloat, false)}
                 </div>
               </div>

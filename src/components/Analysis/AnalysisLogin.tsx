@@ -80,7 +80,7 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         </div>
 
         {auth.notice && (
-          <div className="mb-4 rounded-lg border border-[#2a5250] bg-[#16302f] px-3 py-2 text-[11px] text-[#6fc9d3]">
+          <div className="mb-4 rounded-lg border border-[#2a5250] bg-[#16302f] px-3 py-2 text-[11px] text-[#93e1ea]">
             {auth.notice}
           </div>
         )}
@@ -118,7 +118,7 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   required
                   autoFocus
                   disabled={lockLeft > 0 || auth.busy}
-                  className="w-full min-h-[42px] rounded-lg bg-slate-900 border border-slate-700 px-3.5 pr-11 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-50"
+                  className="w-full min-h-[42px] rounded-lg bg-slate-900 border border-slate-700 px-3.5 pr-11 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
                   placeholder={isSetup ? (isBn ? 'কমপক্ষে ৮ অক্ষর' : 'At least 8 characters') : '••••••••'}
                 />
                 <button
@@ -146,7 +146,7 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   maxLength={200}
                   required
                   disabled={lockLeft > 0 || auth.busy}
-                  className="w-full min-h-[42px] rounded-lg bg-slate-900 border border-slate-700 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-50"
+                  className="w-full min-h-[42px] rounded-lg bg-slate-900 border border-slate-700 px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
                   placeholder={isBn ? 'আবার লিখুন' : 'Type it again'}
                 />
               </label>
@@ -173,7 +173,7 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             <button
               type="submit"
               disabled={auth.busy || lockLeft > 0 || !password || (isSetup && !confirm)}
-              className="mt-1 flex items-center justify-center gap-2 min-h-[44px] rounded-lg bg-cyan-400 text-slate-950 text-sm font-extrabold hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="mt-1 flex items-center justify-center gap-2 min-h-[44px] rounded-lg bg-cyan-400 text-slate-950 text-sm font-extrabold hover:bg-cyan-300 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
               {auth.busy ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

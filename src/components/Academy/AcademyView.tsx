@@ -480,7 +480,7 @@ export const AcademyView: React.FC = () => {
                     <button
                       onClick={handleSubmitQuizAnswer}
                       disabled={selectedOption === null}
-                      className="w-full py-2.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-bold text-xs rounded-lg transition-colors shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                      className="w-full py-2.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white font-bold text-xs rounded-lg transition-colors shadow-sm cursor-pointer disabled:cursor-not-allowed"
                     >
                       {t('submitAnswer')}
                     </button>
