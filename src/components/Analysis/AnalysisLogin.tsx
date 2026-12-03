@@ -80,7 +80,7 @@ export const AnalysisLogin: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         </div>
 
         {auth.notice && (
-          <div className="mb-4 rounded-lg border border-[#bcd8d8] bg-[#e3efef] px-3 py-2 text-[11px] text-[#0b5d66]">
+          <div className="mb-4 rounded-lg border border-[#2a5250] bg-[#16302f] px-3 py-2 text-[11px] text-[#6fc9d3]">
             {auth.notice}
           </div>
         )}
