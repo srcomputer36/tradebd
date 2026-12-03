@@ -1001,6 +1001,22 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const snap = detail?.snapshot;
   const sStyle = signalStyles(sug?.signal || 'NEUTRAL');
 
+  // History entry backing the currently displayed signal — target of the
+  // prominent one-click feedback banner inside the signal card.
+  const feedbackEntry = detail
+    ? history.find((h) => h.id === detail.id) ??
+      history.find(
+        (h) =>
+          h.assetId === detail.asset.id &&
+          h.timeframe === detail.timeframe &&
+          (h.signal === 'BUY' || h.signal === 'SELL'),
+      )
+    : undefined;
+  const fbManualWin =
+    feedbackEntry?.outcomeSource === 'manual' &&
+    (feedbackEntry.outcome === 'TP1' || feedbackEntry.outcome === 'TP2');
+  const fbManualLoss = feedbackEntry?.outcomeSource === 'manual' && feedbackEntry.outcome === 'SL';
+
   const confidenceLabel = (c: string) =>
     c === 'high' ? (isBn ? 'উচ্চ' : 'High') : c === 'medium' ? (isBn ? 'মাঝারি' : 'Medium') : isBn ? 'কম' : 'Low';
 
@@ -1567,6 +1583,68 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   {isBn
                     ? 'এই মুহূর্তে পরিষ্কার সেটআপ নেই — ট্রেড না করাই ভালো সিদ্ধান্ত।'
                     : 'No clean setup right now — staying out is the better trade.'}
+                </div>
+              )}
+
+              {/* One-click trade feedback — prominent, right under the trade levels */}
+              {sug && sug.signal !== 'NEUTRAL' && feedbackEntry && (
+                <div className="rounded-lg border-2 border-[#7e22ce] bg-[#170b2b] px-3 py-3">
+                  <div className="text-[11px] font-extrabold text-[#c084fc] flex items-center gap-1.5 mb-2">
+                    <Brain className="w-3.5 h-3.5" />
+                    {isBn ? 'ট্রেড করেছেন? ফলাফল এক ক্লিকে জানান' : 'Took this trade? Report the result in one click'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      disabled={feedbackBusy === feedbackEntry.id}
+                      onClick={() => handleFeedback(feedbackEntry.id, 'WIN')}
+                      title={isBn ? 'ট্রেড সফল হয়েছে (TP হিট) — ইঞ্জিন সাথে সাথে শিখবে' : 'Trade was successful (TP hit) — the engine learns instantly'}
+                      className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg border-2 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50 ${
+                        fbManualWin
+                          ? 'bg-[#064e3b] border-emerald-400 text-emerald-200'
+                          : 'bg-[#052e16] border-emerald-700 text-emerald-300 hover:bg-[#064e3b] hover:border-emerald-500'
+                      }`}
+                    >
+                      <Check className="w-4 h-4" />
+                      {isBn ? 'সফল হয়েছে' : 'Successful'}
+                    </button>
+                    <button
+                      disabled={feedbackBusy === feedbackEntry.id}
+                      onClick={() => handleFeedback(feedbackEntry.id, 'LOSS')}
+                      title={isBn ? 'ট্রেড ব্যর্থ হয়েছে (SL হিট) — ইঞ্জিন সাথে সাথে শিখবে' : 'Trade failed (SL hit) — the engine learns instantly'}
+                      className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg border-2 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50 ${
+                        fbManualLoss
+                          ? 'bg-[#881337] border-rose-400 text-rose-200'
+                          : 'bg-[#4c0519] border-rose-800 text-rose-300 hover:bg-[#881337] hover:border-rose-500'
+                      }`}
+                    >
+                      <X className="w-4 h-4" />
+                      {isBn ? 'ব্যর্থ হয়েছে' : 'Failed'}
+                    </button>
+                  </div>
+                  {feedbackEntry.outcomeSource === 'manual' ? (
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold text-slate-200">
+                        ✍ {isBn
+                          ? `আপনার ফলাফল: ${fbManualWin ? 'সফল ✅' : 'ব্যর্থ ❌'} — ইঞ্জিন শিখেছে`
+                          : `Your result: ${fbManualWin ? 'win ✅' : 'loss ❌'} — engine learned it`}
+                      </span>
+                      <button
+                        disabled={feedbackBusy === feedbackEntry.id}
+                        onClick={() => handleFeedback(feedbackEntry.id, 'CLEAR')}
+                        title={isBn ? 'আপনার দেওয়া ফলাফল মুছে দিন' : 'Remove your reported result'}
+                        className="flex items-center gap-1 px-2 py-1 rounded-md border border-slate-600 bg-slate-800 text-[10px] font-bold text-slate-300 hover:text-rose-300 hover:border-rose-500/50 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        {isBn ? 'মুছুন' : 'Undo'}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[9px] leading-relaxed text-slate-400">
+                      {isBn
+                        ? 'আপনার আসল ট্রেডের ফলাফল ইঞ্জিনকে সাথে সাথে শেখায় — পরের সাজেশন আরও নির্ভুল হয়। ভুল ক্লিক হলে মুছে দিতে পারবেন।'
+                        : 'Your real trade result teaches the engine instantly — future suggestions get sharper. You can undo a mistaken click.'}
+                    </p>
+                  )}
                 </div>
               )}
 
