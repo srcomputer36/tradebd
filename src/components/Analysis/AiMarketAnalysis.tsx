@@ -34,6 +34,7 @@ import {
   BarChart3,
   ChevronDown,
   Search,
+  ShieldCheck,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
@@ -1130,6 +1131,26 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           {detail && (
             <span className="text-[10px] text-slate-500 font-mono">
               {isBn ? 'আপডেট:' : 'Updated:'} {new Date(detail.at).toLocaleTimeString()}
+              {detail.snapshot?.dataQuality && (
+                <span
+                  className={`ml-2 px-1.5 py-0.5 rounded font-bold ${
+                    detail.snapshot.dataQuality.freshness === 'FRESH'
+                      ? 'bg-[#16301f] text-[#6cc796]'
+                      : detail.snapshot.dataQuality.freshness === 'DELAYED'
+                        ? 'bg-[#332810] text-[#e0b050]'
+                        : 'bg-[#361a20] text-[#e88290]'
+                  }`}
+                  title={isBn ? 'সিগন্যালটি কত তাজা ডেটার ভিত্তিতে তৈরি' : 'How fresh the data behind this signal is'}
+                >
+                  {isBn
+                    ? detail.snapshot.dataQuality.freshness === 'FRESH'
+                      ? 'তাজা ডেটা'
+                      : detail.snapshot.dataQuality.freshness === 'DELAYED'
+                        ? 'বিলম্বিত ডেটা'
+                        : 'পুরনো ডেটা'
+                    : detail.snapshot.dataQuality.freshness}
+                </span>
+              )}
               {detail.dataSource === 'simulated' && (
                 <span className="ml-2 text-amber-400">
                   {detail.dataNote === 'forex-key-missing'
@@ -1186,6 +1207,37 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   <p className="text-[11px] leading-relaxed text-[#ddd5c6]">{isBn ? sug.plainBn : sug.plainEn}</p>
                 </div>
               )}
+
+              {/* Data-quality warning — honesty first: closed market, stale feed, bad tick */}
+              {snap?.dataQuality && (snap.dataQuality.marketClosed || snap.dataQuality.freshness !== 'FRESH' || snap.dataQuality.spike) && (
+                <div
+                  className={`rounded-lg border px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 ${
+                    snap.dataQuality.marketClosed || snap.dataQuality.freshness === 'STALE'
+                      ? 'bg-[#361a20] border-[#5c2a34] text-[#e88290]'
+                      : 'bg-[#332810] border-[#5c4a20] text-[#e0b050]'
+                  }`}
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {snap.dataQuality.marketClosed
+                      ? isBn
+                        ? 'মার্কেট এখন সাপ্তাহিক ছুটিতে বন্ধ — নতুন দর আসছে না। মার্কেট খোলার পর তাজা ডেটায় সিগন্যাল দেখুন।'
+                        : 'The market is closed for the weekend — no fresh quotes are arriving. Check the signal on fresh data after it reopens.'
+                      : snap.dataQuality.freshness === 'STALE'
+                        ? isBn
+                          ? `সর্বশেষ দর ${Math.round(snap.dataQuality.ageMinutes)} মিনিট পুরনো — ডেটা ফিড আপডেট হচ্ছে না। পুরনো দামে সিগন্যাল ভুল হতে পারে।`
+                          : `The last quote is ${Math.round(snap.dataQuality.ageMinutes)} minutes old — the feed is not updating. Signals on stale prices can be wrong.`
+                        : snap.dataQuality.freshness === 'DELAYED'
+                          ? isBn
+                            ? 'ডেটা ফিড বিলম্বিত — সিগন্যাল কিছুটা পুরনো দামের ভিত্তিতে তৈরি। বাড়তি সতর্ক থাকুন।'
+                            : 'The data feed is delayed — the signal is based on slightly old prices. Be extra careful.'
+                          : isBn
+                            ? 'শেষ ক্যান্ডেলে অস্বাভাবিক প্রাইস স্পাইক — ভুল টিক হতে পারে। বাড়তি সতর্ক থাকুন।'
+                            : 'Abnormal price spike in the last candle — it may be a bad tick. Be extra careful.'}
+                  </span>
+                </div>
+              )}
+
               <div className="flex items-center justify-between gap-3">
                 <div className="flex flex-col gap-1.5">
                   <span className={`inline-flex items-center gap-1.5 text-sm font-extrabold px-3 py-1.5 rounded-lg w-fit ${sStyle.solid}`}>
@@ -1289,6 +1341,72 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                     {isBn
                       ? '✓ = শর্তটি ট্রেডের পক্ষে। ৬টির মধ্যে ৪টি মিললে তবেই আস্থা "উচ্চ" ধরা হয়।'
                       : '✓ = condition supports the trade. "High" confidence needs at least 4 of 6.'}
+                  </p>
+                </div>
+              )}
+
+              {/* Accuracy verification — where every number comes from */}
+              {snap && (
+                <div className="rounded-lg border border-slate-700 bg-slate-900/50 px-3 py-2.5">
+                  <div className="text-[10px] font-extrabold text-slate-300 flex items-center gap-1 mb-1.5">
+                    <ShieldCheck className="w-3 h-3" /> {isBn ? 'নির্ভুলতা যাচাই' : 'Accuracy checks'}
+                  </div>
+                  <div className="flex flex-col gap-1 text-[10px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">{isBn ? 'ডেটার তাজা-ভাব' : 'Data freshness'}</span>
+                      <span
+                        className={`font-bold ${
+                          snap.dataQuality?.freshness === 'FRESH'
+                            ? 'text-[#6cc796]'
+                            : snap.dataQuality?.freshness === 'DELAYED'
+                              ? 'text-[#e0b050]'
+                              : 'text-[#e88290]'
+                        }`}
+                      >
+                        {snap.dataQuality
+                          ? isBn
+                            ? snap.dataQuality.freshness === 'FRESH'
+                              ? 'তাজা'
+                              : snap.dataQuality.freshness === 'DELAYED'
+                                ? 'বিলম্বিত'
+                                : 'পুরনো'
+                            : snap.dataQuality.freshness
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">{isBn ? 'সর্বশেষ ক্যান্ডেল' : 'Last candle'}</span>
+                      <span className="font-mono text-slate-300">
+                        {snap.dataQuality ? new Date(snap.dataQuality.lastCandleAt).toLocaleString(isBn ? 'bn-BD' : 'en-GB') : '—'}
+                      </span>
+                    </div>
+                    {snap.dataQuality && snap.dataQuality.gaps > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400">{isBn ? 'ডেটা ফিডে ফাঁক' : 'Feed gaps'}</span>
+                        <span className="font-mono text-[#e0b050]">{snap.dataQuality.gaps}</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">{isBn ? 'লেভেল ও স্কোরের উৎস' : 'Levels & score source'}</span>
+                      <span className="font-bold text-[#6cc796]">{isBn ? 'রুল ইঞ্জিন (নির্ণায়ক গণনা)' : 'Rule engine (deterministic)'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">{isBn ? 'AI ব্যাখ্যা' : 'AI explanation'}</span>
+                      <span className={`font-bold ${detail?.engine === 'gemini' ? 'text-[#6cc796]' : 'text-slate-400'}`}>
+                        {detail?.engine === 'gemini'
+                          ? isBn
+                            ? 'সংখ্যা মিলিয়ে যাচাই করা ✓'
+                            : 'Fact-checked ✓'
+                          : isBn
+                            ? 'ব্যবহৃত হয়নি (রুল টেক্সট)'
+                            : 'Not used (rule text)'}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[9px] text-slate-500 mt-1.5 leading-relaxed">
+                    {isBn
+                      ? 'কোনো AI-বানানো সংখ্যা দেখানো হয় না — প্রতিটি লেভেল ইঞ্জিনের গণনা থেকে আসে। তারপরও সিগন্যাল ১০০% সঠিক হবে এমন নিশ্চয়তা নেই; রিস্ক ম্যানেজমেন্ট মেনে চলুন।'
+                      : 'No AI-invented numbers are shown — every level comes from engine math. No signal is guaranteed correct; always follow risk management.'}
                   </p>
                 </div>
               )}
@@ -1462,8 +1580,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               <p className="text-[9px] text-slate-500 mt-auto">
                 {detail.engine === 'gemini'
                   ? isBn
-                    ? 'জেমিনি এআই দ্বারা বিশ্লেষিত · শিক্ষামূলক'
-                    : 'Analyzed by Gemini AI · Educational'
+                    ? 'ব্যাখ্যা: জেমিনি AI (যাচাইকৃত) · গণনা: রুল ইঞ্জিন · শিক্ষামূলক'
+                    : 'Explanation: Gemini AI (verified) · Math: rule engine · Educational'
                   : isBn
                     ? 'রুল-বেসড ইঞ্জিন দ্বারা বিশ্লেষিত · শিক্ষামূলক'
                     : 'Analyzed by rule-based engine · Educational'}

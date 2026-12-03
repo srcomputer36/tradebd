@@ -79,6 +79,7 @@ check('suggestion shape', !!an && ['BUY', 'SELL', 'NEUTRAL'].includes(an.suggest
 check('snapshot shape', !!an && typeof an.snapshot.price === 'number' && 'rsi' in an.snapshot && 'regime' in an.snapshot && 'session' in an.snapshot && 'fib' in an.snapshot && 'htf' in an.snapshot && Array.isArray(an.snapshot.levels));
 check('advanced indicators present', !!an && 'stochK' in an.snapshot && 'stochD' in an.snapshot && 'divergence' in an.snapshot && 'donchian' in an.snapshot && 'pivots' in an.snapshot && an.snapshot.pivots && typeof an.snapshot.pivots.p === 'number' && typeof an.snapshot.pivots.r1 === 'number' && typeof an.snapshot.pivots.s1 === 'number');
 check('supertrend + vwap present', !!an && an.snapshot.supertrend && ['UP', 'DOWN'].includes(an.snapshot.supertrend.direction) && typeof an.snapshot.supertrend.value === 'number' && typeof an.snapshot.vwap === 'number');
+check('dataQuality present + fresh simulated feed', !!an && an.snapshot.dataQuality && ['FRESH', 'DELAYED', 'STALE'].includes(an.snapshot.dataQuality.freshness) && an.snapshot.dataQuality.freshness === 'FRESH' && typeof an.snapshot.dataQuality.lastCandleAt === 'number' && typeof an.snapshot.dataQuality.ageMinutes === 'number' && typeof an.snapshot.dataQuality.gaps === 'number' && typeof an.snapshot.dataQuality.spike === 'boolean' && typeof an.snapshot.dataQuality.marketClosed === 'boolean', JSON.stringify(an?.snapshot?.dataQuality));
 check('setup checklist + plain summary', !!an && Array.isArray(an.suggestion.checks) && an.suggestion.checks.length === 6 && an.suggestion.checks.every(c => typeof c.ok === 'boolean' && typeof c.labelBn === 'string') && typeof an.suggestion.plainBn === 'string' && an.suggestion.plainBn.length > 10 && typeof an.suggestion.plainEn === 'string');
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
@@ -220,6 +221,9 @@ try {
     check('supertrend value matches Node', close(ns.supertrend?.value, ps.supertrend?.value), `${ns.supertrend?.value} vs ${ps.supertrend?.value}`);
     check('supertrend direction matches Node', (ns.supertrend?.direction ?? null) === (ps.supertrend?.direction ?? null), `${ns.supertrend?.direction} vs ${ps.supertrend?.direction}`);
     check('VWAP matches Node', close(ns.vwap, ps.vwap), `${ns.vwap} vs ${ps.vwap}`);
+    const ndq = ns.dataQuality, pdq = ps.dataQuality;
+    check('dataQuality freshness matches Node', ndq && pdq && ndq.freshness === pdq.freshness, `${ndq?.freshness} vs ${pdq?.freshness}`);
+    check('dataQuality gaps/spike/closed match Node', ndq && pdq && ndq.gaps === pdq.gaps && ndq.spike === pdq.spike && ndq.marketClosed === pdq.marketClosed, `${JSON.stringify(ndq)} vs ${JSON.stringify(pdq)}`);
     const nsg = nodeRes2.analysis.suggestion, psg = phpRes.json.analysis.suggestion;
     check('setup checklist matches Node', Array.isArray(nsg.checks) && Array.isArray(psg.checks) && nsg.checks.length === psg.checks.length && nsg.checks.every((c, i) => c.id === psg.checks[i].id && c.ok === psg.checks[i].ok), `${JSON.stringify(nsg.checks?.map(c=>c.id+':'+c.ok))} vs ${JSON.stringify(psg.checks?.map(c=>c.id+':'+c.ok))}`);
     check('plainBn matches Node', nsg.plainBn === psg.plainBn, `${nsg.plainBn} vs ${psg.plainBn}`);
@@ -232,6 +236,119 @@ try {
   }
 } catch (e) {
   console.log('  SKIP  Node parity (Node server not reachable): ' + e.message);
+}
+
+console.log('--- accuracy engine unit tests (PHP) ---');
+try {
+  const unitCode = `<?php
+if (!defined('TB_ANALYSIS_API')) define('TB_ANALYSIS_API', true);
+require_once '/www/analysis-engine.php';
+$out = [];
+
+// 1) sanitize: drop bad OHLC, dedupe timestamps, sort ascending
+$bad = [
+  ['time' => 3000, 'open' => 10, 'high' => 12, 'low' => 9, 'close' => 11, 'volume' => 100],
+  ['time' => 1000, 'open' => 10, 'high' => 8,  'low' => 9, 'close' => 11, 'volume' => 100], // high < low
+  ['time' => 2000, 'open' => 10, 'high' => 12, 'low' => 9, 'close' => 11, 'volume' => 100],
+  ['time' => 2000, 'open' => 10, 'high' => 12, 'low' => 9, 'close' => 11, 'volume' => 100], // duplicate
+  ['time' => 4000, 'open' => -1, 'high' => 12, 'low' => 9, 'close' => 11, 'volume' => 100], // negative
+  ['time' => 5000, 'open' => 10, 'high' => 11, 'low' => 9, 'close' => 12, 'volume' => 100], // close > high
+];
+$clean = tb_sanitize_candles($bad);
+$out['sanitize_count'] = count($clean);
+$out['sanitize_times'] = array_map(function ($c) { return $c['time']; }, $clean);
+
+// 2) data quality thresholds on a fixed synthetic series
+$tfMs = 3600000; $now = 1700000000000;
+$cs = [];
+for ($i = 0; $i < 100; $i++) {
+  $cs[] = ['time' => $now - (99 - $i) * $tfMs, 'open' => 100, 'high' => 101, 'low' => 99, 'close' => 100.5, 'volume' => 100];
+}
+$out['dq_fresh'] = tb_assess_data_quality($cs, $tfMs, 'crypto', $now)['freshness'];
+$out['dq_delayed'] = tb_assess_data_quality($cs, $tfMs, 'crypto', $now + 2 * $tfMs)['freshness'];
+$out['dq_stale'] = tb_assess_data_quality($cs, $tfMs, 'crypto', $now + 4 * $tfMs)['freshness'];
+$csSpike = $cs; $csSpike[99]['high'] = 150; $csSpike[99]['low'] = 100;
+$out['dq_spike'] = tb_assess_data_quality($csSpike, $tfMs, 'crypto', $now)['spike'];
+$csGap = $cs; for ($i = 50; $i < 100; $i++) { $csGap[$i]['time'] += 5 * $tfMs; } // one big gap at index 50
+$out['dq_gaps'] = tb_assess_data_quality($csGap, $tfMs, 'crypto', $now + 5 * $tfMs)['gaps'];
+$sat = strtotime('2023-11-18 12:00:00 UTC') * 1000; // a Saturday
+$out['dq_weekend_forex'] = tb_assess_data_quality($cs, $tfMs, 'forex', $sat)['marketClosed'];
+$out['dq_weekend_crypto'] = tb_assess_data_quality($cs, $tfMs, 'crypto', $sat)['marketClosed'];
+
+// 3) rule-engine data guards
+$assets = tb_assets(); $asset = null;
+foreach ($assets as $a) { if ($a['id'] === 'eur-usd') $asset = $a; }
+$sim = tb_simulate_candles($asset, '1h');
+$dqNow = tb_assess_data_quality($sim, $tfMs, 'forex', tb_now_ms());
+$snap = tb_build_snapshot($sim, $asset['precision'], null, $dqNow);
+$fb = tb_rule_suggestion($asset, $snap, $sim);
+$snapStale = $snap;
+$snapStale['dataQuality'] = tb_assess_data_quality($sim, $tfMs, 'forex', tb_now_ms() + 10 * $tfMs);
+$fbStale = tb_rule_suggestion($asset, $snapStale, $sim);
+$out['guard_stale_signal'] = $fbStale['signal'];
+$out['guard_stale_conf'] = $fbStale['confidence'];
+$snapClosed = $snap;
+$snapClosed['dataQuality'] = ['freshness' => 'FRESH', 'lastCandleAt' => 0, 'ageMinutes' => 0, 'gaps' => 0, 'spike' => false, 'marketClosed' => true];
+$fbClosed = tb_rule_suggestion($asset, $snapClosed, $sim);
+$out['guard_closed_signal'] = $fbClosed['signal'];
+$out['guard_closed_conf'] = $fbClosed['confidence'];
+
+// 4) AI anti-hallucination number guard
+$priceStr = tb_fixed($snap['price'], 5);
+$out['num_ok_real'] = tb_ai_numbers_allowed('RSI is 55 and price is near ' . $priceStr . ' with the 200 EMA above.', $snap, $fb);
+$out['num_reject_fake'] = tb_ai_numbers_allowed('Price will reach ' . tb_fixed($snap['price'] + 100, 5) . ' very soon.', $snap, $fb);
+$out['num_ok_bn_digits'] = tb_ai_numbers_allowed('দাম ' . $priceStr . ' এর কাছে, RSI ৫৫।', $snap, $fb);
+
+// 5) AI review validation + full refine path with a fake HTTP transport
+$good = ['signal' => $fb['signal'], 'confidence' => $fb['confidence'],
+  'reasonEn' => 'Trend and momentum align on this pair, so the engine decision fits the data well.',
+  'reasonBn' => 'ট্রেন্ড ও মোমেন্টাম এই পেয়ারের পক্ষে, তাই ইঞ্জিনের সিদ্ধান্তটি ডেটার সাথে সামঞ্জস্যপূর্ণ।'];
+$out['review_ok'] = tb_valid_ai_review($good, $snap, $fb);
+$mismatch = $good; $mismatch['signal'] = $fb['signal'] === 'BUY' ? 'SELL' : 'BUY';
+$out['review_reject_mismatch'] = tb_valid_ai_review($mismatch, $snap, $fb);
+$noBn = $good; $noBn['reasonBn'] = 'This is English only, no Bengali script at all in here.';
+$out['review_reject_no_bn'] = tb_valid_ai_review($noBn, $snap, $fb);
+$halluc = $good; $halluc['reasonEn'] = 'Price will reach ' . tb_fixed($snap['price'] + 100, 5) . ' very soon for sure.';
+$out['review_reject_halluc'] = tb_valid_ai_review($halluc, $snap, $fb);
+
+$mkFake = function ($payload) {
+  return function ($url, $headers, $body, $t) use ($payload) {
+    return ['candidates' => [['content' => ['parts' => [['text' => json_encode($payload)]]]]]];
+  };
+};
+$resGood = tb_gemini_refine($asset, '1h', $snap, $sim, $fb, 'fake-key', $mkFake($good));
+$out['refine_good_engine'] = $resGood['engine'];
+$out['refine_levels_from_rules'] = $resGood['suggestion']['stopLoss'] === $fb['stopLoss']
+  && $resGood['suggestion']['takeProfit1'] === $fb['takeProfit1']
+  && $resGood['suggestion']['takeProfit2'] === $fb['takeProfit2']
+  && $resGood['suggestion']['score'] === $fb['score']
+  && $resGood['suggestion']['signal'] === $fb['signal'];
+$resBad = tb_gemini_refine($asset, '1h', $snap, $sim, $fb, 'fake-key', $mkFake($halluc));
+$out['refine_halluc_engine'] = $resBad['engine'];
+$lower = $good; $lower['confidence'] = 'low';
+$resLower = tb_gemini_refine($asset, '1h', $snap, $sim, $fb, 'fake-key', $mkFake($lower));
+$out['refine_lower_conf'] = $resLower['suggestion']['confidence'];
+$raise = $good; $raise['confidence'] = 'high';
+$resRaise = tb_gemini_refine($asset, '1h', $snap, $sim, $fb, 'fake-key', $mkFake($raise));
+$out['refine_raise_clamped'] = $resRaise['suggestion']['confidence'] === $fb['confidence'];
+
+echo json_encode($out);
+`;
+  const unitRes = await php.run({ code: unitCode });
+  const u = JSON.parse(unitRes.text);
+  check('sanitize drops bad bars + dedupes + sorts', u.sanitize_count === 2 && JSON.stringify(u.sanitize_times) === '[2000,3000]', JSON.stringify(u));
+  check('freshness thresholds FRESH/DELAYED/STALE', u.dq_fresh === 'FRESH' && u.dq_delayed === 'DELAYED' && u.dq_stale === 'STALE', `${u.dq_fresh}/${u.dq_delayed}/${u.dq_stale}`);
+  check('spike + gap detection', u.dq_spike === true && u.dq_gaps === 1, `spike=${u.dq_spike} gaps=${u.dq_gaps}`);
+  check('weekend closure: forex yes, crypto no', u.dq_weekend_forex === true && u.dq_weekend_crypto === false, `forex=${u.dq_weekend_forex} crypto=${u.dq_weekend_crypto}`);
+  check('stale data forces NEUTRAL + low', u.guard_stale_signal === 'NEUTRAL' && u.guard_stale_conf === 'low', `${u.guard_stale_signal}/${u.guard_stale_conf}`);
+  check('closed market forces NEUTRAL + low', u.guard_closed_signal === 'NEUTRAL' && u.guard_closed_conf === 'low', `${u.guard_closed_signal}/${u.guard_closed_conf}`);
+  check('number guard: real ok, fake rejected, BN digits ok', u.num_ok_real === true && u.num_reject_fake === false && u.num_ok_bn_digits === true, JSON.stringify({ r: u.num_ok_real, f: u.num_reject_fake, b: u.num_ok_bn_digits }));
+  check('AI review: valid ok; mismatch/no-BN/hallucination rejected', u.review_ok === true && u.review_reject_mismatch === false && u.review_reject_no_bn === false && u.review_reject_halluc === false, JSON.stringify(u));
+  check('refine: good AI kept, levels/score stay rule-engine', u.refine_good_engine === 'gemini' && u.refine_levels_from_rules === true, `${u.refine_good_engine} levels=${u.refine_levels_from_rules}`);
+  check('refine: hallucinated numbers fall back to rules', u.refine_halluc_engine === 'rules', u.refine_halluc_engine);
+  check('refine: AI can lower confidence but never raise it', u.refine_lower_conf === 'low' && u.refine_raise_clamped === true, `lower=${u.refine_lower_conf} clamped=${u.refine_raise_clamped}`);
+} catch (e) {
+  check('accuracy engine unit tests ran', false, e.message);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

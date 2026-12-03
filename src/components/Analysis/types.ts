@@ -115,6 +115,20 @@ export interface IndicatorSnapshot {
   pivots: PivotPoints | null;
   supertrend: SupertrendInfo | null;
   vwap: number | null;
+  dataQuality: DataQualityInfo | null;
+}
+
+/** Reliability report for the candle series the signal is computed from. */
+export interface DataQualityInfo {
+  freshness: 'FRESH' | 'DELAYED' | 'STALE';
+  lastCandleAt: number;
+  ageMinutes: number;
+  /** Missing candle intervals in the last 120 bars (feed gaps). */
+  gaps: number;
+  /** Last candle range is abnormally large vs the recent median (bad tick). */
+  spike: boolean;
+  /** Forex/metals weekend closure — no fresh quotes are arriving. */
+  marketClosed: boolean;
 }
 
 export interface SupertrendInfo {

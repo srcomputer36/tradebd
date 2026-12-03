@@ -924,6 +924,41 @@ async function prewarmForexCache(assets, tfKey) {
   }
   liveFetchBlockedUntil = Date.now() + 6e4;
 }
+function sanitizeCandles(candles) {
+  const valid = candles.filter(
+    (c) => Number.isFinite(c.time) && c.time > 0 && [c.open, c.high, c.low, c.close].every((v) => Number.isFinite(v) && v > 0) && c.high >= c.low && c.high >= Math.max(c.open, c.close) && c.low <= Math.min(c.open, c.close)
+  );
+  valid.sort((a, b) => a.time - b.time);
+  const byTime = /* @__PURE__ */ new Map();
+  for (const c of valid) byTime.set(c.time, c);
+  return [...byTime.values()];
+}
+function assessDataQuality(candles, tfMs, category, now) {
+  const lastTime = candles.length ? candles[candles.length - 1].time : now;
+  const ageMs = Math.max(0, now - lastTime);
+  const freshness = ageMs < 1.5 * tfMs ? "FRESH" : ageMs < 3 * tfMs ? "DELAYED" : "STALE";
+  const recent = candles.slice(-120);
+  let gaps = 0;
+  for (let i = 1; i < recent.length; i++) {
+    if (recent[i].time - recent[i - 1].time > 1.5 * tfMs) gaps++;
+  }
+  const ranges = candles.slice(-30).map((c) => c.high - c.low).sort((a, b) => a - b);
+  const median = ranges.length ? ranges[Math.floor(ranges.length / 2)] : 0;
+  const lastRange = candles.length ? candles[candles.length - 1].high - candles[candles.length - 1].low : 0;
+  const spike = median > 0 && lastRange > 6 * median;
+  const d = new Date(now);
+  const day = d.getUTCDay();
+  const hour = d.getUTCHours();
+  const marketClosed = category !== "crypto" && (day === 6 || day === 0 && hour < 21 || day === 5 && hour >= 22);
+  return {
+    freshness,
+    lastCandleAt: lastTime,
+    ageMinutes: Math.round(ageMs / 6e4 * 10) / 10,
+    gaps,
+    spike,
+    marketClosed
+  };
+}
 function parseBinanceKlines(raw) {
   if (!Array.isArray(raw)) return null;
   const candles = [];
@@ -993,6 +1028,7 @@ async function fetchCandles(asset, tfKey) {
   const hit = candleCache.get(key);
   if (hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS) return hit.result;
   const result = await fetchCandlesLive(asset, tfKey);
+  result.candles = sanitizeCandles(result.candles);
   candleCache.set(key, { result, at: Date.now() });
   return result;
 }
@@ -1197,7 +1233,7 @@ function currentSession(now = /* @__PURE__ */ new Date()) {
     "\u09AA\u09CD\u09B0\u09A7\u09BE\u09A8 \u09B8\u09C7\u09B6\u09A8\u0997\u09C1\u09B2\u09CB\u09B0 \u09AE\u09BE\u099D\u09C7 \u2014 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u0995\u09AE; \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u0995\u09AE \u09A8\u09BF\u09B0\u09CD\u09AD\u09B0\u09AF\u09CB\u0997\u09CD\u09AF\u0964"
   );
 }
-function buildSnapshot(candles, precision, htf) {
+function buildSnapshot(candles, precision, htf, dq) {
   const closes = candles.map((c) => c.close);
   const price = closes[closes.length - 1];
   const prev = closes[Math.max(0, closes.length - 25)];
@@ -1265,7 +1301,8 @@ function buildSnapshot(candles, precision, htf) {
     donchian: calculateDonchian(candles, 20),
     pivots: calculatePivots(candles, precision),
     supertrend: calculateSupertrend(candles, 10, 3),
-    vwap: calculateVWAP(candles, 50)
+    vwap: calculateVWAP(candles, 50),
+    dataQuality: dq ?? null
   };
 }
 async function readHigherTimeframe(asset, tfKey) {
@@ -1483,6 +1520,30 @@ function ruleBasedSuggestion(asset, snap, candles) {
       factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `RSI ${rsi.toFixed(1)} is extremely oversold \u2014 shorting here is risky`, labelBn: `RSI ${rsi.toFixed(1)} \u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u0993\u09AD\u09BE\u09B0\u09B8\u09CB\u09B2\u09CD\u09A1 \u2014 \u098F\u0996\u09A8 \u09AC\u09C7\u099A\u09BE \u099D\u09C1\u0981\u0995\u09BF\u09AA\u09C2\u09B0\u09CD\u09A3` });
     }
   }
+  const dq = snap.dataQuality;
+  let dqBlock = null;
+  if (dq) {
+    if (dq.marketClosed) {
+      dqBlock = "closed";
+      signal = "NEUTRAL";
+      confidence = "low";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "Market is closed for the weekend \u2014 no fresh quotes", labelBn: "\u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099B\u09C1\u099F\u09BF\u09A4\u09C7 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09AC\u09A8\u09CD\u09A7 \u2014 \u09A8\u09A4\u09C1\u09A8 \u09A6\u09B0 \u09A8\u09C7\u0987" });
+    } else if (dq.freshness === "STALE") {
+      dqBlock = "stale";
+      signal = "NEUTRAL";
+      confidence = "low";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "Price data is stale \u2014 standing aside until fresh candles arrive", labelBn: "\u09A6\u09BE\u09AE\u09C7\u09B0 \u09A1\u09C7\u099F\u09BE \u09AA\u09C1\u09B0\u09A8\u09CB \u2014 \u09A4\u09BE\u099C\u09BE \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u0986\u09B8\u09BE \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u09AC\u09BF\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE \u09B9\u099A\u09CD\u099B\u09C7" });
+    } else {
+      if (dq.freshness === "DELAYED" && confidence === "high") {
+        confidence = "medium";
+        factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "Data feed is delayed \u2014 confidence reduced", labelBn: "\u09A1\u09C7\u099F\u09BE \u09AB\u09BF\u09A1 \u09AC\u09BF\u09B2\u09AE\u09CD\u09AC\u09BF\u09A4 \u2014 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB" });
+      }
+      if (dq.spike) {
+        if (confidence === "high") confidence = "medium";
+        factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "Abnormal spike in the last candle (possible bad tick) \u2014 extra caution", labelBn: "\u09B6\u09C7\u09B7 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2\u09C7 \u0985\u09B8\u09CD\u09AC\u09BE\u09AD\u09BE\u09AC\u09BF\u0995 \u09B8\u09CD\u09AA\u09BE\u0987\u0995 (\u09AD\u09C1\u09B2 \u099F\u09BF\u0995 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7) \u2014 \u09AC\u09BE\u09A1\u09BC\u09A4\u09BF \u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE" });
+      }
+    }
+  }
   const checkDir = signal !== "NEUTRAL" ? signal : net >= 0 ? "BUY" : "SELL";
   const checks = buildSetupChecks(snap, checkDir);
   const okCount = checks.filter((c) => c.ok).length;
@@ -1490,6 +1551,13 @@ function ruleBasedSuggestion(asset, snap, candles) {
   const confBn = confidence === "high" ? "\u0989\u099A\u09CD\u099A" : confidence === "medium" ? "\u09AE\u09BE\u099D\u09BE\u09B0\u09BF" : "\u0995\u09AE";
   let plainBn = `\u098F\u0996\u09A8 ${asset.symbol}-\u098F \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u0995\u09CB\u09A8\u09CB \u09B8\u09C1\u09AF\u09CB\u0997 \u09A8\u09C7\u0987 (${okCount}/6\u099F\u09BF \u09B6\u09B0\u09CD\u09A4 \u09AE\u09BF\u09B2\u099B\u09C7)\u0964 \u099C\u09CB\u09B0 \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09BE \u0995\u09B0\u09C7 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8 \u2014 \u09B8\u09C1\u09AF\u09CB\u0997 \u098F\u09B2\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u0986\u09AA\u09A1\u09C7\u099F \u09B9\u09AC\u09C7\u0964`;
   let plainEn = `No clear opportunity on ${asset.symbol} right now (${okCount}/6 conditions met). Waiting beats forcing a trade \u2014 the signal will update when a setup forms.`;
+  if (dqBlock === "closed") {
+    plainBn = `${asset.symbol}-\u098F\u09B0 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u098F\u0996\u09A8 \u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099B\u09C1\u099F\u09BF\u09A4\u09C7 \u09AC\u09A8\u09CD\u09A7\u0964 \u09A8\u09A4\u09C1\u09A8 \u09A6\u09B0 \u0986\u09B8\u099B\u09C7 \u09A8\u09BE \u2014 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u0996\u09CB\u09B2\u09BE\u09B0 \u09AA\u09B0 \u09A4\u09BE\u099C\u09BE \u09A1\u09C7\u099F\u09BE\u09AF\u09BC \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A6\u09C7\u0996\u09C1\u09A8\u0964 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09BE \u09A8\u09BF\u09B0\u09BE\u09AA\u09A6 \u09A8\u09AF\u09BC\u0964`;
+    plainEn = `The ${asset.symbol} market is closed for the weekend. No fresh quotes are arriving \u2014 wait for the market to reopen and check the signal on fresh data. Trading now is not safe.`;
+  } else if (dqBlock === "stale") {
+    plainBn = `${asset.symbol}-\u098F\u09B0 \u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 \u09A6\u09B0 \u0985\u09A8\u09C7\u0995 \u09AA\u09C1\u09B0\u09A8\u09CB \u2014 \u09A1\u09C7\u099F\u09BE \u09AB\u09BF\u09A1 \u0986\u09AA\u09A1\u09C7\u099F \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964 \u09AA\u09C1\u09B0\u09A8\u09CB \u09A6\u09BE\u09AE\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09AD\u09C1\u09B2 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7, \u09A4\u09BE\u0987 \u098F\u0996\u09A8 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964 \u09A4\u09BE\u099C\u09BE \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u098F\u09B2\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A8\u09BF\u099C\u09C7 \u09A5\u09C7\u0995\u09C7\u0987 \u0986\u09AA\u09A1\u09C7\u099F \u09B9\u09AC\u09C7\u0964`;
+    plainEn = `The latest ${asset.symbol} quote is too old \u2014 the data feed is not updating. Signals on stale prices can be wrong, so wait. The signal will refresh automatically when fresh candles arrive.`;
+  }
   const score = Math.max(0, Math.min(100, Math.round(50 + net / 10 * 50)));
   const topFactors = (side) => factors.filter((f2) => f2.side === side).sort((x, y) => y.weight - x.weight);
   const reasonEn = signal === "NEUTRAL" ? `Signals are mixed on ${asset.symbol} (${factors.slice(0, 3).map((f2) => f2.labelEn).join("; ")}). No high-quality setup right now \u2014 waiting is the better trade.` : `${signal} case on ${asset.symbol}: ${topFactors(signal).slice(0, 5).map((f2) => f2.labelEn).join("; ")}. Levels are volatility- and structure-adjusted; risk only 1\u20132% of your account.${htfConflict ? " Counter-trend trade: be extra careful." : ""}`;
@@ -1585,10 +1653,89 @@ function getGeminiClient() {
   }
   return geminiClient;
 }
-function validSuggestion(s, snap, asset) {
+var CONF_RANK = { low: 0, medium: 1, high: 2 };
+var CONF_BN = { high: "\u0989\u099A\u09CD\u099A", medium: "\u09AE\u09BE\u099D\u09BE\u09B0\u09BF", low: "\u0995\u09AE" };
+function aiNumbersAllowed(text, snap, fallback) {
+  const norm = text.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 2534));
+  const nums = norm.match(/\d+(?:\.\d+)?/g) || [];
+  if (nums.length === 0) return true;
+  const allowed = [];
+  const push = (v) => {
+    if (v != null && Number.isFinite(v)) allowed.push(v, Math.abs(v));
+  };
+  push(snap.price);
+  push(snap.changePct);
+  push(snap.rsi);
+  push(snap.macd);
+  push(snap.macdSignal);
+  push(snap.macdHist);
+  push(snap.macdHistPrev);
+  push(snap.ema20);
+  push(snap.ema50);
+  push(snap.ema200);
+  push(snap.atr);
+  push(snap.bbUpper);
+  push(snap.bbMiddle);
+  push(snap.bbLower);
+  push(snap.adx);
+  push(snap.plusDI);
+  push(snap.minusDI);
+  push(snap.volumeRatio);
+  push(snap.bbWidthPct);
+  push(snap.stochK);
+  push(snap.stochD);
+  push(snap.vwap);
+  if (snap.supertrend) push(snap.supertrend.value);
+  if (snap.donchian) {
+    push(snap.donchian.upper);
+    push(snap.donchian.lower);
+  }
+  if (snap.pivots) {
+    push(snap.pivots.p);
+    push(snap.pivots.r1);
+    push(snap.pivots.r2);
+    push(snap.pivots.r3);
+    push(snap.pivots.s1);
+    push(snap.pivots.s2);
+    push(snap.pivots.s3);
+  }
+  if (snap.fib) {
+    push(snap.fib.swingLow);
+    push(snap.fib.swingHigh);
+    for (const l of snap.fib.levels) {
+      push(l.price);
+      push(l.ratio);
+    }
+  }
+  for (const l of snap.levels) push(l.price);
+  if (snap.htf) push(snap.htf.rsi);
+  push(fallback.entryLow);
+  push(fallback.entryHigh);
+  push(fallback.stopLoss);
+  push(fallback.takeProfit1);
+  push(fallback.takeProfit2);
+  push(fallback.riskReward);
+  push(fallback.rr2);
+  push(fallback.score);
+  const a = snap.atr && snap.atr > 0 ? snap.atr : snap.price * 4e-3;
+  const tol = Math.max(0.35 * a, 0.06);
+  const generic = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5];
+  for (const raw of nums) {
+    const n = Number(raw);
+    if (!raw.includes(".") && n <= 200) continue;
+    if (generic.includes(n)) continue;
+    if (allowed.some((v) => Math.abs(n - v) <= tol)) continue;
+    return false;
+  }
+  return true;
+}
+function validAiReview(s, snap, fallback) {
   if (!s || !["BUY", "SELL", "NEUTRAL"].includes(s.signal)) return false;
+  if (s.signal !== fallback.signal) return false;
   if (!["low", "medium", "high"].includes(s.confidence)) return false;
   if (typeof s.reasonEn !== "string" || typeof s.reasonBn !== "string") return false;
+  if (s.reasonEn.trim().length < 20 || s.reasonBn.trim().length < 20) return false;
+  if (!/[ঀ-৿]/.test(s.reasonBn)) return false;
   if (snap.rsi !== null) {
     if (s.signal === "BUY" && snap.rsi > 78) return false;
     if (s.signal === "SELL" && snap.rsi < 22) return false;
@@ -1597,25 +1744,29 @@ function validSuggestion(s, snap, asset) {
     if (s.signal === "BUY" && snap.htf.trend === "DOWN" && s.confidence === "high") return false;
     if (s.signal === "SELL" && snap.htf.trend === "UP" && s.confidence === "high") return false;
   }
-  if (s.signal === "NEUTRAL") return true;
-  const nums = [s.entryLow, s.entryHigh, s.stopLoss, s.takeProfit1, s.takeProfit2, s.riskReward];
-  if (!nums.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) return false;
-  const a = snap.atr && snap.atr > 0 ? snap.atr : snap.price * 4e-3;
-  const mid = (s.entryLow + s.entryHigh) / 2;
-  if (Math.abs(mid - snap.price) > 4 * a) return false;
-  if (s.entryLow > s.entryHigh) return false;
-  if (s.riskReward < 0.5 || s.riskReward > 10) return false;
-  if (s.signal === "BUY") {
-    return s.stopLoss < mid && s.takeProfit1 > mid && s.takeProfit2 > mid;
-  }
-  return s.stopLoss > mid && s.takeProfit1 < mid && s.takeProfit2 < mid;
+  if (!aiNumbersAllowed(s.reasonEn, snap, fallback)) return false;
+  if (!aiNumbersAllowed(s.reasonBn, snap, fallback)) return false;
+  return true;
 }
 async function geminiSuggestion(asset, tfKey, snap, candles, fallback) {
   const client = getGeminiClient();
   if (!client) return { suggestion: fallback, engine: "rules" };
   const p = asset.precision;
+  const okCount = fallback.checks.filter((c) => c.ok).length;
+  const decisionBlock = fallback.signal === "NEUTRAL" ? `Signal: NEUTRAL (no trade \u2014 wait)
+Confidence: ${fallback.confidence}
+Setup checks passed: ${okCount}/6` : `Signal: ${fallback.signal}
+Confidence: ${fallback.confidence}
+Entry zone: ${fallback.entryLow} \u2013 ${fallback.entryHigh}
+Stop-loss: ${fallback.stopLoss}
+Take-profit 1: ${fallback.takeProfit1}
+Take-profit 2: ${fallback.takeProfit2}
+Setup checks passed: ${okCount}/6`;
   const prompt = `You are a disciplined technical analyst for the Tradebd educational platform.
-Analyze this market snapshot and produce ONE trade suggestion. Prefer NEUTRAL when signals conflict \u2014 never force a trade.
+A deterministic rule engine has ALREADY decided the signal and computed every trade level from the data below. Your job is ONLY to explain that decision honestly in plain language \u2014 you must not change it.
+
+Rule-engine decision (FINAL):
+${decisionBlock}
 
 Asset: ${asset.symbol} (${asset.category})
 Timeframe: ${TIMEFRAMES[tfKey].label}
@@ -1638,16 +1789,15 @@ Fibonacci (${snap.fib ? snap.fib.direction + " swing " + snap.fib.swingLow + "\u
 Last 20 closes: ${candles.slice(-20).map((c) => round(c.close, p)).join(", ")}
 
 Rules:
-- Entry zone must be near the last price (within ~2 ATR). Stop-loss distance should be roughly 1\u20132.5 ATR.
-- BUY: stop-loss below entry, take-profits above entry. SELL: the opposite.
-- takeProfit1 should give risk:reward of at least 1.5; takeProfit2 further out. In a TRENDING regime let TP2 run (3R+); in a RANGING regime take profits earlier.
-- Prefer NEUTRAL when ADX < 18 (choppy) or when the signal fights the higher-timeframe trend.
-- Never BUY with RSI > 78 or SELL with RSI < 22. Never call a high-confidence counter-trend trade vs the higher timeframe.
-- reasonEn: 2 short sentences in English. reasonBn: the same meaning in natural Bengali (\u09AC\u09BE\u0982\u09B2\u09BE). Keep terms like RSI, MACD, EMA, Stop Loss in English script.
+- Return the SAME signal: "${fallback.signal}". Never invent a different one.
+- confidence may be equal to or LOWER than "${fallback.confidence}" \u2014 never higher.
+- reasonEn: exactly 2 short sentences explaining WHY this decision fits the data (cite the strongest indicators). reasonBn: the same meaning in natural Bengali (\u09AC\u09BE\u0982\u09B2\u09BE). Keep terms like RSI, MACD, EMA, Stop Loss in English script.
+- Use ONLY numbers that appear in the data above (indicator values, prices, levels). Never invent prices, targets or percentages. Prefer using no numbers at all.
+- If the data is mixed or risky, say so honestly \u2014 do not hype the trade.
 - This is educational, not financial advice.
 
 Return ONLY JSON:
-{"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","score":0-100,"entryLow":number|null,"entryHigh":number|null,"stopLoss":number|null,"takeProfit1":number|null,"takeProfit2":number|null,"riskReward":number|null,"rr2":number|null,"reasonEn":"...","reasonBn":"..."}`;
+{"signal":"${fallback.signal}","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}`;
   let timer;
   try {
     const timeout = new Promise((_, reject) => {
@@ -1664,46 +1814,21 @@ Return ONLY JSON:
     const text = response?.text;
     if (text) {
       const parsed = JSON.parse(text);
-      if (validSuggestion(parsed, snap, asset)) {
-        const p2 = asset.precision;
-        const aiScore = typeof parsed.score === "number" && Number.isFinite(parsed.score) ? Math.max(0, Math.min(100, Math.round(parsed.score))) : fallback.score;
-        const score = Math.max(fallback.score - 10, Math.min(fallback.score + 10, aiScore));
-        const mgmt = managementPlan(parsed.signal, snap.regime, "ATR");
-        const entryLow = parsed.entryLow != null ? round(parsed.entryLow, p2) : null;
-        const entryHigh = parsed.entryHigh != null ? round(parsed.entryHigh, p2) : null;
-        const stopLoss = parsed.stopLoss != null ? round(parsed.stopLoss, p2) : null;
-        const takeProfit1 = parsed.takeProfit1 != null ? round(parsed.takeProfit1, p2) : null;
-        const takeProfit2 = parsed.takeProfit2 != null ? round(parsed.takeProfit2, p2) : null;
-        let riskReward = parsed.riskReward != null ? Number(parsed.riskReward.toFixed(2)) : null;
-        let rr2 = parsed.rr2 != null ? Number(parsed.rr2.toFixed(2)) : fallback.rr2;
-        if (entryLow != null && entryHigh != null && stopLoss != null && takeProfit1 != null) {
-          const mid = (entryLow + entryHigh) / 2;
-          const riskDist = Math.abs(mid - stopLoss);
-          if (riskDist > 0) {
-            riskReward = Number((Math.abs(takeProfit1 - mid) / riskDist).toFixed(2));
-            if (takeProfit2 != null) rr2 = Number((Math.abs(takeProfit2 - mid) / riskDist).toFixed(2));
-          }
+      if (validAiReview(parsed, snap, fallback)) {
+        const conf = CONF_RANK[parsed.confidence] < CONF_RANK[fallback.confidence] ? parsed.confidence : fallback.confidence;
+        let plainBn = fallback.plainBn;
+        let plainEn = fallback.plainEn;
+        if (conf !== fallback.confidence) {
+          plainEn = plainEn.replace(`, ${fallback.confidence} confidence)`, `, ${conf} confidence)`);
+          plainBn = plainBn.replace(`\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[fallback.confidence]})`, `\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[conf]})`);
         }
         const clean = {
-          signal: parsed.signal,
-          confidence: parsed.confidence,
-          score,
-          entryLow,
-          entryHigh,
-          stopLoss,
-          takeProfit1,
-          takeProfit2,
-          riskReward,
+          ...fallback,
+          confidence: conf,
           reasonEn: parsed.reasonEn.slice(0, 600),
           reasonBn: parsed.reasonBn.slice(0, 600),
-          // Keep the rule engine's transparent factor breakdown for the UI.
-          factors: fallback.factors,
-          rr2,
-          // Checklist is snapshot-based (still valid); keep the plain summary.
-          checks: fallback.checks,
-          plainBn: fallback.plainBn,
-          plainEn: fallback.plainEn,
-          ...mgmt
+          plainBn,
+          plainEn
         };
         return { suggestion: clean, engine: "gemini" };
       }
@@ -1891,19 +2016,20 @@ async function runAnalysis(asset, tfKey) {
     readHigherTimeframe(asset, tfKey)
   ]);
   evaluateOutcomes(asset, tfKey, allCandles);
-  const snapshot = buildSnapshot(allCandles, asset.precision, htf);
+  const tfMs = TIMEFRAMES[tfKey]?.ms ?? 36e5;
+  const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
+  const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
   const fallback = ruleBasedSuggestion(asset, snapshot, allCandles);
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
   if (engine === "gemini") {
     suggestion.factors.unshift({
       side: "NEUTRAL",
       weight: 0,
-      labelEn: "Refined by Gemini AI \u2014 score kept within \xB110 of the rule engine",
-      labelBn: "Gemini AI \u09A6\u09CD\u09AC\u09BE\u09B0\u09BE \u09AA\u09B0\u09BF\u09AE\u09BE\u09B0\u09CD\u099C\u09BF\u09A4 \u2014 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u09C7\u09B0 \xB1\u09E7\u09E6 \u098F\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B0\u09BE\u0996\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7"
+      labelEn: "Explanation written by Gemini AI and fact-checked against the engine data \u2014 all levels & the score come from the rule engine",
+      labelBn: "\u09AC\u09CD\u09AF\u09BE\u0996\u09CD\u09AF\u09BE Gemini AI-\u098F\u09B0 \u09B2\u09C7\u0996\u09BE \u0993 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u09C7\u09B0 \u09A1\u09C7\u099F\u09BE\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09AE\u09BF\u09B2\u09BF\u09AF\u09BC\u09C7 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u2014 \u09B8\u09AC \u09B2\u09C7\u09AD\u09C7\u09B2 \u0993 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09A5\u09C7\u0995\u09C7"
     });
   }
   const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
-  const tfMs = TIMEFRAMES[tfKey]?.ms ?? 36e5;
   const nextCandleAt = allCandles[allCandles.length - 1].time + tfMs;
   const chartCandles = allCandles.slice(-CHART_CANDLES);
   const ema20 = calculateEMA(allCandles, 20).slice(-CHART_CANDLES);
