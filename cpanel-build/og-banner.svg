@@ -12,27 +12,27 @@
   </g>
   <!-- Decorative Candlesticks on Right -->
   <g opacity="0.9">
-    <line x1="820" y1="260" x2="820" y2="470" stroke="#3fa06a" stroke-width="6" />
-    <rect x="802" y="310" width="36" height="110" rx="6" fill="#3fa06a" />
-    <line x1="890" y1="290" x2="890" y2="490" stroke="#d16070" stroke-width="6" />
-    <rect x="872" y="340" width="36" height="95" rx="6" fill="#d16070" />
-    <line x1="960" y1="210" x2="960" y2="430" stroke="#3fa06a" stroke-width="6" />
-    <rect x="942" y="250" width="36" height="130" rx="6" fill="#3fa06a" />
-    <line x1="1030" y1="150" x2="1030" y2="360" stroke="#2f9aa6" stroke-width="6" />
-    <rect x="1012" y="190" width="36" height="125" rx="6" fill="#2f9aa6" />
-    <line x1="1100" y1="110" x2="1100" y2="310" stroke="#3fa06a" stroke-width="6" />
-    <rect x="1082" y="140" width="36" height="130" rx="6" fill="#3fa06a" />
+    <line x1="820" y1="260" x2="820" y2="470" stroke="#16a34a" stroke-width="6" />
+    <rect x="802" y="310" width="36" height="110" rx="6" fill="#16a34a" />
+    <line x1="890" y1="290" x2="890" y2="490" stroke="#e11d48" stroke-width="6" />
+    <rect x="872" y="340" width="36" height="95" rx="6" fill="#e11d48" />
+    <line x1="960" y1="210" x2="960" y2="430" stroke="#16a34a" stroke-width="6" />
+    <rect x="942" y="250" width="36" height="130" rx="6" fill="#16a34a" />
+    <line x1="1030" y1="150" x2="1030" y2="360" stroke="#0891b2" stroke-width="6" />
+    <rect x="1012" y="190" width="36" height="125" rx="6" fill="#0891b2" />
+    <line x1="1100" y1="110" x2="1100" y2="310" stroke="#16a34a" stroke-width="6" />
+    <rect x="1082" y="140" width="36" height="130" rx="6" fill="#16a34a" />
   </g>
   <!-- Brand Badge -->
-  <rect x="80" y="80" width="76" height="76" rx="16" fill="#3fa06a" />
+  <rect x="80" y="80" width="76" height="76" rx="16" fill="#16a34a" />
   <text x="118" y="132" font-family="sans-serif" font-size="38" font-weight="900" fill="#14110c" text-anchor="middle">TB</text>
   <text x="176" y="120" font-family="sans-serif" font-size="36" font-weight="800" fill="#f0ebe0">Tradebd</text>
-  <text x="176" y="150" font-family="monospace" font-size="20" font-weight="600" fill="#6fc9d3">https://tradebd.online</text>
+  <text x="176" y="150" font-family="monospace" font-size="20" font-weight="600" fill="#06b6d4">https://tradebd.online</text>
   <!-- Headline -->
   <text x="80" y="255" font-family="sans-serif" font-size="46" font-weight="800" fill="#f0ebe0">Trading Academy &amp;</text>
-  <text x="80" y="325" font-family="sans-serif" font-size="46" font-weight="800" fill="#2f9aa6">Technical Analysis Platform</text>
+  <text x="80" y="325" font-family="sans-serif" font-size="46" font-weight="800" fill="#0891b2">Technical Analysis Platform</text>
   <text x="80" y="395" font-family="sans-serif" font-size="24" font-weight="500" fill="#928878">Live Candlestick Chart • Virtual Paper Trading Simulator</text>
   <text x="80" y="435" font-family="sans-serif" font-size="24" font-weight="500" fill="#928878">Forex Economic Calendar (BST UTC+6) • Risk &amp; Lot Calculator</text>
-  <rect x="80" y="485" width="600" height="58" rx="12" fill="#1e1a14" stroke="#3fa06a" stroke-width="2" />
-  <text x="380" y="522" font-family="monospace" font-size="20" font-weight="700" fill="#6cc796" text-anchor="middle">100% Free Financial Education &amp; Demo Account</text>
+  <rect x="80" y="485" width="600" height="58" rx="12" fill="#1e1a14" stroke="#16a34a" stroke-width="2" />
+  <text x="380" y="522" font-family="monospace" font-size="20" font-weight="700" fill="#22c55e" text-anchor="middle">100% Free Financial Education &amp; Demo Account</text>
 </svg>

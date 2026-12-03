@@ -98,7 +98,7 @@ const ScoreGauge: React.FC<{ score: number; signal: string; isBn: boolean }> = (
   const r = 30;
   const c = 2 * Math.PI * r;
   const pct = Math.max(0, Math.min(100, score));
-  const color = signal === 'BUY' ? '#3fa06a' : signal === 'SELL' ? '#d16070' : '#cf9a3a';
+  const color = signal === 'BUY' ? '#16a34a' : signal === 'SELL' ? '#e11d48' : '#d97706';
   return (
     <div className="relative w-[84px] h-[84px] shrink-0">
       <svg viewBox="0 0 80 80" className="w-full h-full -rotate-90">
@@ -252,10 +252,10 @@ const TradeLadder: React.FC<{ sug: TradeSuggestion; precision: number; isBn: boo
   if (sug.signal === 'NEUTRAL' || sug.entryLow == null || sug.entryHigh == null || sug.stopLoss == null || sug.takeProfit1 == null || sug.takeProfit2 == null) return null;
   const entry = (sug.entryLow + sug.entryHigh) / 2;
   const levels = [
-    { key: 'sl', label: isBn ? 'স্টপ-লস' : 'Stop-loss', price: sug.stopLoss, color: '#f5a9b3' },
-    { key: 'entry', label: isBn ? 'এন্ট্রি' : 'Entry', price: entry, color: '#93e1ea' },
-    { key: 'tp1', label: 'TP1', price: sug.takeProfit1, color: '#93e1b5' },
-    { key: 'tp2', label: 'TP2', price: sug.takeProfit2, color: '#93e1b5' },
+    { key: 'sl', label: isBn ? 'স্টপ-লস' : 'Stop-loss', price: sug.stopLoss, color: '#f43f5e' },
+    { key: 'entry', label: isBn ? 'এন্ট্রি' : 'Entry', price: entry, color: '#06b6d4' },
+    { key: 'tp1', label: 'TP1', price: sug.takeProfit1, color: '#22c55e' },
+    { key: 'tp2', label: 'TP2', price: sug.takeProfit2, color: '#22c55e' },
   ].sort((a, b) => a.price - b.price);
   const min = levels[0].price;
   const max = levels[levels.length - 1].price;
@@ -313,7 +313,7 @@ const IndicatorGlossary: React.FC<{ isBn: boolean }> = ({ isBn }) => {
         aria-expanded={open}
       >
         <span className="flex items-center gap-2">
-          <BarChart3 className="w-4 h-4 text-[#93e1ea]" />
+          <BarChart3 className="w-4 h-4 text-[#06b6d4]" />
           {isBn ? 'ইন্ডিকেটর সহজ গাইড — প্রতিটি সংকেতের মানে কী?' : 'Indicator guide — what does each signal mean?'}
         </span>
         <ChevronDown className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} />
@@ -322,7 +322,7 @@ const IndicatorGlossary: React.FC<{ isBn: boolean }> = ({ isBn }) => {
         <div className="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
           {items.map((it) => (
             <div key={it.term} className="rounded-lg bg-slate-900 border border-slate-800 px-3 py-2">
-              <div className="text-[11px] font-extrabold text-[#93e1ea] mb-0.5">{it.term}</div>
+              <div className="text-[11px] font-extrabold text-[#06b6d4] mb-0.5">{it.term}</div>
               <p className="text-[10px] leading-relaxed text-slate-300">{isBn ? it.bn : it.en}</p>
             </div>
           ))}
@@ -357,11 +357,11 @@ const ThreePillarPanel: React.FC<{ analysis: FullAnalysis; isBn: boolean }> = ({
   const sentState = align(fngSide ?? riskSide);
 
   const stateStyle: Record<string, string> = {
-    ALIGNED: 'bg-[#16301f] border-[#2a5236] text-[#93e1b5]',
-    CONFLICT: 'bg-[#361a20] border-[#5c2a34] text-[#f5a9b3]',
-    BLOCKED: 'bg-[#361a20] border-[#5c2a34] text-[#f5a9b3]',
-    MIXED: 'bg-[#332810] border-[#5c4a20] text-[#f3c870]',
-    WAIT: 'bg-[#332810] border-[#5c4a20] text-[#f3c870]',
+    ALIGNED: 'bg-[#052e16] border-[#166534] text-[#22c55e]',
+    CONFLICT: 'bg-[#4c0519] border-[#9f1239] text-[#f43f5e]',
+    BLOCKED: 'bg-[#4c0519] border-[#9f1239] text-[#f43f5e]',
+    MIXED: 'bg-[#451a03] border-[#92400e] text-[#f59e0b]',
+    WAIT: 'bg-[#451a03] border-[#92400e] text-[#f59e0b]',
     NEUTRAL: 'bg-slate-800 border-slate-700 text-slate-400',
   };
   const stateLabel = (s: string) =>
@@ -399,7 +399,7 @@ const ThreePillarPanel: React.FC<{ analysis: FullAnalysis; isBn: boolean }> = ({
       {fng && (
         <div className="mt-2 flex items-center justify-between text-[10px]">
           <span className="text-slate-400">{isBn ? 'ক্রিপ্টো ফিয়ার অ্যান্ড গ্রিড' : 'Crypto Fear & Greed'}</span>
-          <span className={`font-mono font-bold ${fng.value <= 25 ? 'text-[#93e1b5]' : fng.value >= 75 ? 'text-[#f5a9b3]' : 'text-[#f3c870]'}`}>
+          <span className={`font-mono font-bold ${fng.value <= 25 ? 'text-[#22c55e]' : fng.value >= 75 ? 'text-[#f43f5e]' : 'text-[#f59e0b]'}`}>
             {fng.value} · {fng.label}
           </span>
         </div>
@@ -407,7 +407,7 @@ const ThreePillarPanel: React.FC<{ analysis: FullAnalysis; isBn: boolean }> = ({
       {risk && (
         <div className="mt-2 flex items-center justify-between text-[10px]">
           <span className="text-slate-400">{isBn ? 'রিস্ক সেন্টিমেন্ট (প্রক্সি)' : 'Risk sentiment (proxy)'}</span>
-          <span className={`font-mono font-bold ${risk.label === 'RISK_ON' ? 'text-[#93e1b5]' : risk.label === 'RISK_OFF' ? 'text-[#f5a9b3]' : 'text-[#f3c870]'}`}>
+          <span className={`font-mono font-bold ${risk.label === 'RISK_ON' ? 'text-[#22c55e]' : risk.label === 'RISK_OFF' ? 'text-[#f43f5e]' : 'text-[#f59e0b]'}`}>
             {risk.score > 0 ? '+' : ''}{risk.score} · {risk.label}
           </span>
         </div>
@@ -423,7 +423,7 @@ const ThreePillarPanel: React.FC<{ analysis: FullAnalysis; isBn: boolean }> = ({
           <div className="flex items-center gap-2 text-[10px] font-mono">
             <span className="w-10 text-right text-slate-300">{analysis.asset.id.split('-')[0].toUpperCase()}</span>
             <div className="flex-1 h-2 rounded bg-slate-800 overflow-hidden">
-              <div className={`h-full ${cs.base >= cs.quote ? 'bg-[#3fa06a]' : 'bg-[#d16070]'}`} style={{ width: `${Math.min(100, Math.max(6, 50 + (cs.base - cs.quote) * 40))}%` }} />
+              <div className={`h-full ${cs.base >= cs.quote ? 'bg-[#16a34a]' : 'bg-[#e11d48]'}`} style={{ width: `${Math.min(100, Math.max(6, 50 + (cs.base - cs.quote) * 40))}%` }} />
             </div>
             <span className="w-10 text-slate-300">{analysis.asset.id.split('-')[1].toUpperCase()}</span>
           </div>
@@ -445,8 +445,8 @@ const ThreePillarPanel: React.FC<{ analysis: FullAnalysis; isBn: boolean }> = ({
 
 /** Trading psychology reminder — discipline beats prediction. */
 const DisciplineCard: React.FC<{ isBn: boolean }> = ({ isBn }) => (
-  <div className="rounded-lg border border-[#2a5250] bg-[#16302f] px-3 py-2.5">
-    <div className="text-[10px] font-extrabold text-[#93e1ea] flex items-center gap-1 mb-1">
+  <div className="rounded-lg border border-[#155e75] bg-[#083344] px-3 py-2.5">
+    <div className="text-[10px] font-extrabold text-[#06b6d4] flex items-center gap-1 mb-1">
       <ClipboardList className="w-3 h-3" /> {isBn ? 'ট্রেডিং সাইকোলজি ও পরিকল্পনা' : 'Trading psychology & plan'}
     </div>
     <ul className="text-[10px] leading-relaxed text-[#eae4d8] list-disc pl-4 space-y-0.5">
@@ -455,7 +455,7 @@ const DisciplineCard: React.FC<{ isBn: boolean }> = ({ isBn }) => (
       <li>{isBn ? 'লোভ ও ভয় নিয়ন্ত্রণে রাখুন — সিগন্যাল NEUTRAL হলে অপেক্ষা করাই ভালো ট্রেড।' : 'Control greed and fear — when the signal is NEUTRAL, waiting is the better trade.'}</li>
       <li>
         {isBn ? 'প্রতিটি ট্রেড জার্নালে লিপিবদ্ধ করুন — ' : 'Log every trade in your journal — '}
-        <a href="/simulator" className="text-[#93e1ea] underline font-bold">{isBn ? 'পেপার ট্রেডিং জার্নাল' : 'Paper Trading Journal'}</a>
+        <a href="/simulator" className="text-[#06b6d4] underline font-bold">{isBn ? 'পেপার ট্রেডিং জার্নাল' : 'Paper Trading Journal'}</a>
         {isBn ? ' এ ভুল চেনা যায়।' : ' helps you spot your mistakes.'}
       </li>
     </ul>
@@ -478,7 +478,7 @@ const EquitySparkline: React.FC<{ curve: number[] }> = ({ curve }) => {
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[52px]" preserveAspectRatio="none">
       <line x1={pad} y1={y(0)} x2={w - pad} y2={y(0)} stroke="#2a2a2a" strokeWidth="1" strokeDasharray="3 3" />
-      <polyline points={points} fill="none" stroke={up ? '#3fa06a' : '#d16070'} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+      <polyline points={points} fill="none" stroke={up ? '#16a34a' : '#e11d48'} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   );
 };
@@ -681,8 +681,8 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis }> = ({ analysis }) 
           <div className="text-[9px] text-rose-300 font-bold">{isBn ? 'সর্বোচ্চ লস' : 'Max loss'}</div>
           <div className="text-xs font-mono font-bold text-slate-100">${riskAmount.toFixed(2)}</div>
         </div>
-        <div className="rounded-lg bg-[#16302f] border border-[#2a5250] px-2 py-1.5">
-          <div className="text-[9px] text-[#93e1ea] font-bold">{isBn ? 'ইউনিট সংখ্যা' : 'Units'}</div>
+        <div className="rounded-lg bg-[#083344] border border-[#155e75] px-2 py-1.5">
+          <div className="text-[9px] text-[#06b6d4] font-bold">{isBn ? 'ইউনিট সংখ্যা' : 'Units'}</div>
           <div className="text-xs font-mono font-bold text-slate-100">{units > 0 ? units.toLocaleString(undefined, { maximumFractionDigits: 6 }) : '—'}</div>
         </div>
         <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-1.5">
@@ -950,7 +950,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       TP1: { cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40', label: 'TP1 ✓', labelBn: 'TP1 ✓' },
       TP2: { cls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60', label: 'TP2 ✓✓', labelBn: 'TP2 ✓✓' },
       SL: { cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40', label: 'SL ✗', labelBn: 'SL ✗' },
-      PENDING: { cls: 'bg-[#16302f] text-[#93e1ea] border-[#2a5250]', label: '…', labelBn: '…' },
+      PENDING: { cls: 'bg-[#083344] text-[#06b6d4] border-[#155e75]', label: '…', labelBn: '…' },
       EXPIRED: { cls: 'bg-slate-800 text-slate-400 border-slate-700', label: 'EXP', labelBn: 'EXP' },
     };
     const m = map[o];
@@ -996,7 +996,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-cyan-400/15 text-cyan-300 border border-cyan-500/40 tracking-wider">
                 {isBn ? 'অটো-স্ক্যান' : 'AUTO-SCAN'}
               </span>
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#121212] text-[#a9c1e1] border border-[#2a2a2a] tracking-wider flex items-center gap-1">
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#121212] text-[#a855f7] border border-[#2a2a2a] tracking-wider flex items-center gap-1">
                 <Lock className="w-2.5 h-2.5" /> {isBn ? 'অ্যাডমিন' : 'ADMIN'}
               </span>
             </h1>
@@ -1011,7 +1011,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           <span
             className={`flex items-center gap-1.5 text-[10px] font-bold px-2 py-1 rounded-lg border ${
               aiEnabled
-                ? 'bg-[#121212] text-[#a9c1e1] border-[#2a2a2a]'
+                ? 'bg-[#121212] text-[#a855f7] border-[#2a2a2a]'
                 : 'bg-slate-800 text-slate-300 border-slate-700'
             }`}
             title={aiEnabled ? 'Gemini AI engine active' : 'Deterministic rule engine (set GEMINI_API_KEY to enable AI)'}
@@ -1266,8 +1266,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             <span
               className={`flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-extrabold border ${
                 live.price >= live.prevPrice
-                  ? 'bg-[#16301f] border-[#2a5236] text-[#93e1b5]'
-                  : 'bg-[#361a20] border-[#5c2a34] text-[#f5a9b3]'
+                  ? 'bg-[#052e16] border-[#166534] text-[#22c55e]'
+                  : 'bg-[#4c0519] border-[#9f1239] text-[#f43f5e]'
               }`}
               title={
                 detail.dataSource === 'simulated'
@@ -1307,10 +1307,10 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 <span
                   className={`ml-2 px-1.5 py-0.5 rounded font-bold ${
                     detail.snapshot.dataQuality.freshness === 'FRESH'
-                      ? 'bg-[#16301f] text-[#93e1b5]'
+                      ? 'bg-[#052e16] text-[#22c55e]'
                       : detail.snapshot.dataQuality.freshness === 'DELAYED'
-                        ? 'bg-[#332810] text-[#f3c870]'
-                        : 'bg-[#361a20] text-[#f5a9b3]'
+                        ? 'bg-[#451a03] text-[#f59e0b]'
+                        : 'bg-[#4c0519] text-[#f43f5e]'
                   }`}
                   title={isBn ? 'সিগন্যালটি কত তাজা ডেটার ভিত্তিতে তৈরি' : 'How fresh the data behind this signal is'}
                 >
@@ -1370,8 +1370,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             <div className="flex flex-col gap-2.5 rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
               {/* Plain-language summary — the easiest way to read the signal */}
               {sug && (
-                <div className="rounded-lg bg-[#16302f] border border-[#2a5250] px-3 py-2.5">
-                  <div className="text-[10px] font-extrabold text-[#93e1ea] flex items-center gap-1 mb-1">
+                <div className="rounded-lg bg-[#083344] border border-[#155e75] px-3 py-2.5">
+                  <div className="text-[10px] font-extrabold text-[#06b6d4] flex items-center gap-1 mb-1">
                     <Sparkles className="w-3 h-3" /> {isBn ? 'সহজ ভাষায়' : 'In simple words'}
                   </div>
                   <p className="text-[11px] leading-relaxed text-[#eae4d8]">{isBn ? sug.plainBn : sug.plainEn}</p>
@@ -1380,7 +1380,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
               {/* High-impact news blackout — stand aside around economic releases */}
               {detail.fundamental?.newsBlackout.active && (
-                <div className="rounded-lg border border-[#5c2a34] bg-[#361a20] px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 text-[#f5a9b3]">
+                <div className="rounded-lg border border-[#9f1239] bg-[#4c0519] px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 text-[#f43f5e]">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
                     <b>{isBn ? 'বড় খবরের উইন্ডো — এখন ট্রেড নয়।' : 'High-impact news window — no new trades now.'}</b>{' '}
@@ -1410,8 +1410,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 <div
                   className={`rounded-lg border px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 ${
                     snap.dataQuality.marketClosed || snap.dataQuality.freshness === 'STALE'
-                      ? 'bg-[#361a20] border-[#5c2a34] text-[#f5a9b3]'
-                      : 'bg-[#332810] border-[#5c4a20] text-[#f3c870]'
+                      ? 'bg-[#4c0519] border-[#9f1239] text-[#f43f5e]'
+                      : 'bg-[#451a03] border-[#92400e] text-[#f59e0b]'
                   }`}
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1468,8 +1468,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
               {sug && sug.signal !== 'NEUTRAL' ? (
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="col-span-2 rounded-lg bg-[#16302f] border border-[#2a5250] px-3 py-2">
-                    <div className="text-[10px] text-[#93e1ea] font-bold flex items-center gap-1">
+                  <div className="col-span-2 rounded-lg bg-[#083344] border border-[#155e75] px-3 py-2">
+                    <div className="text-[10px] text-[#06b6d4] font-bold flex items-center gap-1">
                       <Target className="w-3 h-3" /> {isBn ? 'এন্ট্রি জোন' : 'Entry zone'}
                     </div>
                     <div className="font-mono font-bold text-slate-100">
@@ -1525,8 +1525,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                         title={isBn ? c.detailBn : c.detailEn}
                         className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[10px] font-bold border ${
                           c.ok
-                            ? 'bg-[#16301f] border-[#2a5236] text-[#93e1b5]'
-                            : 'bg-[#361a20] border-[#5c2a34] text-[#f5a9b3]'
+                            ? 'bg-[#052e16] border-[#166534] text-[#22c55e]'
+                            : 'bg-[#4c0519] border-[#9f1239] text-[#f43f5e]'
                         }`}
                       >
                         <span className="text-xs leading-none">{c.ok ? '✓' : '✗'}</span>
@@ -1554,10 +1554,10 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                       <span
                         className={`font-bold ${
                           snap.dataQuality?.freshness === 'FRESH'
-                            ? 'text-[#93e1b5]'
+                            ? 'text-[#22c55e]'
                             : snap.dataQuality?.freshness === 'DELAYED'
-                              ? 'text-[#f3c870]'
-                              : 'text-[#f5a9b3]'
+                              ? 'text-[#f59e0b]'
+                              : 'text-[#f43f5e]'
                         }`}
                       >
                         {snap.dataQuality
@@ -1580,16 +1580,16 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                     {snap.dataQuality && snap.dataQuality.gaps > 0 && (
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-slate-400">{isBn ? 'ডেটা ফিডে ফাঁক' : 'Feed gaps'}</span>
-                        <span className="font-mono text-[#f3c870]">{snap.dataQuality.gaps}</span>
+                        <span className="font-mono text-[#f59e0b]">{snap.dataQuality.gaps}</span>
                       </div>
                     )}
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-400">{isBn ? 'লেভেল ও স্কোরের উৎস' : 'Levels & score source'}</span>
-                      <span className="font-bold text-[#93e1b5]">{isBn ? 'রুল ইঞ্জিন (নির্ণায়ক গণনা)' : 'Rule engine (deterministic)'}</span>
+                      <span className="font-bold text-[#22c55e]">{isBn ? 'রুল ইঞ্জিন (নির্ণায়ক গণনা)' : 'Rule engine (deterministic)'}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-400">{isBn ? 'AI ব্যাখ্যা' : 'AI explanation'}</span>
-                      <span className={`font-bold ${detail?.engine === 'gemini' ? 'text-[#93e1b5]' : 'text-slate-400'}`}>
+                      <span className={`font-bold ${detail?.engine === 'gemini' ? 'text-[#22c55e]' : 'text-slate-400'}`}>
                         {detail?.engine === 'gemini'
                           ? isBn
                             ? 'সংখ্যা মিলিয়ে যাচাই করা ✓'
@@ -1620,7 +1620,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               {snap && (
                 <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
                   <span className="px-2 py-1 rounded bg-slate-800 text-slate-300">
-                    RSI <b className="text-[#d2acba]">{snap.rsi != null ? snap.rsi.toFixed(1) : '—'}</b>
+                    RSI <b className="text-[#e879f9]">{snap.rsi != null ? snap.rsi.toFixed(1) : '—'}</b>
                   </span>
                   <span className="px-2 py-1 rounded bg-slate-800 text-slate-300">
                     MACD{' '}
@@ -1647,7 +1647,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   </span>
                   {snap.volumeRatio != null && (
                     <span
-                      className={`px-2 py-1 rounded ${snap.volumeRatio >= 1.5 ? 'bg-[#1d3d3c] text-[#93e1ea]' : 'bg-slate-800 text-slate-300'}`}
+                      className={`px-2 py-1 rounded ${snap.volumeRatio >= 1.5 ? 'bg-[#042f2e] text-[#06b6d4]' : 'bg-slate-800 text-slate-300'}`}
                       title={isBn ? 'শেষ ক্যান্ডেলের ভলিউম vs ২০-ক্যান্ডেল গড়' : 'Last candle volume vs 20-candle average'}
                     >
                       VOL <b>{snap.volumeRatio.toFixed(1)}×</b>
@@ -1774,8 +1774,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
               {/* Trade management plan */}
               {sug && sug.signal !== 'NEUTRAL' && (
-                <div className="rounded-lg bg-[#121212] border border-[#2a2a2a] px-3 py-2 text-[10px] leading-relaxed text-[#a9c1e1]">
-                  <span className="font-bold flex items-center gap-1 mb-0.5 text-[#a9c1e1]">
+                <div className="rounded-lg bg-[#121212] border border-[#2a2a2a] px-3 py-2 text-[10px] leading-relaxed text-[#a855f7]">
+                  <span className="font-bold flex items-center gap-1 mb-0.5 text-[#a855f7]">
                     <ClipboardList className="w-3 h-3" /> {isBn ? 'ট্রেড ম্যানেজমেন্ট প্ল্যান' : 'Trade management plan'}
                   </span>
                   {isBn ? sug.managementBn : sug.managementEn}
@@ -1811,7 +1811,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               const pct = Math.round((agree / detail.mtf.length) * 100);
               const strong = pct >= 80;
               return (
-                <div className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[10px] font-bold ${strong ? 'bg-[#16301f] border-[#2a5236] text-[#93e1b5]' : 'bg-[#332810] border-[#5c4a20] text-[#f3c870]'}`}>
+                <div className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[10px] font-bold ${strong ? 'bg-[#052e16] border-[#166534] text-[#22c55e]' : 'bg-[#451a03] border-[#92400e] text-[#f59e0b]'}`}>
                   <Layers className="w-3 h-3" />
                   {isBn
                     ? `${detail.mtf.length}টি টাইমফ্রেমের ${agree}টি ${dir === 'UP' ? 'ঊর্ধ্বমুখী' : 'নিম্নমুখী'} (${pct}% সমন্বয়)${strong ? ' — শক্তিশালী সমন্বয়' : ' — মিশ্র, সতর্ক থাকুন'}`
@@ -1891,9 +1891,9 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               <div className="text-[9px] text-rose-300 font-bold">{isBn ? 'SL হিট' : 'SL hits'}</div>
               <div className="text-sm font-mono font-extrabold text-rose-300">{performance.losses}</div>
             </div>
-            <div className="rounded-lg bg-[#16302f] border border-[#2a5250] px-2 py-2">
-              <div className="text-[9px] text-[#93e1ea] font-bold">{isBn ? 'চলমান' : 'Pending'}</div>
-              <div className="text-sm font-mono font-extrabold text-[#93e1ea]">{performance.pending}</div>
+            <div className="rounded-lg bg-[#083344] border border-[#155e75] px-2 py-2">
+              <div className="text-[9px] text-[#06b6d4] font-bold">{isBn ? 'চলমান' : 'Pending'}</div>
+              <div className="text-sm font-mono font-extrabold text-[#06b6d4]">{performance.pending}</div>
             </div>
             <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2 py-2">
               <div className="text-[9px] text-amber-300 font-bold">{isBn ? 'উইন রেট' : 'Win rate'}</div>
