@@ -1081,6 +1081,7 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     $regime = $snap['regime']; $session = $snap['session']; $fib = $snap['fib'];
     $stochK = $snap['stochK']; $stochD = $snap['stochD']; $divergence = $snap['divergence']; $donchian = $snap['donchian']; $pivots = $snap['pivots'];
     $supertrend = $snap['supertrend']; $vwap = $snap['vwap'];
+    $trend = $snap['trend'];
     $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $price * 0.004;
     $p = $asset['precision'];
 
@@ -1090,6 +1091,22 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
         $factors[] = ['side' => $side, 'weight' => $weight, 'labelEn' => $labelEn, 'labelBn' => $labelBn];
         if ($side === 'BUY') $buy += $weight;
         elseif ($side === 'SELL') $sell += $weight;
+    };
+
+    // Trend-aware mean-reversion damping: in a strong, clearly-directional market
+    // (ADX >= 25 + aligned EMA stack), "oversold" is trend strength, not a buy
+    // signal — counter-trend mean-reversion votes are ignored so the engine
+    // never catches a falling knife or shorts a runaway rally.
+    $strongTrend = $adx !== null && $adx >= 25 && $trend !== 'MIXED';
+    $addMeanRev = function ($side, $weight, $labelEn, $labelBn) use ($strongTrend, $trend, $addFactor) {
+        $counter = ($side === 'BUY' && $trend === 'DOWN') || ($side === 'SELL' && $trend === 'UP');
+        if ($strongTrend && $counter) {
+            $dirEn = $trend === 'DOWN' ? 'downtrend' : 'uptrend';
+            $dirBn = $trend === 'DOWN' ? 'নিম্নমুখী' : 'ঊর্ধ্বমুখী';
+            $addFactor('NEUTRAL', 0, $labelEn . ' — ignored against the strong ' . $dirEn, $labelBn . ' — শক্তিশালী ' . $dirBn . ' ট্রেন্ডের বিপরীত হওয়ায় উপেক্ষিত');
+        } else {
+            $addFactor($side, $weight, $labelEn, $labelBn);
+        }
     };
 
     if ($ema20 !== null && $ema50 !== null && $ema200 !== null) {
@@ -1105,8 +1122,8 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     }
 
     if ($rsi !== null) {
-        if ($rsi < 32) $addFactor('BUY', 1, 'RSI ' . tb_fixed($rsi, 1) . ' is near oversold', 'RSI ' . tb_fixed($rsi, 1) . ' ওভারসোল্ডের কাছাকাছি');
-        elseif ($rsi > 68) $addFactor('SELL', 1, 'RSI ' . tb_fixed($rsi, 1) . ' is near overbought', 'RSI ' . tb_fixed($rsi, 1) . ' ওভারবটের কাছাকাছি');
+        if ($rsi < 32) $addMeanRev('BUY', 1, 'RSI ' . tb_fixed($rsi, 1) . ' is near oversold', 'RSI ' . tb_fixed($rsi, 1) . ' ওভারসোল্ডের কাছাকাছি');
+        elseif ($rsi > 68) $addMeanRev('SELL', 1, 'RSI ' . tb_fixed($rsi, 1) . ' is near overbought', 'RSI ' . tb_fixed($rsi, 1) . ' ওভারবটের কাছাকাছি');
         else $addFactor('NEUTRAL', 0, 'RSI ' . tb_fixed($rsi, 1) . ' is neutral', 'RSI ' . tb_fixed($rsi, 1) . ' নিরপেক্ষ');
     }
 
@@ -1117,8 +1134,8 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     }
 
     if ($bbLower !== null && $bbUpper !== null) {
-        if ($price <= $bbLower * 1.001) $addFactor('BUY', 1, 'Price is testing the lower Bollinger Band', 'দাম লোয়ার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
-        elseif ($price >= $bbUpper * 0.999) $addFactor('SELL', 1, 'Price is testing the upper Bollinger Band', 'দাম আপার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
+        if ($price <= $bbLower * 1.001) $addMeanRev('BUY', 1, 'Price is testing the lower Bollinger Band', 'দাম লোয়ার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
+        elseif ($price >= $bbUpper * 0.999) $addMeanRev('SELL', 1, 'Price is testing the upper Bollinger Band', 'দাম আপার বলিঞ্জার ব্যান্ড পরীক্ষা করছে');
     }
 
     $supports = array_values(array_filter($levels, function ($l) use ($price) { return $l['type'] === 'SUPPORT' && $l['price'] < $price; }));
@@ -1128,10 +1145,10 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     tb_usort_stable($resistances, function ($x, $y) { return $x['price'] <=> $y['price']; });
     $resistance = isset($resistances[0]) ? $resistances[0] : null;
     if ($support && $price - $support['price'] <= $a * 0.9) {
-        $addFactor('BUY', 1, 'Price is near support ' . tb_round($support['price'], $p), 'দাম সাপোর্ট ' . tb_round($support['price'], $p) . '-এর কাছে');
+        $addMeanRev('BUY', 1, 'Price is near support ' . tb_round($support['price'], $p), 'দাম সাপোর্ট ' . tb_round($support['price'], $p) . '-এর কাছে');
     }
     if ($resistance && $resistance['price'] - $price <= $a * 0.9) {
-        $addFactor('SELL', 1, 'Price is near resistance ' . tb_round($resistance['price'], $p), 'দাম রেজিস্ট্যান্স ' . tb_round($resistance['price'], $p) . '-এর কাছে');
+        $addMeanRev('SELL', 1, 'Price is near resistance ' . tb_round($resistance['price'], $p), 'দাম রেজিস্ট্যান্স ' . tb_round($resistance['price'], $p) . '-এর কাছে');
     }
 
     if ($adx !== null && $plusDI !== null && $minusDI !== null) {
@@ -1166,8 +1183,8 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
 
     // Slow Stochastic mean-reversion zones.
     if ($stochK !== null && $stochD !== null) {
-        if ($stochK < 20 && $stochD < 25) $addFactor('BUY', 1, 'Stochastic oversold (' . tb_fixed($stochK, 0) . ')', 'স্টোকাস্টিক ওভারসোল্ড (' . tb_fixed($stochK, 0) . ')');
-        elseif ($stochK > 80 && $stochD > 75) $addFactor('SELL', 1, 'Stochastic overbought (' . tb_fixed($stochK, 0) . ')', 'স্টোকাস্টিক ওভারবট (' . tb_fixed($stochK, 0) . ')');
+        if ($stochK < 20 && $stochD < 25) $addMeanRev('BUY', 1, 'Stochastic oversold (' . tb_fixed($stochK, 0) . ')', 'স্টোকাস্টিক ওভারসোল্ড (' . tb_fixed($stochK, 0) . ')');
+        elseif ($stochK > 80 && $stochD > 75) $addMeanRev('SELL', 1, 'Stochastic overbought (' . tb_fixed($stochK, 0) . ')', 'স্টোকাস্টিক ওভারবট (' . tb_fixed($stochK, 0) . ')');
     }
 
     // RSI divergence — a strong reversal confluence.
@@ -1184,8 +1201,8 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
 
     // Classic pivot-point support/resistance tests.
     if ($pivots) {
-        if (abs($price - $pivots['s1']) <= 0.3 * $a || abs($price - $pivots['s2']) <= 0.3 * $a) $addFactor('BUY', 1, 'Price is testing a pivot support (S1/S2)', 'দাম পিভট সাপোর্ট (S1/S2) পরীক্ষা করছে');
-        elseif (abs($price - $pivots['r1']) <= 0.3 * $a || abs($price - $pivots['r2']) <= 0.3 * $a) $addFactor('SELL', 1, 'Price is testing a pivot resistance (R1/R2)', 'দাম পিভট রেজিস্ট্যান্স (R1/R2) পরীক্ষা করছে');
+        if (abs($price - $pivots['s1']) <= 0.3 * $a || abs($price - $pivots['s2']) <= 0.3 * $a) $addMeanRev('BUY', 1, 'Price is testing a pivot support (S1/S2)', 'দাম পিভট সাপোর্ট (S1/S2) পরীক্ষা করছে');
+        elseif (abs($price - $pivots['r1']) <= 0.3 * $a || abs($price - $pivots['r2']) <= 0.3 * $a) $addMeanRev('SELL', 1, 'Price is testing a pivot resistance (R1/R2)', 'দাম পিভট রেজিস্ট্যান্স (R1/R2) পরীক্ষা করছে');
     }
 
     // Supertrend (10,3) — a strong trend-following filter.
@@ -1326,6 +1343,72 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     $okCount = count(array_filter($checks, function ($c) { return $c['ok']; }));
     if ($confidence === 'high' && $okCount < 4) $confidence = 'medium';
 
+    // Weak-setup gate: a directional signal needs at least 3 of the 6 independent
+    // setup conditions — a vote majority with a weak checklist is noise.
+    if ($signal !== 'NEUTRAL' && $okCount < 3) {
+        $signal = 'NEUTRAL';
+        $confidence = 'low';
+        array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Only ' . $okCount . '/6 setup conditions met — too weak to trade', 'labelBn' => 'মাত্র ' . $okCount . '/6টি সেটআপ শর্ত মিলছে — ট্রেড করার জন্য খুব দুর্বল']);
+    }
+
+    // Thin-liquidity session caution for forex/metals (crypto trades 24/7).
+    if ($asset['category'] !== 'crypto' && $session['quality'] === 'LOW' && $signal !== 'NEUTRAL') {
+        if ($confidence === 'high') $confidence = 'medium';
+        array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Thin-liquidity session — wider spreads and less reliable fills; extra caution', 'labelBn' => 'লিকুইডিটি কম এমন সেশন — স্প্রেড বেশি ও ফিল কম নির্ভরযোগ্য; বাড়তি সতর্কতা']);
+    }
+
+    // Regime-adaptive stop distance and reward targets.
+    $slMult = $regime === 'VOLATILE' ? 2.0 : ($regime === 'RANGING' ? 1.2 : 1.5);
+    // Minimum 1:2 reward:risk on the first target (user risk-management rule).
+    $tp1R = 2.0;
+    $tp2R = $regime === 'TRENDING' ? 3.5 : ($regime === 'VOLATILE' ? 3.0 : 2.5);
+
+    $entryMid = $price;
+    $risk = $slMult * $a;
+    $slBasis = 'ATR';
+    if ($signal === 'BUY' && $support) {
+        $dist = $entryMid - $support['price'];
+        if ($dist >= 0.4 * $a && $dist <= 2.2 * $a) {
+            $structRisk = $dist + 0.25 * $a;
+            if ($structRisk >= 0.9 * $a && $structRisk <= 2.5 * $a) { $risk = $structRisk; $slBasis = 'STRUCTURE'; }
+        }
+    } elseif ($signal === 'SELL' && $resistance) {
+        $dist = $resistance['price'] - $entryMid;
+        if ($dist >= 0.4 * $a && $dist <= 2.2 * $a) {
+            $structRisk = $dist + 0.25 * $a;
+            if ($structRisk >= 0.9 * $a && $structRisk <= 2.5 * $a) { $risk = $structRisk; $slBasis = 'STRUCTURE'; }
+        }
+    }
+
+    // Room-to-target gate: a trade whose 1:2 target sits behind a nearby
+    // structure wall is a bad suggestion. Stand aside when the nearest opposing
+    // level is closer than 1.6R; when it sits just before TP1 (< 2.2R), reduce
+    // confidence and warn to take partial profits early.
+    $blockedLevel = null;
+    if ($signal === 'BUY' && $resistance) {
+        $room = $resistance['price'] - $entryMid;
+        if ($room < 1.6 * $risk) {
+            $blockedLevel = ['side' => 'BUY', 'price' => tb_round($resistance['price'], $p)];
+            $signal = 'NEUTRAL';
+            $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Resistance ' . tb_round($resistance['price'], $p) . ' is too close above entry — not enough room for a 1:2 target', 'labelBn' => 'রেজিস্ট্যান্স ' . tb_round($resistance['price'], $p) . ' এন্ট্রির খুব কাছে — ১:২ টার্গেটের জন্য পর্যাপ্ত জায়গা নেই']);
+        } elseif ($room < 2.2 * $risk) {
+            if ($confidence === 'high') $confidence = 'medium';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Resistance ' . tb_round($resistance['price'], $p) . ' sits just before TP1 — take partial profits early', 'labelBn' => 'রেজিস্ট্যান্স ' . tb_round($resistance['price'], $p) . ' TP1-এর ঠিক আগে — আগে আংশিক লাভ তুলুন']);
+        }
+    } elseif ($signal === 'SELL' && $support) {
+        $room = $entryMid - $support['price'];
+        if ($room < 1.6 * $risk) {
+            $blockedLevel = ['side' => 'SELL', 'price' => tb_round($support['price'], $p)];
+            $signal = 'NEUTRAL';
+            $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Support ' . tb_round($support['price'], $p) . ' is too close below entry — not enough room for a 1:2 target', 'labelBn' => 'সাপোর্ট ' . tb_round($support['price'], $p) . ' এন্ট্রির খুব কাছে — ১:২ টার্গেটের জন্য পর্যাপ্ত জায়গা নেই']);
+        } elseif ($room < 2.2 * $risk) {
+            if ($confidence === 'high') $confidence = 'medium';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Support ' . tb_round($support['price'], $p) . ' sits just before TP1 — take partial profits early', 'labelBn' => 'সাপোর্ট ' . tb_round($support['price'], $p) . ' TP1-এর ঠিক আগে — আগে আংশিক লাভ তুলুন']);
+        }
+    }
+
     $confBn = $confidence === 'high' ? 'উচ্চ' : ($confidence === 'medium' ? 'মাঝারি' : 'কম');
     $plainBn = 'এখন ' . $asset['symbol'] . '-এ পরিষ্কার কোনো সুযোগ নেই (' . $okCount . '/6টি শর্ত মিলছে)। জোর করে ট্রেড না করে অপেক্ষা করুন — সুযোগ এলে সিগন্যাল আপডেট হবে।';
     $plainEn = 'No clear opportunity on ' . $asset['symbol'] . ' right now (' . $okCount . '/6 conditions met). Waiting beats forcing a trade — the signal will update when a setup forms.';
@@ -1338,6 +1421,11 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     } elseif ($dqBlock === 'news') {
         $plainBn = $asset['symbol'] . '-এ এখন বড় অর্থনৈতিক খবরের উইন্ডো চলছে — খবর প্রকাশের সময় দাম হঠাৎ অনেক নড়ে ও স্প্রেড বাড়ে। এখন নতুন ট্রেড না করে খবরের পর প্রথম ক্যান্ডেল ক্লোজ হওয়া পর্যন্ত অপেক্ষা করুন।';
         $plainEn = $asset['symbol'] . ' is in a high-impact news window — prices swing sharply and spreads widen around releases. Avoid new trades now; wait for the first candle to close after the release.';
+    } elseif ($blockedLevel) {
+        $lvBn = $blockedLevel['side'] === 'BUY' ? 'রেজিস্ট্যান্স' : 'সাপোর্ট';
+        $lvEn = $blockedLevel['side'] === 'BUY' ? 'resistance' : 'support';
+        $plainBn = $asset['symbol'] . '-এ ' . ($blockedLevel['side'] === 'BUY' ? 'কেনার' : 'বেচার') . ' ভোট থাকলেও ' . $lvBn . ' ' . tb_fixed($blockedLevel['price'], $p) . ' খুব কাছে — ১:২ লাভের পর্যাপ্ত জায়গা নেই। দেয়ালের মুখে ট্রেড না করে ব্রেকআউট বা ভালো এন্ট্রির জন্য অপেক্ষা করুন।';
+        $plainEn = 'Votes lean ' . $blockedLevel['side'] . ' on ' . $asset['symbol'] . ', but ' . $lvEn . ' ' . tb_fixed($blockedLevel['price'], $p) . ' is too close — there is no room for a 1:2 reward. Wait for a breakout or a better entry instead of trading into the wall.';
     }
 
     $score = max(0, min(100, (int) round(50 + ($net / 10) * 50)));
@@ -1378,28 +1466,6 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
             'plainBn' => $plainBn,
             'plainEn' => $plainEn,
         ], tb_management_plan($signal, $regime, 'ATR'));
-    }
-
-    $slMult = $regime === 'VOLATILE' ? 2.0 : ($regime === 'RANGING' ? 1.2 : 1.5);
-    // Minimum 1:2 reward:risk on the first target (user risk-management rule).
-    $tp1R = 2.0;
-    $tp2R = $regime === 'TRENDING' ? 3.5 : ($regime === 'VOLATILE' ? 3.0 : 2.5);
-
-    $entryMid = $price;
-    $risk = $slMult * $a;
-    $slBasis = 'ATR';
-    if ($signal === 'BUY' && $support) {
-        $dist = $entryMid - $support['price'];
-        if ($dist >= 0.4 * $a && $dist <= 2.2 * $a) {
-            $structRisk = $dist + 0.25 * $a;
-            if ($structRisk >= 0.9 * $a && $structRisk <= 2.5 * $a) { $risk = $structRisk; $slBasis = 'STRUCTURE'; }
-        }
-    } elseif ($signal === 'SELL' && $resistance) {
-        $dist = $resistance['price'] - $entryMid;
-        if ($dist >= 0.4 * $a && $dist <= 2.2 * $a) {
-            $structRisk = $dist + 0.25 * $a;
-            if ($structRisk >= 0.9 * $a && $structRisk <= 2.5 * $a) { $risk = $structRisk; $slBasis = 'STRUCTURE'; }
-        }
     }
 
     $entryLow = $signal === 'BUY' ? $price - 0.35 * $a : $price - 0.15 * $a;
