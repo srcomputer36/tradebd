@@ -40,6 +40,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
 import { AnalysisLogin } from './AnalysisLogin';
 import { useAnalysisAuth, type AnalysisAuth } from './useAnalysisAuth';
+import { useLiveAnalysis } from './useLiveAnalysis';
 import {
   ANALYSIS_TIMEFRAMES,
   type AnalysisAssetMeta,
@@ -101,7 +102,7 @@ const ScoreGauge: React.FC<{ score: number; signal: string; isBn: boolean }> = (
   return (
     <div className="relative w-[84px] h-[84px] shrink-0">
       <svg viewBox="0 0 80 80" className="w-full h-full -rotate-90">
-        <circle cx="40" cy="40" r={r} fill="none" stroke="#383026" strokeWidth="7" />
+        <circle cx="40" cy="40" r={r} fill="none" stroke="#222222" strokeWidth="7" />
         <circle
           cx="40" cy="40" r={r} fill="none" stroke={color} strokeWidth="7" strokeLinecap="round"
           strokeDasharray={c} strokeDashoffset={c * (1 - pct / 100)}
@@ -273,7 +274,7 @@ const TradeLadder: React.FC<{ sug: TradeSuggestion; precision: number; isBn: boo
         {levels.map((l) => (
           <div key={l.key} className="absolute top-0 bottom-0 flex flex-col items-center justify-between" style={{ left: `${pos(l.price)}%`, transform: 'translateX(-50%)' }}>
             <div className="text-[9px] font-bold whitespace-nowrap" style={{ color: l.color }}>{l.label}</div>
-            <div className="w-3 h-3 rounded-full border-2" style={{ background: l.color, borderColor: '#1e1a14' }} />
+            <div className="w-3 h-3 rounded-full border-2" style={{ background: l.color, borderColor: '#0a0a0a' }} />
             <div className="text-[9px] font-mono font-bold whitespace-nowrap" style={{ color: l.color }}>{fmt(l.price, precision)}</div>
           </div>
         ))}
@@ -476,7 +477,7 @@ const EquitySparkline: React.FC<{ curve: number[] }> = ({ curve }) => {
   const up = last >= 0;
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[52px]" preserveAspectRatio="none">
-      <line x1={pad} y1={y(0)} x2={w - pad} y2={y(0)} stroke="#3d362b" strokeWidth="1" strokeDasharray="3 3" />
+      <line x1={pad} y1={y(0)} x2={w - pad} y2={y(0)} stroke="#2a2a2a" strokeWidth="1" strokeDasharray="3 3" />
       <polyline points={points} fill="none" stroke={up ? '#3fa06a' : '#d16070'} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   );
@@ -736,6 +737,10 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [autoRefresh, setAutoRefresh] = useState(false);
   const requestSeq = useRef(0);
 
+  // Live tick overlay: animates the demo feed between server refreshes and
+  // exposes the streaming price for the header badge.
+  const live = useLiveAnalysis(detail);
+
   const selectedAsset = assets.find((a) => a.id === selectedAssetId) || null;
   const precision = detail?.asset.precision ?? selectedAsset?.precision ?? 2;
 
@@ -838,6 +843,19 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeframe, selectedAssetId, scanCategory]);
 
+  // Real (non-simulated) feeds: re-poll the open analysis every minute so the
+  // chart tracks the exchange without fabricating ticks. Simulated feeds are
+  // animated locally by useLiveAnalysis instead.
+  useEffect(() => {
+    if (!detail || detail.dataSource !== 'live') return;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      loadDetail(selectedAssetId, timeframe, false);
+    }, 60_000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.dataSource, selectedAssetId, timeframe]);
+
   // 1-second countdown clock (scan, cooldown, session expiry, candle close)
   useEffect(() => {
     const timer = setInterval(() => {
@@ -850,13 +868,16 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   }, [auth.expiresAt]);
 
   // Auto-refresh the detail the moment the current candle closes (opt-in).
+  // Uses the live overlay's next-close time so a locally rolled demo candle
+  // doesn't trigger repeated server refreshes.
   useEffect(() => {
     if (!autoRefresh || !detail || detailLoading || cooldown > 0) return;
-    if (now >= detail.nextCandleAt) {
+    const nextClose = live?.nextCandleAt ?? detail.nextCandleAt;
+    if (now >= nextClose) {
       setCooldown(REFRESH_COOLDOWN_SECONDS);
       loadDetail(selectedAssetId, timeframe, true);
     }
-  }, [now, autoRefresh, detail, detailLoading, cooldown, selectedAssetId, timeframe, loadDetail]);
+  }, [now, autoRefresh, detail, live?.nextCandleAt, detailLoading, cooldown, selectedAssetId, timeframe, loadDetail]);
 
   const handleManualRefresh = () => {
     if (cooldown > 0 || detailLoading) return;
@@ -976,7 +997,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-cyan-400/15 text-cyan-300 border border-cyan-500/40 tracking-wider">
                 {isBn ? 'অটো-স্ক্যান' : 'AUTO-SCAN'}
               </span>
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#1a2430] text-[#a9c1e1] border border-[#2a3848] tracking-wider flex items-center gap-1">
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#121212] text-[#a9c1e1] border border-[#2a2a2a] tracking-wider flex items-center gap-1">
                 <Lock className="w-2.5 h-2.5" /> {isBn ? 'অ্যাডমিন' : 'ADMIN'}
               </span>
             </h1>
@@ -991,7 +1012,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           <span
             className={`flex items-center gap-1.5 text-[10px] font-bold px-2 py-1 rounded-lg border ${
               aiEnabled
-                ? 'bg-[#1a2430] text-[#a9c1e1] border-[#2a3848]'
+                ? 'bg-[#121212] text-[#a9c1e1] border-[#2a2a2a]'
                 : 'bg-slate-800 text-slate-300 border-slate-700'
             }`}
             title={aiEnabled ? 'Gemini AI engine active' : 'Deterministic rule engine (set GEMINI_API_KEY to enable AI)'}
@@ -1242,6 +1263,32 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               {isBn ? 'ক্লোজে অটো-রিফ্রেশ' : 'Auto-refresh at close'}
             </label>
           )}
+          {detail && live && (
+            <span
+              className={`flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-extrabold border ${
+                live.price >= live.prevPrice
+                  ? 'bg-[#16301f] border-[#2a5236] text-[#93e1b5]'
+                  : 'bg-[#361a20] border-[#5c2a34] text-[#f5a9b3]'
+              }`}
+              title={
+                detail.dataSource === 'simulated'
+                  ? isBn
+                    ? 'ডেমো ফিডে লাইভ টিক — প্রতি সেকেন্ডে দর আপডেট হচ্ছে'
+                    : 'Live ticks on the demo feed — price updates every second'
+                  : isBn
+                    ? 'লাইভ এক্সচেঞ্জ ডেটা — প্রতি মিনিটে সার্ভার থেকে আপডেট'
+                    : 'Live exchange data — refreshed from the server every minute'
+              }
+            >
+              <span className="relative flex w-2 h-2">
+                <span className="absolute inline-flex w-full h-full rounded-full bg-emerald-400 opacity-75 animate-ping" />
+                <span className="relative inline-flex w-2 h-2 rounded-full bg-emerald-400" />
+              </span>
+              {isBn ? 'লাইভ' : 'LIVE'}
+              <span className="tabular-nums">{fmt(live.price, precision)}</span>
+              {live.price >= live.prevPrice ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+            </span>
+          )}
           {detail && (
             <span
               className="flex items-center gap-1 min-h-[34px] px-2.5 py-1.5 rounded-lg text-[10px] font-mono font-bold bg-slate-900 border border-slate-700 text-slate-300"
@@ -1249,14 +1296,14 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             >
               <Clock className="w-3 h-3" />
               {(() => {
-                const s = Math.max(0, Math.ceil((detail.nextCandleAt - now) / 1000));
+                const s = Math.max(0, Math.ceil(((live?.nextCandleAt ?? detail.nextCandleAt) - now) / 1000));
                 return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
               })()}
             </span>
           )}
           {detail && (
             <span className="text-[10px] text-slate-500 font-mono">
-              {isBn ? 'আপডেট:' : 'Updated:'} {new Date(detail.at).toLocaleTimeString()}
+              {isBn ? 'আপডেট:' : 'Updated:'} {new Date(live?.tickAt ?? detail.at).toLocaleTimeString()}
               {detail.snapshot?.dataQuality && (
                 <span
                   className={`ml-2 px-1.5 py-0.5 rounded font-bold ${
@@ -1310,10 +1357,10 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           <div className="h-[440px] rounded-xl border border-slate-800 bg-slate-900/60 animate-pulse" />
         ) : detail ? (
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-3">
-            {/* Chart */}
+            {/* Chart — fed by the live tick overlay so it moves between server refreshes */}
             <AnalysisChart
-              candles={detail.candles}
-              series={detail.series}
+              candles={live?.candles ?? detail.candles}
+              series={live?.series ?? detail.series}
               levels={detail.snapshot.levels}
               suggestion={detail.suggestion}
               precision={detail.asset.precision}
@@ -1730,7 +1777,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
               {/* Trade management plan */}
               {sug && sug.signal !== 'NEUTRAL' && (
-                <div className="rounded-lg bg-[#1e2a38] border border-[#2e3e50] px-3 py-2 text-[10px] leading-relaxed text-[#a9c1e1]">
+                <div className="rounded-lg bg-[#121212] border border-[#2a2a2a] px-3 py-2 text-[10px] leading-relaxed text-[#a9c1e1]">
                   <span className="font-bold flex items-center gap-1 mb-0.5 text-[#a9c1e1]">
                     <ClipboardList className="w-3 h-3" /> {isBn ? 'ট্রেড ম্যানেজমেন্ট প্ল্যান' : 'Trade management plan'}
                   </span>
