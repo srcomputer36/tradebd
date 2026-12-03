@@ -256,6 +256,98 @@ function detectKeyLevels(candles, tolerancePercent = 8e-3) {
   }));
   return [...supports, ...resistances];
 }
+function calculateStochastic(candles, period = 14, smoothK = 3, smoothD = 3) {
+  const n = candles.length;
+  const rawK = new Array(n).fill(null);
+  const k = new Array(n).fill(null);
+  const d = new Array(n).fill(null);
+  for (let i = period - 1; i < n; i++) {
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - period + 1; j <= i; j++) {
+      if (candles[j].high > hh) hh = candles[j].high;
+      if (candles[j].low < ll) ll = candles[j].low;
+    }
+    const range = hh - ll;
+    rawK[i] = range > 0 ? 100 * (candles[i].close - ll) / range : 50;
+  }
+  const sma = (src, win, out) => {
+    for (let i = 0; i < n; i++) {
+      if (i < win - 1) continue;
+      let sum = 0, ok = true;
+      for (let j = i - win + 1; j <= i; j++) {
+        if (src[j] === null) {
+          ok = false;
+          break;
+        }
+        sum += src[j];
+      }
+      if (ok) out[i] = sum / win;
+    }
+  };
+  sma(rawK, smoothK, k);
+  sma(k, smoothD, d);
+  return { k, d };
+}
+function detectRsiDivergence(candles, rsi) {
+  const n = candles.length;
+  if (n < 30) return null;
+  const start2 = Math.max(2, n - 40);
+  const end = n - 3;
+  const lows = [];
+  const highs = [];
+  for (let i = start2; i <= end; i++) {
+    if (rsi[i] === null) continue;
+    const c = candles[i];
+    if (c.low < candles[i - 1].low && c.low < candles[i + 1].low && c.low <= candles[i - 2].low && c.low <= candles[i + 2].low) lows.push(i);
+    if (c.high > candles[i - 1].high && c.high > candles[i + 1].high && c.high >= candles[i - 2].high && c.high >= candles[i + 2].high) highs.push(i);
+  }
+  if (lows.length >= 2) {
+    const a = lows[lows.length - 2], b = lows[lows.length - 1];
+    const ra = rsi[a], rb = rsi[b];
+    if (candles[b].low < candles[a].low && rb > ra + 2 && ra < 45) {
+      return { type: "BULLISH", priceA: candles[a].low, priceB: candles[b].low, rsiA: ra, rsiB: rb };
+    }
+  }
+  if (highs.length >= 2) {
+    const a = highs[highs.length - 2], b = highs[highs.length - 1];
+    const ra = rsi[a], rb = rsi[b];
+    if (candles[b].high > candles[a].high && rb < ra - 2 && ra > 55) {
+      return { type: "BEARISH", priceA: candles[a].high, priceB: candles[b].high, rsiA: ra, rsiB: rb };
+    }
+  }
+  return null;
+}
+function calculateDonchian(candles, period = 20) {
+  const n = candles.length;
+  if (n < period + 1) return null;
+  let upper = -Infinity, lower = Infinity;
+  for (let j = n - period - 1; j <= n - 2; j++) {
+    if (candles[j].high > upper) upper = candles[j].high;
+    if (candles[j].low < lower) lower = candles[j].low;
+  }
+  const close = candles[n - 1].close;
+  const breakout = close > upper ? "UP" : close < lower ? "DOWN" : null;
+  return { upper, lower, breakout };
+}
+function calculatePivots(candles, precision) {
+  const n = candles.length;
+  if (n < 2) return null;
+  const prev = candles[n - 2];
+  const round2 = (v) => {
+    const f = Math.pow(10, precision);
+    return Math.round(v * f) / f;
+  };
+  const p = (prev.high + prev.low + prev.close) / 3;
+  return {
+    p: round2(p),
+    r1: round2(2 * p - prev.low),
+    s1: round2(2 * p - prev.high),
+    r2: round2(p + (prev.high - prev.low)),
+    s2: round2(p - (prev.high - prev.low)),
+    r3: round2(prev.high + 2 * (p - prev.low)),
+    s3: round2(prev.low - 2 * (prev.high - p))
+  };
+}
 
 // server-analysis-auth.ts
 import crypto from "crypto";
@@ -655,9 +747,33 @@ var ANALYSIS_ASSETS = [
   { id: "eur-usd", symbol: "EUR/USD", name: "Euro / US Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/USD", basePrice: 1.0842, precision: 5, volatility: 9e-4 },
   { id: "gbp-usd", symbol: "GBP/USD", name: "Pound / US Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/USD", basePrice: 1.2718, precision: 5, volatility: 11e-4 },
   { id: "usd-jpy", symbol: "USD/JPY", name: "US Dollar / Yen", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "USD/JPY", basePrice: 151.42, precision: 3, volatility: 1e-3 },
-  { id: "xau-usd", symbol: "XAU/USD", name: "Gold", nameBn: "\u09B8\u09CD\u09AC\u09B0\u09CD\u09A3 (\u0997\u09CB\u09B2\u09CD\u09A1)", category: "forex", twelveData: "XAU/USD", basePrice: 2385.4, precision: 2, volatility: 22e-4 }
+  { id: "usd-chf", symbol: "USD/CHF", name: "US Dollar / Swiss Franc", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995", category: "forex", twelveData: "USD/CHF", basePrice: 0.9012, precision: 5, volatility: 9e-4 },
+  { id: "aud-usd", symbol: "AUD/USD", name: "Australian Dollar / US Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/USD", basePrice: 0.6584, precision: 5, volatility: 12e-4 },
+  { id: "usd-cad", symbol: "USD/CAD", name: "US Dollar / Canadian Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/CAD", basePrice: 1.3642, precision: 5, volatility: 9e-4 },
+  { id: "nzd-usd", symbol: "NZD/USD", name: "New Zealand Dollar / US Dollar", nameBn: "\u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0 / \u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "NZD/USD", basePrice: 0.6012, precision: 5, volatility: 13e-4 },
+  { id: "eur-gbp", symbol: "EUR/GBP", name: "Euro / Pound", nameBn: "\u0987\u0989\u09B0\u09CB / \u09AA\u09BE\u0989\u09A8\u09CD\u09A1", category: "forex", twelveData: "EUR/GBP", basePrice: 0.8524, precision: 5, volatility: 8e-4 },
+  { id: "eur-jpy", symbol: "EUR/JPY", name: "Euro / Yen", nameBn: "\u0987\u0989\u09B0\u09CB / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "EUR/JPY", basePrice: 164.18, precision: 3, volatility: 11e-4 },
+  { id: "gbp-jpy", symbol: "GBP/JPY", name: "Pound / Yen", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "GBP/JPY", basePrice: 192.54, precision: 3, volatility: 13e-4 },
+  { id: "eur-chf", symbol: "EUR/CHF", name: "Euro / Swiss Franc", nameBn: "\u0987\u0989\u09B0\u09CB / \u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995", category: "forex", twelveData: "EUR/CHF", basePrice: 0.9768, precision: 5, volatility: 7e-4 },
+  { id: "aud-jpy", symbol: "AUD/JPY", name: "Australian Dollar / Yen", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "AUD/JPY", basePrice: 99.68, precision: 3, volatility: 14e-4 },
+  { id: "chf-jpy", symbol: "CHF/JPY", name: "Swiss Franc / Yen", nameBn: "\u09B8\u09C1\u0987\u09B8 \u09AB\u09CD\u09B0\u09BE\u0999\u09CD\u0995 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "CHF/JPY", basePrice: 168.02, precision: 3, volatility: 11e-4 },
+  { id: "cad-jpy", symbol: "CAD/JPY", name: "Canadian Dollar / Yen", nameBn: "\u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "CAD/JPY", basePrice: 111.02, precision: 3, volatility: 12e-4 },
+  { id: "nzd-jpy", symbol: "NZD/JPY", name: "New Zealand Dollar / Yen", nameBn: "\u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0 / \u0987\u09AF\u09BC\u09C7\u09A8", category: "forex", twelveData: "NZD/JPY", basePrice: 91.04, precision: 3, volatility: 15e-4 },
+  { id: "eur-aud", symbol: "EUR/AUD", name: "Euro / Australian Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/AUD", basePrice: 1.6468, precision: 5, volatility: 11e-4 },
+  { id: "eur-cad", symbol: "EUR/CAD", name: "Euro / Canadian Dollar", nameBn: "\u0987\u0989\u09B0\u09CB / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "EUR/CAD", basePrice: 1.4792, precision: 5, volatility: 1e-3 },
+  { id: "gbp-aud", symbol: "GBP/AUD", name: "Pound / Australian Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/AUD", basePrice: 1.9318, precision: 5, volatility: 13e-4 },
+  { id: "gbp-cad", symbol: "GBP/CAD", name: "Pound / Canadian Dollar", nameBn: "\u09AA\u09BE\u0989\u09A8\u09CD\u09A1 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "GBP/CAD", basePrice: 1.7324, precision: 5, volatility: 12e-4 },
+  { id: "aud-nzd", symbol: "AUD/NZD", name: "Australian Dollar / New Zealand Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u09A8\u09BF\u0989\u099C\u09BF\u09B2\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/NZD", basePrice: 1.0952, precision: 5, volatility: 9e-4 },
+  { id: "aud-cad", symbol: "AUD/CAD", name: "Australian Dollar / Canadian Dollar", nameBn: "\u0985\u09B8\u09CD\u099F\u09CD\u09B0\u09C7\u09B2\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0 / \u0995\u09BE\u09A8\u09BE\u09A1\u09BF\u09AF\u09BC\u09BE\u09A8 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "AUD/CAD", basePrice: 0.8984, precision: 5, volatility: 11e-4 },
+  { id: "usd-sgd", symbol: "USD/SGD", name: "US Dollar / Singapore Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B8\u09BF\u0999\u09CD\u0997\u09BE\u09AA\u09C1\u09B0 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/SGD", basePrice: 1.3428, precision: 5, volatility: 6e-4 },
+  { id: "usd-hkd", symbol: "USD/HKD", name: "US Dollar / Hong Kong Dollar", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09B9\u0982\u0995\u0982 \u09A1\u09B2\u09BE\u09B0", category: "forex", twelveData: "USD/HKD", basePrice: 7.8124, precision: 5, volatility: 2e-4 },
+  { id: "usd-mxn", symbol: "USD/MXN", name: "US Dollar / Mexican Peso", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09AE\u09C7\u0995\u09CD\u09B8\u09BF\u0995\u09BE\u09A8 \u09AA\u09C7\u09B8\u09CB", category: "forex", twelveData: "USD/MXN", basePrice: 17.124, precision: 4, volatility: 18e-4 },
+  { id: "usd-zar", symbol: "USD/ZAR", name: "US Dollar / South African Rand", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09A6\u0995\u09CD\u09B7\u09BF\u09A3 \u0986\u09AB\u09CD\u09B0\u09BF\u0995\u09BE\u09A8 \u09B0\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1", category: "forex", twelveData: "USD/ZAR", basePrice: 18.642, precision: 4, volatility: 22e-4 },
+  { id: "usd-try", symbol: "USD/TRY", name: "US Dollar / Turkish Lira", nameBn: "\u0987\u0989\u098F\u09B8 \u09A1\u09B2\u09BE\u09B0 / \u09A4\u09C1\u09B0\u09CD\u0995\u09BF \u09B2\u09BF\u09B0\u09BE", category: "forex", twelveData: "USD/TRY", basePrice: 32.418, precision: 4, volatility: 28e-4 },
+  { id: "xau-usd", symbol: "XAU/USD", name: "Gold", nameBn: "\u09B8\u09CD\u09AC\u09B0\u09CD\u09A3 (\u0997\u09CB\u09B2\u09CD\u09A1)", category: "forex", twelveData: "XAU/USD", basePrice: 2385.4, precision: 2, volatility: 22e-4 },
+  { id: "xag-usd", symbol: "XAG/USD", name: "Silver", nameBn: "\u09B0\u09C2\u09AA\u09BE (\u09B8\u09BF\u09B2\u09AD\u09BE\u09B0)", category: "forex", twelveData: "XAG/USD", basePrice: 28.142, precision: 3, volatility: 32e-4 }
 ];
-var SCAN_ASSET_IDS = ["btc-usdt", "eth-usdt", "sol-usdt", "eur-usd", "gbp-usd", "xau-usd"];
+var SCAN_ASSET_IDS = ["btc-usdt", "eth-usdt", "sol-usdt", "eur-usd", "gbp-usd", "usd-jpy", "xau-usd"];
 var TIMEFRAMES = {
   "5m": { ms: 5 * 6e4, binance: "5m", twelveData: "5min", label: "5 min" },
   "15m": { ms: 15 * 6e4, binance: "15m", twelveData: "15min", label: "15 min" },
@@ -711,6 +827,57 @@ async function fetchWithTimeout(url, timeoutMs) {
   }
 }
 var liveFetchBlockedUntil = 0;
+var TD_CREDIT_BUDGET = 7;
+var tdCreditWindowStart = 0;
+var tdCreditsUsed = 0;
+function tdRemainingCredits() {
+  const now = Date.now();
+  if (now - tdCreditWindowStart >= 6e4) {
+    tdCreditWindowStart = now;
+    tdCreditsUsed = 0;
+  }
+  return Math.max(0, TD_CREDIT_BUDGET - tdCreditsUsed);
+}
+function tdConsumeCredits(n) {
+  tdRemainingCredits();
+  tdCreditsUsed += n;
+}
+async function prewarmForexCache(assets, tfKey) {
+  const twelveKey = process.env.TWELVE_DATA_API_KEY;
+  if (!twelveKey || Date.now() < liveFetchBlockedUntil) return;
+  const tf = TIMEFRAMES[tfKey];
+  const needed = assets.filter((a) => {
+    if (!a.twelveData) return false;
+    const hit = candleCache.get(`${a.id}|${tfKey}`);
+    return !(hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS);
+  });
+  if (needed.length === 0) return;
+  const budget = tdRemainingCredits();
+  if (budget <= 0) return;
+  const batch = needed.slice(0, budget);
+  const symbols = batch.map((a) => a.twelveData).join(",");
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+      8e3
+    );
+    if (res.ok) {
+      const json = await res.json();
+      tdConsumeCredits(batch.length);
+      for (const a of batch) {
+        const sym = a.twelveData;
+        const node = batch.length === 1 ? json : json?.[sym];
+        const parsed = parseTwelveData(node);
+        if (parsed) {
+          candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: "live" }, at: Date.now() });
+        }
+      }
+      return;
+    }
+  } catch {
+  }
+  liveFetchBlockedUntil = Date.now() + 6e4;
+}
 function parseBinanceKlines(raw) {
   if (!Array.isArray(raw)) return null;
   const candles = [];
@@ -812,6 +979,10 @@ async function fetchCandlesLive(asset, tfKey) {
   }
   const twelveKey = process.env.TWELVE_DATA_API_KEY;
   if (asset.twelveData && twelveKey) {
+    if (tdRemainingCredits() <= 0) {
+      return { candles: simulateCandles(asset, tfKey), dataSource: "simulated", note: "rate-limited" };
+    }
+    tdConsumeCredits(1);
     try {
       const res = await fetchWithTimeout(
         `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
@@ -989,6 +1160,7 @@ function buildSnapshot(candles, precision, htf) {
   const bb = calculateBollingerBands(candles, 20, 2);
   const atrArr = calculateATR(candles, 14);
   const adxRes = calculateADX(candles, 14);
+  const stoch = calculateStochastic(candles, 14, 3, 3);
   const ema20 = last(calculateEMA(candles, 20));
   const ema50 = last(calculateEMA(candles, 50));
   const ema200 = last(calculateEMA(candles, 200));
@@ -1040,7 +1212,12 @@ function buildSnapshot(candles, precision, htf) {
     regime,
     bbWidthPct,
     session: currentSession(),
-    fib: computeFib(candles, precision)
+    fib: computeFib(candles, precision),
+    stochK: last(stoch.k),
+    stochD: last(stoch.d),
+    divergence: detectRsiDivergence(candles, rsiArr),
+    donchian: calculateDonchian(candles, 20),
+    pivots: calculatePivots(candles, precision)
   };
 }
 async function readHigherTimeframe(asset, tfKey) {
@@ -1080,7 +1257,7 @@ function managementPlan(signal, regime, slBasis) {
   };
 }
 function ruleBasedSuggestion(asset, snap, candles) {
-  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib } = snap;
+  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots } = snap;
   const a = atr && atr > 0 ? atr : price * 4e-3;
   const p = asset.precision;
   let buy = 0;
@@ -1148,6 +1325,22 @@ function ruleBasedSuggestion(asset, snap, candles) {
       if (fib.direction === "UP") addFactor("BUY", 1, `Price is in the golden retracement zone (${near.ratio}) of the last up-swing`, `\u09A6\u09BE\u09AE \u09B6\u09C7\u09B7 \u098A\u09B0\u09CD\u09A7\u09CD\u09AC-\u09B8\u09C1\u0987\u0982\u09AF\u09BC\u09C7\u09B0 \u0997\u09CB\u09B2\u09CD\u09A1\u09C7\u09A8 \u09B0\u09BF\u099F\u09CD\u09B0\u09C7\u09B8\u09AE\u09C7\u09A8\u09CD\u099F \u099C\u09CB\u09A8\u09C7 (${near.ratio})`);
       else addFactor("SELL", 1, `Price is in the golden retracement zone (${near.ratio}) of the last down-swing`, `\u09A6\u09BE\u09AE \u09B6\u09C7\u09B7 \u09A8\u09BF\u09AE\u09CD\u09A8-\u09B8\u09C1\u0987\u0982\u09AF\u09BC\u09C7\u09B0 \u0997\u09CB\u09B2\u09CD\u09A1\u09C7\u09A8 \u09B0\u09BF\u099F\u09CD\u09B0\u09C7\u09B8\u09AE\u09C7\u09A8\u09CD\u099F \u099C\u09CB\u09A8\u09C7 (${near.ratio})`);
     }
+  }
+  if (stochK !== null && stochD !== null) {
+    if (stochK < 20 && stochD < 25) addFactor("BUY", 1, `Stochastic oversold (${stochK.toFixed(0)})`, `\u09B8\u09CD\u099F\u09CB\u0995\u09BE\u09B8\u09CD\u099F\u09BF\u0995 \u0993\u09AD\u09BE\u09B0\u09B8\u09CB\u09B2\u09CD\u09A1 (${stochK.toFixed(0)})`);
+    else if (stochK > 80 && stochD > 75) addFactor("SELL", 1, `Stochastic overbought (${stochK.toFixed(0)})`, `\u09B8\u09CD\u099F\u09CB\u0995\u09BE\u09B8\u09CD\u099F\u09BF\u0995 \u0993\u09AD\u09BE\u09B0\u09AC\u099F (${stochK.toFixed(0)})`);
+  }
+  if (divergence) {
+    if (divergence.type === "BULLISH") addFactor("BUY", 2, "Bullish RSI divergence (price lower low, RSI higher low)", "\u09AC\u09C1\u09B2\u09BF\u09B6 RSI \u09A1\u09BE\u0987\u09AD\u09BE\u09B0\u099C\u09C7\u09A8\u09CD\u09B8 (\u09A6\u09BE\u09AE\u09C7\u09B0 \u09B2\u09CB\u09AF\u09BC\u09BE\u09B0 \u09B2\u09CB, RSI-\u098F\u09B0 \u09B9\u09BE\u09AF\u09BC\u09BE\u09B0 \u09B2\u09CB)");
+    else addFactor("SELL", 2, "Bearish RSI divergence (price higher high, RSI lower high)", "\u09AC\u09C7\u09AF\u09BC\u09BE\u09B0\u09BF\u09B6 RSI \u09A1\u09BE\u0987\u09AD\u09BE\u09B0\u099C\u09C7\u09A8\u09CD\u09B8 (\u09A6\u09BE\u09AE\u09C7\u09B0 \u09B9\u09BE\u09AF\u09BC\u09BE\u09B0 \u09B9\u09BE\u0987, RSI-\u098F\u09B0 \u09B2\u09CB\u09AF\u09BC\u09BE\u09B0 \u09B9\u09BE\u0987)");
+  }
+  if (donchian && donchian.breakout) {
+    if (donchian.breakout === "UP") addFactor("BUY", 1, "Donchian breakout above the 20-candle high", "\u09E8\u09E6-\u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u09B9\u09BE\u0987\u09AF\u09BC\u09C7\u09B0 \u0989\u09AA\u09B0\u09C7 \u09A1\u09A8\u099A\u09BF\u09AF\u09BC\u09BE\u09A8 \u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F");
+    else addFactor("SELL", 1, "Donchian breakdown below the 20-candle low", "\u09E8\u09E6-\u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u09B2\u09CB\u09AF\u09BC\u09C7\u09B0 \u09A8\u09BF\u099A\u09C7 \u09A1\u09A8\u099A\u09BF\u09AF\u09BC\u09BE\u09A8 \u09AC\u09CD\u09B0\u09C7\u0995\u09A1\u09BE\u0989\u09A8");
+  }
+  if (pivots) {
+    if (Math.abs(price - pivots.s1) <= 0.3 * a || Math.abs(price - pivots.s2) <= 0.3 * a) addFactor("BUY", 1, "Price is testing a pivot support (S1/S2)", "\u09A6\u09BE\u09AE \u09AA\u09BF\u09AD\u099F \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F (S1/S2) \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u099B\u09C7");
+    else if (Math.abs(price - pivots.r1) <= 0.3 * a || Math.abs(price - pivots.r2) <= 0.3 * a) addFactor("SELL", 1, "Price is testing a pivot resistance (R1/R2)", "\u09A6\u09BE\u09AE \u09AA\u09BF\u09AD\u099F \u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 (R1/R2) \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u099B\u09C7");
   }
   let htfConflict = false;
   if (htf && htf.trend !== "MIXED") {
@@ -1742,7 +1935,13 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
     const tf = resolveTf(req, res);
     if (!tf) return;
     try {
-      const assets = SCAN_ASSET_IDS.map((id) => ANALYSIS_ASSETS.find((a) => a.id === id)).filter(Boolean);
+      const category = String(req.query.category || "watchlist").toLowerCase();
+      let assets;
+      if (category === "crypto") assets = ANALYSIS_ASSETS.filter((a) => a.category === "crypto");
+      else if (category === "forex") assets = ANALYSIS_ASSETS.filter((a) => a.category === "forex");
+      else if (category === "all") assets = ANALYSIS_ASSETS.slice();
+      else assets = SCAN_ASSET_IDS.map((id) => ANALYSIS_ASSETS.find((a) => a.id === id)).filter(Boolean);
+      await prewarmForexCache(assets.filter((a) => a.category === "forex"), tf);
       const results = await Promise.all(assets.map((a) => getAnalysis(a, tf, false)));
       res.json({
         status: "success",

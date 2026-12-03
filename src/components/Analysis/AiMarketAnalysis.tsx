@@ -33,6 +33,7 @@ import {
   Ruler,
   BarChart3,
   ChevronDown,
+  Search,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
@@ -463,8 +464,8 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis }> = ({ analysis }) 
           <div className="text-[9px] text-rose-300 font-bold">{isBn ? 'সর্বোচ্চ লস' : 'Max loss'}</div>
           <div className="text-xs font-mono font-bold text-slate-100">${riskAmount.toFixed(2)}</div>
         </div>
-        <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-2 py-1.5">
-          <div className="text-[9px] text-sky-300 font-bold">{isBn ? 'ইউনিট সংখ্যা' : 'Units'}</div>
+        <div className="rounded-lg bg-[#e3efef] border border-[#bcd8d8] px-2 py-1.5">
+          <div className="text-[9px] text-[#0b5d66] font-bold">{isBn ? 'ইউনিট সংখ্যা' : 'Units'}</div>
           <div className="text-xs font-mono font-bold text-slate-100">{units > 0 ? units.toLocaleString(undefined, { maximumFractionDigits: 6 }) : '—'}</div>
         </div>
         <div className="rounded-lg bg-slate-800/60 border border-slate-700 px-2 py-1.5">
@@ -495,6 +496,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [forexLiveEnabled, setForexLiveEnabled] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState('btc-usdt');
   const [timeframe, setTimeframe] = useState<string>('1h');
+  const [scanCategory, setScanCategory] = useState<'watchlist' | 'crypto' | 'forex' | 'all'>('watchlist');
+  const [assetFilter, setAssetFilter] = useState('');
 
   const [scanItems, setScanItems] = useState<ScanItem[]>([]);
   const [scanLoading, setScanLoading] = useState(true);
@@ -538,7 +541,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       setScanLoading(true);
       setScanError(null);
       try {
-        const res = await authFetch(`/api/analysis/scan?tf=${encodeURIComponent(tf)}`);
+        const res = await authFetch(`/api/analysis/scan?tf=${encodeURIComponent(tf)}&category=${encodeURIComponent(scanCategory)}`);
         const json = await res.json();
         if (!res.ok || json.status !== 'success') {
           throw new Error(json.error || 'Scan failed');
@@ -558,7 +561,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         setScanLoading(false);
       }
     },
-    [isBn, authFetch]
+    [isBn, authFetch, scanCategory]
   );
 
   const loadDetail = useCallback(
@@ -617,7 +620,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     }, AUTO_SCAN_SECONDS * 1000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeframe, selectedAssetId]);
+  }, [timeframe, selectedAssetId, scanCategory]);
 
   // 1-second countdown clock (scan, cooldown, session expiry, candle close)
   useEffect(() => {
@@ -711,7 +714,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       TP1: { cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40', label: 'TP1 ✓', labelBn: 'TP1 ✓' },
       TP2: { cls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60', label: 'TP2 ✓✓', labelBn: 'TP2 ✓✓' },
       SL: { cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40', label: 'SL ✗', labelBn: 'SL ✗' },
-      PENDING: { cls: 'bg-sky-500/10 text-sky-300 border-sky-500/30', label: '…', labelBn: '…' },
+      PENDING: { cls: 'bg-[#e3efef] text-[#0b5d66] border-[#bcd8d8]', label: '…', labelBn: '…' },
       EXPIRED: { cls: 'bg-slate-800 text-slate-400 border-slate-700', label: 'EXP', labelBn: 'EXP' },
     };
     const m = map[o];
@@ -757,7 +760,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-cyan-400/15 text-cyan-300 border border-cyan-500/40 tracking-wider">
                 {isBn ? 'অটো-স্ক্যান' : 'AUTO-SCAN'}
               </span>
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-violet-400/15 text-violet-300 border border-violet-500/40 tracking-wider flex items-center gap-1">
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#e2e8ef] text-[#3f5d7a] border border-[#b9c5d4] tracking-wider flex items-center gap-1">
                 <Lock className="w-2.5 h-2.5" /> {isBn ? 'অ্যাডমিন' : 'ADMIN'}
               </span>
             </h1>
@@ -772,7 +775,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           <span
             className={`flex items-center gap-1.5 text-[10px] font-bold px-2 py-1 rounded-lg border ${
               aiEnabled
-                ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+                ? 'bg-[#e2e8ef] text-[#3f5d7a] border-[#b9c5d4]'
                 : 'bg-slate-800 text-slate-300 border-slate-700'
             }`}
             title={aiEnabled ? 'Gemini AI engine active' : 'Deterministic rule engine (set GEMINI_API_KEY to enable AI)'}
@@ -846,10 +849,21 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             {tf}
           </button>
         ))}
+        <select
+          aria-label={isBn ? 'স্ক্যান ক্যাটাগরি' : 'Scan category'}
+          value={scanCategory}
+          onChange={(e) => setScanCategory(e.target.value as typeof scanCategory)}
+          className="ml-auto min-h-[30px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-slate-100 focus:outline-none focus:border-cyan-500 cursor-pointer"
+        >
+          <option value="watchlist">{isBn ? 'ওয়াচলিস্ট' : 'Watchlist'}</option>
+          <option value="crypto">{isBn ? 'ক্রিপ্টো' : 'Crypto'}</option>
+          <option value="forex">{isBn ? 'সব ফরেক্স' : 'All forex'}</option>
+          <option value="all">{isBn ? 'সব অ্যাসেট' : 'All assets'}</option>
+        </select>
         <button
           onClick={() => loadScan(timeframe)}
           disabled={scanLoading}
-          className="ml-auto flex items-center gap-1.5 min-h-[30px] px-3 py-1 rounded-lg text-xs font-bold bg-slate-900 border border-slate-700 text-slate-200 hover:border-cyan-500/50 disabled:opacity-50 cursor-pointer"
+          className="flex items-center gap-1.5 min-h-[30px] px-3 py-1 rounded-lg text-xs font-bold bg-slate-900 border border-slate-700 text-slate-200 hover:border-cyan-500/50 disabled:opacity-50 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${scanLoading ? 'animate-spin' : ''}`} />
           {isBn ? 'স্ক্যান রিফ্রেশ' : 'Refresh scan'}
@@ -929,17 +943,55 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       {/* Detail section */}
       <div id="analysis-detail" className="flex flex-col gap-3 scroll-mt-20">
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
+            <input
+              type="text"
+              value={assetFilter}
+              onChange={(e) => setAssetFilter(e.target.value)}
+              placeholder={isBn ? 'পেয়ার খুঁজুন…' : 'Search pairs…'}
+              aria-label={isBn ? 'পেয়ার খুঁজুন' : 'Search pairs'}
+              className="min-h-[34px] w-36 sm:w-44 bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
           <select
             aria-label={isBn ? 'অ্যাসেট নির্বাচন' : 'Select asset'}
             value={selectedAssetId}
             onChange={(e) => setSelectedAssetId(e.target.value)}
             className="min-h-[34px] bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-100 focus:outline-none focus:border-cyan-500 cursor-pointer"
           >
-            {(assets.length ? assets : [{ id: 'btc-usdt', symbol: 'BTC/USDT', category: 'crypto' } as AnalysisAssetMeta]).map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.symbol} · {a.category === 'crypto' ? (isBn ? 'ক্রিপ্টো' : 'Crypto') : isBn ? 'ফরেক্স' : 'Forex'}
-              </option>
-            ))}
+            {(() => {
+              const base = assets.length ? assets : [{ id: 'btc-usdt', symbol: 'BTC/USDT', category: 'crypto' } as AnalysisAssetMeta];
+              const q = assetFilter.trim().toLowerCase();
+              const list = q
+                ? base.filter((a) => a.symbol.toLowerCase().includes(q) || a.name.toLowerCase().includes(q) || (a.nameBn || '').toLowerCase().includes(q))
+                : base;
+              const crypto = list.filter((a) => a.category === 'crypto');
+              const forex = list.filter((a) => a.category === 'forex');
+              return (
+                <>
+                  {crypto.length > 0 && (
+                    <optgroup label={isBn ? 'ক্রিপ্টো' : 'Crypto'}>
+                      {crypto.map((a) => (
+                        <option key={a.id} value={a.id}>{a.symbol}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {forex.length > 0 && (
+                    <optgroup label={isBn ? 'ফরেক্স ও মেটাল' : 'Forex & Metals'}>
+                      {forex.map((a) => (
+                        <option key={a.id} value={a.id}>{a.symbol}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {crypto.length === 0 && forex.length === 0 && (
+                    <option value={selectedAssetId} disabled>
+                      {isBn ? 'কোনো পেয়ার মেলেনি' : 'No pairs match'}
+                    </option>
+                  )}
+                </>
+              );
+            })()}
           </select>
           <button
             onClick={handleManualRefresh}
@@ -995,9 +1047,13 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                     ? isBn
                       ? '(ফরেক্স লাইভ ডেটার জন্য TWELVE_DATA_API_KEY সেট করুন)'
                       : '(set TWELVE_DATA_API_KEY for live forex)'
-                    : isBn
-                      ? '(সিমুলেটেড শিক্ষামূলক ডেটা)'
-                      : '(simulated educational data)'}
+                    : detail.dataNote === 'rate-limited'
+                      ? isBn
+                        ? '(লাইভ লিমিট পূর্ণ — সিমুলেটেড ডেটা, একটু পরে আবার চেষ্টা করুন)'
+                        : '(live rate limit reached — simulated data, retry shortly)'
+                      : isBn
+                        ? '(সিমুলেটেড শিক্ষামূলক ডেটা)'
+                        : '(simulated educational data)'}
                 </span>
               )}
             </span>
@@ -1065,8 +1121,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
               {sug && sug.signal !== 'NEUTRAL' ? (
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="col-span-2 rounded-lg bg-sky-500/10 border border-sky-500/30 px-3 py-2">
-                    <div className="text-[10px] text-sky-300 font-bold flex items-center gap-1">
+                  <div className="col-span-2 rounded-lg bg-[#e3efef] border border-[#bcd8d8] px-3 py-2">
+                    <div className="text-[10px] text-[#0b5d66] font-bold flex items-center gap-1">
                       <Target className="w-3 h-3" /> {isBn ? 'এন্ট্রি জোন' : 'Entry zone'}
                     </div>
                     <div className="font-mono font-bold text-slate-100">
@@ -1108,7 +1164,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               {snap && (
                 <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
                   <span className="px-2 py-1 rounded bg-slate-800 text-slate-300">
-                    RSI <b className="text-fuchsia-300">{snap.rsi != null ? snap.rsi.toFixed(1) : '—'}</b>
+                    RSI <b className="text-[#7d5a6b]">{snap.rsi != null ? snap.rsi.toFixed(1) : '—'}</b>
                   </span>
                   <span className="px-2 py-1 rounded bg-slate-800 text-slate-300">
                     MACD{' '}
@@ -1135,7 +1191,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   </span>
                   {snap.volumeRatio != null && (
                     <span
-                      className={`px-2 py-1 rounded ${snap.volumeRatio >= 1.5 ? 'bg-sky-500/15 text-sky-300' : 'bg-slate-800 text-slate-300'}`}
+                      className={`px-2 py-1 rounded ${snap.volumeRatio >= 1.5 ? 'bg-[#cfe4e4] text-[#0b5d66]' : 'bg-slate-800 text-slate-300'}`}
                       title={isBn ? 'শেষ ক্যান্ডেলের ভলিউম vs ২০-ক্যান্ডেল গড়' : 'Last candle volume vs 20-candle average'}
                     >
                       VOL <b>{snap.volumeRatio.toFixed(1)}×</b>
@@ -1184,6 +1240,40 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                       {isBn ? snap.pattern.nameBn : snap.pattern.nameEn}
                     </span>
                   )}
+                  {snap.stochK != null && (
+                    <span
+                      className={`px-2 py-1 rounded ${
+                        snap.stochK < 20
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : snap.stochK > 80
+                            ? 'bg-rose-500/15 text-rose-300'
+                            : 'bg-slate-800 text-slate-300'
+                      }`}
+                      title={isBn ? 'স্টোকাস্টিক %K (২০-এর নিচে ওভারসোল্ড, ৮০-এর উপরে ওভারবট)' : 'Stochastic %K (below 20 oversold, above 80 overbought)'}
+                    >
+                      STOCH <b>{snap.stochK.toFixed(0)}</b>
+                    </span>
+                  )}
+                  {snap.divergence && (
+                    <span
+                      className={`px-2 py-1 rounded font-bold ${
+                        snap.divergence.type === 'BULLISH' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                      }`}
+                      title={isBn ? 'RSI ডাইভারজেন্স — সম্ভাব্য রিভার্সাল সংকেত' : 'RSI divergence — potential reversal signal'}
+                    >
+                      {isBn ? 'ডাইভারজেন্স' : 'Divergence'} {snap.divergence.type === 'BULLISH' ? '↑' : '↓'}
+                    </span>
+                  )}
+                  {snap.donchian && snap.donchian.breakout && (
+                    <span
+                      className={`px-2 py-1 rounded ${
+                        snap.donchian.breakout === 'UP' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                      }`}
+                      title={isBn ? '২০-ক্যান্ডেল ডনচিয়ান চ্যানেল ব্রেকআউট' : '20-candle Donchian channel breakout'}
+                    >
+                      {isBn ? 'ব্রেকআউট' : 'Breakout'} {snap.donchian.breakout === 'UP' ? '↑' : '↓'}
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -1208,8 +1298,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
               {/* Trade management plan */}
               {sug && sug.signal !== 'NEUTRAL' && (
-                <div className="rounded-lg bg-violet-500/10 border border-violet-500/30 px-3 py-2 text-[10px] leading-relaxed text-violet-200">
-                  <span className="font-bold flex items-center gap-1 mb-0.5 text-violet-300">
+                <div className="rounded-lg bg-[#e8edf3] border border-[#c3cdd9] px-3 py-2 text-[10px] leading-relaxed text-[#3f5d7a]">
+                  <span className="font-bold flex items-center gap-1 mb-0.5 text-[#3f5d7a]">
                     <ClipboardList className="w-3 h-3" /> {isBn ? 'ট্রেড ম্যানেজমেন্ট প্ল্যান' : 'Trade management plan'}
                   </span>
                   {isBn ? sug.managementBn : sug.managementEn}
@@ -1258,6 +1348,24 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           </div>
         )}
 
+        {/* Classic pivot points */}
+        {snap && snap.pivots && (
+          <div className="rounded-xl bg-slate-900 border border-slate-800 px-3 py-2.5">
+            <div className="text-[10px] font-bold text-slate-300 mb-1.5">
+              {isBn ? 'পিভট পয়েন্ট (ক্লাসিক)' : 'Pivot points (classic)'}
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+              <span className="px-2 py-1 rounded bg-slate-800 text-slate-200">P {fmt(snap.pivots.p, precision)}</span>
+              <span className="px-2 py-1 rounded bg-rose-500/10 text-rose-300">R1 {fmt(snap.pivots.r1, precision)}</span>
+              <span className="px-2 py-1 rounded bg-rose-500/10 text-rose-300">R2 {fmt(snap.pivots.r2, precision)}</span>
+              <span className="px-2 py-1 rounded bg-rose-500/10 text-rose-300">R3 {fmt(snap.pivots.r3, precision)}</span>
+              <span className="px-2 py-1 rounded bg-emerald-500/10 text-emerald-300">S1 {fmt(snap.pivots.s1, precision)}</span>
+              <span className="px-2 py-1 rounded bg-emerald-500/10 text-emerald-300">S2 {fmt(snap.pivots.s2, precision)}</span>
+              <span className="px-2 py-1 rounded bg-emerald-500/10 text-emerald-300">S3 {fmt(snap.pivots.s3, precision)}</span>
+            </div>
+          </div>
+        )}
+
         {/* Position calculator */}
         {detail && <PositionCalculator analysis={detail} />}
       </div>
@@ -1282,9 +1390,9 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               <div className="text-[9px] text-rose-300 font-bold">{isBn ? 'SL হিট' : 'SL hits'}</div>
               <div className="text-sm font-mono font-extrabold text-rose-300">{performance.losses}</div>
             </div>
-            <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-2 py-2">
-              <div className="text-[9px] text-sky-300 font-bold">{isBn ? 'চলমান' : 'Pending'}</div>
-              <div className="text-sm font-mono font-extrabold text-sky-300">{performance.pending}</div>
+            <div className="rounded-lg bg-[#e3efef] border border-[#bcd8d8] px-2 py-2">
+              <div className="text-[9px] text-[#0b5d66] font-bold">{isBn ? 'চলমান' : 'Pending'}</div>
+              <div className="text-sm font-mono font-extrabold text-[#0b5d66]">{performance.pending}</div>
             </div>
             <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2 py-2">
               <div className="text-[9px] text-amber-300 font-bold">{isBn ? 'উইন রেট' : 'Win rate'}</div>

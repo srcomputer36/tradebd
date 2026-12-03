@@ -355,3 +355,144 @@ export function detectKeyLevels(candles: Candle[], tolerancePercent: number = 0.
 
   return [...supports, ...resistances];
 }
+
+/**
+ * Stochastic Oscillator (slow, %K period 14, smoothing 3, %D 3).
+ * rawK = 100*(close - lowestLow)/(highestHigh - lowestLow) over `period`.
+ * slowK = SMA(rawK, smoothK); slowD = SMA(slowK, smoothD).
+ */
+export interface StochasticResult {
+  k: (number | null)[];
+  d: (number | null)[];
+}
+
+export function calculateStochastic(
+  candles: Candle[],
+  period: number = 14,
+  smoothK: number = 3,
+  smoothD: number = 3
+): StochasticResult {
+  const n = candles.length;
+  const rawK: (number | null)[] = new Array(n).fill(null);
+  const k: (number | null)[] = new Array(n).fill(null);
+  const d: (number | null)[] = new Array(n).fill(null);
+  for (let i = period - 1; i < n; i++) {
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - period + 1; j <= i; j++) {
+      if (candles[j].high > hh) hh = candles[j].high;
+      if (candles[j].low < ll) ll = candles[j].low;
+    }
+    const range = hh - ll;
+    rawK[i] = range > 0 ? (100 * (candles[i].close - ll)) / range : 50;
+  }
+  const sma = (src: (number | null)[], win: number, out: (number | null)[]) => {
+    for (let i = 0; i < n; i++) {
+      if (i < win - 1) continue;
+      let sum = 0, ok = true;
+      for (let j = i - win + 1; j <= i; j++) {
+        if (src[j] === null) { ok = false; break; }
+        sum += src[j] as number;
+      }
+      if (ok) out[i] = sum / win;
+    }
+  };
+  sma(rawK, smoothK, k);
+  sma(k, smoothD, d);
+  return { k, d };
+}
+
+/**
+ * RSI divergence over recent confirmed pivots. Bullish: price makes a lower
+ * low while RSI makes a higher low. Bearish: price higher high, RSI lower high.
+ */
+export interface DivergenceInfo {
+  type: 'BULLISH' | 'BEARISH';
+  priceA: number;
+  priceB: number;
+  rsiA: number;
+  rsiB: number;
+}
+
+export function detectRsiDivergence(candles: Candle[], rsi: (number | null)[]): DivergenceInfo | null {
+  const n = candles.length;
+  if (n < 30) return null;
+  const start = Math.max(2, n - 40);
+  const end = n - 3;
+  const lows: number[] = [];
+  const highs: number[] = [];
+  for (let i = start; i <= end; i++) {
+    if (rsi[i] === null) continue;
+    const c = candles[i];
+    if (c.low < candles[i - 1].low && c.low < candles[i + 1].low && c.low <= candles[i - 2].low && c.low <= candles[i + 2].low) lows.push(i);
+    if (c.high > candles[i - 1].high && c.high > candles[i + 1].high && c.high >= candles[i - 2].high && c.high >= candles[i + 2].high) highs.push(i);
+  }
+  if (lows.length >= 2) {
+    const a = lows[lows.length - 2], b = lows[lows.length - 1];
+    const ra = rsi[a] as number, rb = rsi[b] as number;
+    if (candles[b].low < candles[a].low && rb > ra + 2 && ra < 45) {
+      return { type: 'BULLISH', priceA: candles[a].low, priceB: candles[b].low, rsiA: ra, rsiB: rb };
+    }
+  }
+  if (highs.length >= 2) {
+    const a = highs[highs.length - 2], b = highs[highs.length - 1];
+    const ra = rsi[a] as number, rb = rsi[b] as number;
+    if (candles[b].high > candles[a].high && rb < ra - 2 && ra > 55) {
+      return { type: 'BEARISH', priceA: candles[a].high, priceB: candles[b].high, rsiA: ra, rsiB: rb };
+    }
+  }
+  return null;
+}
+
+/**
+ * Donchian channel (prior `period` candles, excluding the current one) and
+ * whether the latest close broke out of it.
+ */
+export interface DonchianInfo {
+  upper: number;
+  lower: number;
+  breakout: 'UP' | 'DOWN' | null;
+}
+
+export function calculateDonchian(candles: Candle[], period: number = 20): DonchianInfo | null {
+  const n = candles.length;
+  if (n < period + 1) return null;
+  let upper = -Infinity, lower = Infinity;
+  for (let j = n - period - 1; j <= n - 2; j++) {
+    if (candles[j].high > upper) upper = candles[j].high;
+    if (candles[j].low < lower) lower = candles[j].low;
+  }
+  const close = candles[n - 1].close;
+  const breakout = close > upper ? 'UP' : close < lower ? 'DOWN' : null;
+  return { upper, lower, breakout };
+}
+
+/** Classic floor-trader pivot points from the previous completed candle. */
+export interface PivotPoints {
+  p: number;
+  r1: number;
+  r2: number;
+  r3: number;
+  s1: number;
+  s2: number;
+  s3: number;
+}
+
+export function calculatePivots(candles: Candle[], precision: number): PivotPoints | null {
+  const n = candles.length;
+  if (n < 2) return null;
+  const prev = candles[n - 2];
+  const round = (v: number) => {
+    const f = Math.pow(10, precision);
+    return Math.round(v * f) / f;
+  };
+  const p = (prev.high + prev.low + prev.close) / 3;
+  return {
+    p: round(p),
+    r1: round(2 * p - prev.low),
+    s1: round(2 * p - prev.high),
+    r2: round(p + (prev.high - prev.low)),
+    s2: round(p - (prev.high - prev.low)),
+    r3: round(prev.high + 2 * (p - prev.low)),
+    s3: round(prev.low - 2 * (prev.high - p)),
+  };
+}

@@ -79,11 +79,35 @@ function tb_assets() {
         ['id' => 'eur-usd', 'symbol' => 'EUR/USD', 'name' => 'Euro / US Dollar', 'nameBn' => 'ইউরো / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'EUR/USD', 'basePrice' => 1.0842, 'precision' => 5, 'volatility' => 0.0009],
         ['id' => 'gbp-usd', 'symbol' => 'GBP/USD', 'name' => 'Pound / US Dollar', 'nameBn' => 'পাউন্ড / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'GBP/USD', 'basePrice' => 1.2718, 'precision' => 5, 'volatility' => 0.0011],
         ['id' => 'usd-jpy', 'symbol' => 'USD/JPY', 'name' => 'US Dollar / Yen', 'nameBn' => 'ইউএস ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'USD/JPY', 'basePrice' => 151.42, 'precision' => 3, 'volatility' => 0.001],
+        ['id' => 'usd-chf', 'symbol' => 'USD/CHF', 'name' => 'US Dollar / Swiss Franc', 'nameBn' => 'ইউএস ডলার / সুইস ফ্রাঙ্ক', 'category' => 'forex', 'twelveData' => 'USD/CHF', 'basePrice' => 0.9012, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'aud-usd', 'symbol' => 'AUD/USD', 'name' => 'Australian Dollar / US Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'AUD/USD', 'basePrice' => 0.6584, 'precision' => 5, 'volatility' => 0.0012],
+        ['id' => 'usd-cad', 'symbol' => 'USD/CAD', 'name' => 'US Dollar / Canadian Dollar', 'nameBn' => 'ইউএস ডলার / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'USD/CAD', 'basePrice' => 1.3642, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'nzd-usd', 'symbol' => 'NZD/USD', 'name' => 'New Zealand Dollar / US Dollar', 'nameBn' => 'নিউজিল্যান্ড ডলার / ইউএস ডলার', 'category' => 'forex', 'twelveData' => 'NZD/USD', 'basePrice' => 0.6012, 'precision' => 5, 'volatility' => 0.0013],
+        ['id' => 'eur-gbp', 'symbol' => 'EUR/GBP', 'name' => 'Euro / Pound', 'nameBn' => 'ইউরো / পাউন্ড', 'category' => 'forex', 'twelveData' => 'EUR/GBP', 'basePrice' => 0.8524, 'precision' => 5, 'volatility' => 0.0008],
+        ['id' => 'eur-jpy', 'symbol' => 'EUR/JPY', 'name' => 'Euro / Yen', 'nameBn' => 'ইউরো / ইয়েন', 'category' => 'forex', 'twelveData' => 'EUR/JPY', 'basePrice' => 164.18, 'precision' => 3, 'volatility' => 0.0011],
+        ['id' => 'gbp-jpy', 'symbol' => 'GBP/JPY', 'name' => 'Pound / Yen', 'nameBn' => 'পাউন্ড / ইয়েন', 'category' => 'forex', 'twelveData' => 'GBP/JPY', 'basePrice' => 192.54, 'precision' => 3, 'volatility' => 0.0013],
+        ['id' => 'eur-chf', 'symbol' => 'EUR/CHF', 'name' => 'Euro / Swiss Franc', 'nameBn' => 'ইউরো / সুইস ফ্রাঙ্ক', 'category' => 'forex', 'twelveData' => 'EUR/CHF', 'basePrice' => 0.9768, 'precision' => 5, 'volatility' => 0.0007],
+        ['id' => 'aud-jpy', 'symbol' => 'AUD/JPY', 'name' => 'Australian Dollar / Yen', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'AUD/JPY', 'basePrice' => 99.68, 'precision' => 3, 'volatility' => 0.0014],
+        ['id' => 'chf-jpy', 'symbol' => 'CHF/JPY', 'name' => 'Swiss Franc / Yen', 'nameBn' => 'সুইস ফ্রাঙ্ক / ইয়েন', 'category' => 'forex', 'twelveData' => 'CHF/JPY', 'basePrice' => 168.02, 'precision' => 3, 'volatility' => 0.0011],
+        ['id' => 'cad-jpy', 'symbol' => 'CAD/JPY', 'name' => 'Canadian Dollar / Yen', 'nameBn' => 'কানাডিয়ান ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'CAD/JPY', 'basePrice' => 111.02, 'precision' => 3, 'volatility' => 0.0012],
+        ['id' => 'nzd-jpy', 'symbol' => 'NZD/JPY', 'name' => 'New Zealand Dollar / Yen', 'nameBn' => 'নিউজিল্যান্ড ডলার / ইয়েন', 'category' => 'forex', 'twelveData' => 'NZD/JPY', 'basePrice' => 91.04, 'precision' => 3, 'volatility' => 0.0015],
+        ['id' => 'eur-aud', 'symbol' => 'EUR/AUD', 'name' => 'Euro / Australian Dollar', 'nameBn' => 'ইউরো / অস্ট্রেলিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'EUR/AUD', 'basePrice' => 1.6468, 'precision' => 5, 'volatility' => 0.0011],
+        ['id' => 'eur-cad', 'symbol' => 'EUR/CAD', 'name' => 'Euro / Canadian Dollar', 'nameBn' => 'ইউরো / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'EUR/CAD', 'basePrice' => 1.4792, 'precision' => 5, 'volatility' => 0.001],
+        ['id' => 'gbp-aud', 'symbol' => 'GBP/AUD', 'name' => 'Pound / Australian Dollar', 'nameBn' => 'পাউন্ড / অস্ট্রেলিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'GBP/AUD', 'basePrice' => 1.9318, 'precision' => 5, 'volatility' => 0.0013],
+        ['id' => 'gbp-cad', 'symbol' => 'GBP/CAD', 'name' => 'Pound / Canadian Dollar', 'nameBn' => 'পাউন্ড / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'GBP/CAD', 'basePrice' => 1.7324, 'precision' => 5, 'volatility' => 0.0012],
+        ['id' => 'aud-nzd', 'symbol' => 'AUD/NZD', 'name' => 'Australian Dollar / New Zealand Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / নিউজিল্যান্ড ডলার', 'category' => 'forex', 'twelveData' => 'AUD/NZD', 'basePrice' => 1.0952, 'precision' => 5, 'volatility' => 0.0009],
+        ['id' => 'aud-cad', 'symbol' => 'AUD/CAD', 'name' => 'Australian Dollar / Canadian Dollar', 'nameBn' => 'অস্ট্রেলিয়ান ডলার / কানাডিয়ান ডলার', 'category' => 'forex', 'twelveData' => 'AUD/CAD', 'basePrice' => 0.8984, 'precision' => 5, 'volatility' => 0.0011],
+        ['id' => 'usd-sgd', 'symbol' => 'USD/SGD', 'name' => 'US Dollar / Singapore Dollar', 'nameBn' => 'ইউএস ডলার / সিঙ্গাপুর ডলার', 'category' => 'forex', 'twelveData' => 'USD/SGD', 'basePrice' => 1.3428, 'precision' => 5, 'volatility' => 0.0006],
+        ['id' => 'usd-hkd', 'symbol' => 'USD/HKD', 'name' => 'US Dollar / Hong Kong Dollar', 'nameBn' => 'ইউএস ডলার / হংকং ডলার', 'category' => 'forex', 'twelveData' => 'USD/HKD', 'basePrice' => 7.8124, 'precision' => 5, 'volatility' => 0.0002],
+        ['id' => 'usd-mxn', 'symbol' => 'USD/MXN', 'name' => 'US Dollar / Mexican Peso', 'nameBn' => 'ইউএস ডলার / মেক্সিকান পেসো', 'category' => 'forex', 'twelveData' => 'USD/MXN', 'basePrice' => 17.124, 'precision' => 4, 'volatility' => 0.0018],
+        ['id' => 'usd-zar', 'symbol' => 'USD/ZAR', 'name' => 'US Dollar / South African Rand', 'nameBn' => 'ইউএস ডলার / দক্ষিণ আফ্রিকান র্যান্ড', 'category' => 'forex', 'twelveData' => 'USD/ZAR', 'basePrice' => 18.642, 'precision' => 4, 'volatility' => 0.0022],
+        ['id' => 'usd-try', 'symbol' => 'USD/TRY', 'name' => 'US Dollar / Turkish Lira', 'nameBn' => 'ইউএস ডলার / তুর্কি লিরা', 'category' => 'forex', 'twelveData' => 'USD/TRY', 'basePrice' => 32.418, 'precision' => 4, 'volatility' => 0.0028],
         ['id' => 'xau-usd', 'symbol' => 'XAU/USD', 'name' => 'Gold', 'nameBn' => 'স্বর্ণ (গোল্ড)', 'category' => 'forex', 'twelveData' => 'XAU/USD', 'basePrice' => 2385.4, 'precision' => 2, 'volatility' => 0.0022],
+        ['id' => 'xag-usd', 'symbol' => 'XAG/USD', 'name' => 'Silver', 'nameBn' => 'রূপা (সিলভার)', 'category' => 'forex', 'twelveData' => 'XAG/USD', 'basePrice' => 28.142, 'precision' => 3, 'volatility' => 0.0032],
     ];
 }
 
-function tb_scan_asset_ids() { return ['btc-usdt', 'eth-usdt', 'sol-usdt', 'eur-usd', 'gbp-usd', 'xau-usd']; }
+function tb_scan_asset_ids() { return ['btc-usdt', 'eth-usdt', 'sol-usdt', 'eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd']; }
 
 function tb_timeframes() {
     return [
@@ -316,6 +340,98 @@ function tb_key_levels($candles, $tolerancePercent = 0.008) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Advanced indicators (1:1 port of the Node additions)                */
+/* ------------------------------------------------------------------ */
+
+function tb_stochastic($candles, $period = 14, $smoothK = 3, $smoothD = 3) {
+    $n = count($candles);
+    $rawK = array_fill(0, $n, null);
+    $k = array_fill(0, $n, null);
+    $d = array_fill(0, $n, null);
+    for ($i = $period - 1; $i < $n; $i++) {
+        $hh = -INF; $ll = INF;
+        for ($j = $i - $period + 1; $j <= $i; $j++) {
+            if ($candles[$j]['high'] > $hh) $hh = $candles[$j]['high'];
+            if ($candles[$j]['low'] < $ll) $ll = $candles[$j]['low'];
+        }
+        $range = $hh - $ll;
+        $rawK[$i] = $range > 0 ? (100 * ($candles[$i]['close'] - $ll)) / $range : 50;
+    }
+    $sma = function ($src, $win, &$out) use ($n) {
+        for ($i = 0; $i < $n; $i++) {
+            if ($i < $win - 1) continue;
+            $sum = 0; $ok = true;
+            for ($j = $i - $win + 1; $j <= $i; $j++) {
+                if ($src[$j] === null) { $ok = false; break; }
+                $sum += $src[$j];
+            }
+            if ($ok) $out[$i] = $sum / $win;
+        }
+    };
+    $sma($rawK, $smoothK, $k);
+    $sma($k, $smoothD, $d);
+    return ['k' => $k, 'd' => $d];
+}
+
+function tb_rsi_divergence($candles, $rsi) {
+    $n = count($candles);
+    if ($n < 30) return null;
+    $start = max(2, $n - 40);
+    $end = $n - 3;
+    $lows = []; $highs = [];
+    for ($i = $start; $i <= $end; $i++) {
+        if ($rsi[$i] === null) continue;
+        $c = $candles[$i];
+        if ($c['low'] < $candles[$i - 1]['low'] && $c['low'] < $candles[$i + 1]['low'] && $c['low'] <= $candles[$i - 2]['low'] && $c['low'] <= $candles[$i + 2]['low']) $lows[] = $i;
+        if ($c['high'] > $candles[$i - 1]['high'] && $c['high'] > $candles[$i + 1]['high'] && $c['high'] >= $candles[$i - 2]['high'] && $c['high'] >= $candles[$i + 2]['high']) $highs[] = $i;
+    }
+    if (count($lows) >= 2) {
+        $a = $lows[count($lows) - 2]; $b = $lows[count($lows) - 1];
+        $ra = $rsi[$a]; $rb = $rsi[$b];
+        if ($candles[$b]['low'] < $candles[$a]['low'] && $rb > $ra + 2 && $ra < 45) {
+            return ['type' => 'BULLISH', 'priceA' => $candles[$a]['low'], 'priceB' => $candles[$b]['low'], 'rsiA' => $ra, 'rsiB' => $rb];
+        }
+    }
+    if (count($highs) >= 2) {
+        $a = $highs[count($highs) - 2]; $b = $highs[count($highs) - 1];
+        $ra = $rsi[$a]; $rb = $rsi[$b];
+        if ($candles[$b]['high'] > $candles[$a]['high'] && $rb < $ra - 2 && $ra > 55) {
+            return ['type' => 'BEARISH', 'priceA' => $candles[$a]['high'], 'priceB' => $candles[$b]['high'], 'rsiA' => $ra, 'rsiB' => $rb];
+        }
+    }
+    return null;
+}
+
+function tb_donchian($candles, $period = 20) {
+    $n = count($candles);
+    if ($n < $period + 1) return null;
+    $upper = -INF; $lower = INF;
+    for ($j = $n - $period - 1; $j <= $n - 2; $j++) {
+        if ($candles[$j]['high'] > $upper) $upper = $candles[$j]['high'];
+        if ($candles[$j]['low'] < $lower) $lower = $candles[$j]['low'];
+    }
+    $close = $candles[$n - 1]['close'];
+    $breakout = $close > $upper ? 'UP' : ($close < $lower ? 'DOWN' : null);
+    return ['upper' => $upper, 'lower' => $lower, 'breakout' => $breakout];
+}
+
+function tb_pivots($candles, $precision) {
+    $n = count($candles);
+    if ($n < 2) return null;
+    $prev = $candles[$n - 2];
+    $p = ($prev['high'] + $prev['low'] + $prev['close']) / 3;
+    return [
+        'p' => tb_round($p, $precision),
+        'r1' => tb_round(2 * $p - $prev['low'], $precision),
+        's1' => tb_round(2 * $p - $prev['high'], $precision),
+        'r2' => tb_round($p + ($prev['high'] - $prev['low']), $precision),
+        's2' => tb_round($p - ($prev['high'] - $prev['low']), $precision),
+        'r3' => tb_round($prev['high'] + 2 * ($p - $prev['low']), $precision),
+        's3' => tb_round($prev['low'] - 2 * ($prev['high'] - $p), $precision),
+    ];
+}
+
+/* ------------------------------------------------------------------ */
 /* Simulated market fallback (deterministic, same RNG as Node)         */
 /* ------------------------------------------------------------------ */
 
@@ -489,6 +605,7 @@ function tb_build_snapshot($candles, $precision, $htf = null) {
     $bb = tb_bb($candles, 20, 2);
     $atrArr = tb_atr($candles, 14);
     $adxRes = tb_adx($candles, 14);
+    $stoch = tb_stochastic($candles, 14, 3, 3);
     $ema20 = tb_last(tb_ema($candles, 20));
     $ema50 = tb_last(tb_ema($candles, 50));
     $ema200 = tb_last(tb_ema($candles, 200));
@@ -542,6 +659,11 @@ function tb_build_snapshot($candles, $precision, $htf = null) {
         'bbWidthPct' => $regimeRes['bbWidthPct'],
         'session' => tb_current_session(),
         'fib' => tb_compute_fib($candles, $precision),
+        'stochK' => tb_last($stoch['k']),
+        'stochD' => tb_last($stoch['d']),
+        'divergence' => tb_rsi_divergence($candles, $rsiArr),
+        'donchian' => tb_donchian($candles, 20),
+        'pivots' => tb_pivots($candles, $precision),
     ];
 }
 
@@ -604,6 +726,7 @@ function tb_rule_suggestion($asset, $snap, $candles) {
     $volumeRatio = $snap['volumeRatio'];
     $pattern = $snap['pattern']; $htf = $snap['htf'];
     $regime = $snap['regime']; $session = $snap['session']; $fib = $snap['fib'];
+    $stochK = $snap['stochK']; $stochD = $snap['stochD']; $divergence = $snap['divergence']; $donchian = $snap['donchian']; $pivots = $snap['pivots'];
     $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $price * 0.004;
     $p = $asset['precision'];
 
@@ -685,6 +808,30 @@ function tb_rule_suggestion($asset, $snap, $candles) {
             if ($fib['direction'] === 'UP') $addFactor('BUY', 1, 'Price is in the golden retracement zone (' . $near['ratio'] . ') of the last up-swing', 'দাম শেষ ঊর্ধ্ব-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (' . $near['ratio'] . ')');
             else $addFactor('SELL', 1, 'Price is in the golden retracement zone (' . $near['ratio'] . ') of the last down-swing', 'দাম শেষ নিম্ন-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (' . $near['ratio'] . ')');
         }
+    }
+
+    // Slow Stochastic mean-reversion zones.
+    if ($stochK !== null && $stochD !== null) {
+        if ($stochK < 20 && $stochD < 25) $addFactor('BUY', 1, 'Stochastic oversold (' . tb_fixed($stochK, 0) . ')', 'স্টোকাস্টিক ওভারসোল্ড (' . tb_fixed($stochK, 0) . ')');
+        elseif ($stochK > 80 && $stochD > 75) $addFactor('SELL', 1, 'Stochastic overbought (' . tb_fixed($stochK, 0) . ')', 'স্টোকাস্টিক ওভারবট (' . tb_fixed($stochK, 0) . ')');
+    }
+
+    // RSI divergence — a strong reversal confluence.
+    if ($divergence) {
+        if ($divergence['type'] === 'BULLISH') $addFactor('BUY', 2, 'Bullish RSI divergence (price lower low, RSI higher low)', 'বুলিশ RSI ডাইভারজেন্স (দামের লোয়ার লো, RSI-এর হায়ার লো)');
+        else $addFactor('SELL', 2, 'Bearish RSI divergence (price higher high, RSI lower high)', 'বেয়ারিশ RSI ডাইভারজেন্স (দামের হায়ার হাই, RSI-এর লোয়ার হাই)');
+    }
+
+    // Donchian channel breakout (20).
+    if ($donchian && $donchian['breakout']) {
+        if ($donchian['breakout'] === 'UP') $addFactor('BUY', 1, 'Donchian breakout above the 20-candle high', '২০-ক্যান্ডেল হাইয়ের উপরে ডনচিয়ান ব্রেকআউট');
+        else $addFactor('SELL', 1, 'Donchian breakdown below the 20-candle low', '২০-ক্যান্ডেল লোয়ের নিচে ডনচিয়ান ব্রেকডাউন');
+    }
+
+    // Classic pivot-point support/resistance tests.
+    if ($pivots) {
+        if (abs($price - $pivots['s1']) <= 0.3 * $a || abs($price - $pivots['s2']) <= 0.3 * $a) $addFactor('BUY', 1, 'Price is testing a pivot support (S1/S2)', 'দাম পিভট সাপোর্ট (S1/S2) পরীক্ষা করছে');
+        elseif (abs($price - $pivots['r1']) <= 0.3 * $a || abs($price - $pivots['r2']) <= 0.3 * $a) $addFactor('SELL', 1, 'Price is testing a pivot resistance (R1/R2)', 'দাম পিভট রেজিস্ট্যান্স (R1/R2) পরীক্ষা করছে');
     }
 
     $htfConflict = false;
