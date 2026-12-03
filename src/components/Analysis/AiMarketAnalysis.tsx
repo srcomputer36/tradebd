@@ -94,11 +94,11 @@ const ScoreGauge: React.FC<{ score: number; signal: string; isBn: boolean }> = (
   const r = 30;
   const c = 2 * Math.PI * r;
   const pct = Math.max(0, Math.min(100, score));
-  const color = signal === 'BUY' ? '#059669' : signal === 'SELL' ? '#dc2626' : '#d97706';
+  const color = signal === 'BUY' ? '#217a46' : signal === 'SELL' ? '#b23a48' : '#b07514';
   return (
     <div className="relative w-[84px] h-[84px] shrink-0">
       <svg viewBox="0 0 80 80" className="w-full h-full -rotate-90">
-        <circle cx="40" cy="40" r={r} fill="none" stroke="#e2e8f0" strokeWidth="7" />
+        <circle cx="40" cy="40" r={r} fill="none" stroke="#e7e0d1" strokeWidth="7" />
         <circle
           cx="40" cy="40" r={r} fill="none" stroke={color} strokeWidth="7" strokeLinecap="round"
           strokeDasharray={c} strokeDashoffset={c * (1 - pct / 100)}
@@ -259,8 +259,8 @@ const EquitySparkline: React.FC<{ curve: number[] }> = ({ curve }) => {
   const up = last >= 0;
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[52px]" preserveAspectRatio="none">
-      <line x1={pad} y1={y(0)} x2={w - pad} y2={y(0)} stroke="#cbd5e1" strokeWidth="1" strokeDasharray="3 3" />
-      <polyline points={points} fill="none" stroke={up ? '#059669' : '#dc2626'} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+      <line x1={pad} y1={y(0)} x2={w - pad} y2={y(0)} stroke="#d9d2c2" strokeWidth="1" strokeDasharray="3 3" />
+      <polyline points={points} fill="none" stroke={up ? '#217a46' : '#b23a48'} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   );
 };

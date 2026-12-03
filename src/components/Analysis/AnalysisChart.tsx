@@ -15,27 +15,27 @@ interface AnalysisChartProps {
 
 // Light-theme palette (the site is light-only) — readable on a white canvas.
 const COLORS = {
-  bg: '#ffffff',
-  grid: 'rgba(15, 23, 42, 0.08)',
-  axisText: '#334155',
-  up: '#059669',
-  down: '#dc2626',
-  ema20: '#d97706',
-  ema50: '#0284c7',
-  ema200: '#7c3aed',
+  bg: '#fffdf8',
+  grid: 'rgba(32, 29, 23, 0.08)',
+  axisText: '#4a453b',
+  up: '#217a46',
+  down: '#b23a48',
+  ema20: '#b07514',
+  ema50: '#0d7680',
+  ema200: '#445d7a',
   bb: 'rgba(100, 116, 139, 0.5)',
   bbFill: 'rgba(100, 116, 139, 0.06)',
-  rsi: '#c026d3',
-  adx: '#ca8a04',
-  macd: '#0284c7',
-  macdSignal: '#d97706',
+  rsi: '#7d5a6b',
+  adx: '#b07514',
+  macd: '#0d7680',
+  macdSignal: '#b07514',
   support: 'rgba(5, 150, 105, 0.75)',
   resistance: 'rgba(220, 38, 38, 0.7)',
-  entry: 'rgba(2, 132, 199, 0.12)',
-  entryLine: '#0284c7',
-  sl: '#dc2626',
-  tp: '#059669',
-  fib: '#b45309',
+  entry: 'rgba(13, 118, 128, 0.12)',
+  entryLine: '#0d7680',
+  sl: '#b23a48',
+  tp: '#217a46',
+  fib: '#8f5e0a',
 };
 
 function fmt(value: number, precision: number): string {
@@ -374,7 +374,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         ctx.fillText(fmtTime(candles[i].time, timeframe), xAt(i), height - padBottom / 2);
       }
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#322e26';
       ctx.font = 'bold 11px "Plus Jakarta Sans", ui-sans-serif, sans-serif';
       ctx.fillText(`${symbol} · ${timeframe}`, 10, 11);
       ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
