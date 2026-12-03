@@ -13,29 +13,29 @@ interface AnalysisChartProps {
   fib?: FibInfo | null;
 }
 
-// Light-theme palette (the site is light-only) — readable on a white canvas.
+// Warm dark-theme palette — readable on a dark canvas.
 const COLORS = {
-  bg: '#fffdf8',
-  grid: 'rgba(32, 29, 23, 0.08)',
-  axisText: '#4a453b',
-  up: '#217a46',
-  down: '#b23a48',
-  ema20: '#b07514',
-  ema50: '#0d7680',
-  ema200: '#445d7a',
-  bb: 'rgba(100, 116, 139, 0.5)',
-  bbFill: 'rgba(100, 116, 139, 0.06)',
-  rsi: '#7d5a6b',
-  adx: '#b07514',
-  macd: '#0d7680',
-  macdSignal: '#b07514',
-  support: 'rgba(5, 150, 105, 0.75)',
-  resistance: 'rgba(220, 38, 38, 0.7)',
-  entry: 'rgba(13, 118, 128, 0.12)',
-  entryLine: '#0d7680',
-  sl: '#b23a48',
-  tp: '#217a46',
-  fib: '#8f5e0a',
+  bg: '#14110c',
+  grid: 'rgba(240, 235, 224, 0.08)',
+  axisText: '#b8b0a0',
+  up: '#3fa06a',
+  down: '#d16070',
+  ema20: '#cf9a3a',
+  ema50: '#2f9aa6',
+  ema200: '#7d9bc4',
+  bb: 'rgba(148, 163, 184, 0.5)',
+  bbFill: 'rgba(148, 163, 184, 0.08)',
+  rsi: '#b08a9c',
+  adx: '#cf9a3a',
+  macd: '#2f9aa6',
+  macdSignal: '#cf9a3a',
+  support: 'rgba(63, 160, 106, 0.75)',
+  resistance: 'rgba(209, 96, 112, 0.7)',
+  entry: 'rgba(47, 154, 166, 0.14)',
+  entryLine: '#2f9aa6',
+  sl: '#d16070',
+  tp: '#3fa06a',
+  fib: '#e0b050',
 };
 
 function fmt(value: number, precision: number): string {
@@ -374,7 +374,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         ctx.fillText(fmtTime(candles[i].time, timeframe), xAt(i), height - padBottom / 2);
       }
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#322e26';
+      ctx.fillStyle = '#ddd5c6';
       ctx.font = 'bold 11px "Plus Jakarta Sans", ui-sans-serif, sans-serif';
       ctx.fillText(`${symbol} · ${timeframe}`, 10, 11);
       ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';

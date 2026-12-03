@@ -1,13 +1,16 @@
 @import "tailwindcss";
 
+/* Build output mirrors src classes — never scan it for candidates. */
+@source not "../cpanel-build";
+
 @layer base {
   * {
-    border-color: rgba(32, 29, 23, 0.12);
+    border-color: rgba(240, 235, 224, 0.1);
   }
   body {
     font-family: 'Plus Jakarta Sans', 'Hind Siliguri', system-ui, -apple-system, sans-serif;
-    background-color: #f4f1ea;
-    color: #322e26;
+    background-color: #14110c;
+    color: #ddd5c6;
   }
 }
 
@@ -17,14 +20,14 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #f4f1ea;
+  background: #14110c;
 }
 ::-webkit-scrollbar-thumb {
-  background: #d9d2c2;
+  background: #3d362b;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #b9b09c;
+  background: #4a4234;
 }
 
 .tabular-numbers {
@@ -33,675 +36,625 @@
 }
 
 /* ==========================================================================
-   LIGHT THEME (the site's only theme — dark mode has been removed).
+   DARK THEME (the site's only theme).
    Components use slate/cyan utility names; the rules below map them to the
-   final light palette: surfaces, borders, typography, buttons and diagrams.
+   final warm dark palette: surfaces, borders, typography, buttons and diagrams.
    ========================================================================== */
-html.light-mode {
-  color-scheme: light;
+html.dark-mode {
+  color-scheme: dark;
 }
 
-html.light-mode * {
-  border-color: rgba(32, 29, 23, 0.12);
+html.dark-mode * {
+  border-color: rgba(240, 235, 224, 0.1);
 }
 
-html.light-mode body {
-  background-color: #f4f1ea !important;
-  color: #201d17 !important;
+html.dark-mode body {
+  background-color: #14110c !important;
+  color: #f0ebe0 !important;
   -webkit-font-smoothing: subpixel-antialiased !important;
   -moz-osx-font-smoothing: auto !important;
   text-rendering: optimizeLegibility !important;
 }
 
 /* Warm white surfaces & cohesive text selection */
-html.light-mode .bg-white {
-  background-color: #fffdf8 !important;
+html.dark-mode .bg-white {
+  background-color: #1e1a14 !important;
 }
-html.light-mode ::selection {
-  background-color: #cfe4e4 !important;
-  color: #201d17 !important;
+html.dark-mode ::selection {
+  background-color: #1d3d3c !important;
+  color: #f0ebe0 !important;
 }
 
-html.light-mode ::-webkit-scrollbar-track {
-  background: #f4f1ea;
+html.dark-mode ::-webkit-scrollbar-track {
+  background: #14110c;
 }
-html.light-mode ::-webkit-scrollbar-thumb {
-  background: #d9d2c2;
+html.dark-mode ::-webkit-scrollbar-thumb {
+  background: #3d362b;
 }
-html.light-mode ::-webkit-scrollbar-thumb:hover {
-  background: #b9b09c;
+html.dark-mode ::-webkit-scrollbar-thumb:hover {
+  background: #4a4234;
 }
 
 /* --------------------------------------------------------------------------
    1. LAYERED SURFACE HIERARCHY (Canvas -> Cards -> Headers -> Controls)
    -------------------------------------------------------------------------- */
 /* Level 0: Outer Application Canvas */
-html.light-mode .bg-\[\#070b12\],
-html.light-mode .bg-\[\#070b12\]\/95 {
-  background-color: #f4f1ea !important;
+html.dark-mode .bg-\[\#070b12\],
+html.dark-mode .bg-\[\#070b12\]\/95 {
+  background-color: #14110c !important;
 }
 
 /* Level 1: Primary Cards, Sticky Navbar & Global Footer */
-html.light-mode .bg-\[\#0b0f19\],
-html.light-mode .bg-\[\#0b0f19\]\/90,
-html.light-mode .bg-\[\#080c14\] {
-  background-color: #fffdf8 !important;
-  box-shadow: 0 2px 8px -2px rgba(32, 29, 23, 0.06), 0 1px 3px 0 rgba(32, 29, 23, 0.04);
+html.dark-mode .bg-\[\#0b0f19\],
+html.dark-mode .bg-\[\#0b0f19\]\/90,
+html.dark-mode .bg-\[\#080c14\] {
+  background-color: #1e1a14 !important;
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.06), 0 1px 3px 0 rgba(0, 0, 0, 0.04);
 }
 
-html.light-mode header.bg-\[\#0b0f19\] {
-  background-color: rgba(255, 255, 255, 0.96) !important;
+html.dark-mode header.bg-\[\#0b0f19\] {
+  background-color: rgba(30, 26, 20, 0.96) !important;
   backdrop-filter: blur(12px);
-  border-bottom-color: #d9d2c2 !important;
-  box-shadow: 0 2px 10px -2px rgba(32, 29, 23, 0.06) !important;
+  border-bottom-color: #3d362b !important;
+  box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.06) !important;
 }
 
 /* Level 2: Secondary Card Headers, Sub-bars, Chart Footer & Inactive Section Cards */
-html.light-mode .bg-\[\#0f172a\],
-html.light-mode .bg-\[\#0f172a\]\/70,
-html.light-mode .bg-\[\#090d16\],
-html.light-mode .bg-\[\#090d16\]\/95,
-html.light-mode .bg-\[\#0c121e\] {
-  background-color: #f8f5ee !important;
+html.dark-mode .bg-\[\#0f172a\],
+html.dark-mode .bg-\[\#0f172a\]\/70,
+html.dark-mode .bg-\[\#090d16\],
+html.dark-mode .bg-\[\#090d16\]\/95,
+html.dark-mode .bg-\[\#0c121e\] {
+  background-color: #26211a !important;
 }
 
 /* Level 3: Inner Sub-containers, Asset Pair Tiles, Stat Boxes & Recessed Panels */
-html.light-mode .bg-slate-950,
-html.light-mode .bg-slate-950\/95,
-html.light-mode .bg-slate-950\/90,
-html.light-mode .bg-slate-950\/80,
-html.light-mode .bg-slate-950\/75,
-html.light-mode .bg-slate-950\/70,
-html.light-mode .bg-slate-950\/60,
-html.light-mode .bg-slate-950\/50,
-html.light-mode .bg-slate-950\/40,
-html.light-mode .bg-slate-900,
-html.light-mode .bg-slate-900\/95,
-html.light-mode .bg-slate-900\/90,
-html.light-mode .bg-slate-900\/85,
-html.light-mode .bg-slate-900\/80,
-html.light-mode .bg-slate-900\/75,
-html.light-mode .bg-slate-900\/70,
-html.light-mode .bg-slate-900\/60,
-html.light-mode .bg-slate-900\/50,
-html.light-mode .bg-slate-900\/40,
-html.light-mode .bg-slate-900\/30 {
-  background-color: #f8f5ee !important;
+html.dark-mode .bg-slate-950,
+html.dark-mode .bg-slate-950\/95,
+html.dark-mode .bg-slate-950\/90,
+html.dark-mode .bg-slate-950\/80,
+html.dark-mode .bg-slate-950\/75,
+html.dark-mode .bg-slate-950\/70,
+html.dark-mode .bg-slate-950\/60,
+html.dark-mode .bg-slate-950\/50,
+html.dark-mode .bg-slate-950\/40,
+html.dark-mode .bg-slate-900,
+html.dark-mode .bg-slate-900\/95,
+html.dark-mode .bg-slate-900\/90,
+html.dark-mode .bg-slate-900\/85,
+html.dark-mode .bg-slate-900\/80,
+html.dark-mode .bg-slate-900\/75,
+html.dark-mode .bg-slate-900\/70,
+html.dark-mode .bg-slate-900\/60,
+html.dark-mode .bg-slate-900\/50,
+html.dark-mode .bg-slate-900\/40,
+html.dark-mode .bg-slate-900\/30 {
+  background-color: #26211a !important;
 }
 
 /* Preserve Translucent Dim Backdrop for Modals & Sliding Navigation Drawer */
-html.light-mode .fixed.inset-0.bg-slate-950\/75,
-html.light-mode .fixed.inset-0.bg-slate-950\/80,
-html.light-mode .fixed.inset-0.bg-slate-950\/70,
-html.light-mode .bg-black\/70,
-html.light-mode .bg-black\/75,
-html.light-mode .bg-black\/80 {
-  background-color: rgba(32, 29, 23, 0.45) !important;
+html.dark-mode .fixed.inset-0.bg-slate-950\/75,
+html.dark-mode .fixed.inset-0.bg-slate-950\/80,
+html.dark-mode .fixed.inset-0.bg-slate-950\/70,
+html.dark-mode .bg-black\/70,
+html.dark-mode .bg-black\/75,
+html.dark-mode .bg-black\/80 {
+  background-color: rgba(0, 0, 0, 0.6) !important;
 }
 
 /* Level 4: Interactive Secondary Buttons & Pills */
-html.light-mode .bg-slate-800,
-html.light-mode .bg-slate-800\/90,
-html.light-mode .bg-slate-800\/80,
-html.light-mode .bg-slate-800\/70,
-html.light-mode .bg-slate-800\/60,
-html.light-mode .bg-slate-800\/50,
-html.light-mode .bg-slate-800\/40 {
-  background-color: #efe9dd !important;
+html.dark-mode .bg-slate-800,
+html.dark-mode .bg-slate-800\/90,
+html.dark-mode .bg-slate-800\/80,
+html.dark-mode .bg-slate-800\/70,
+html.dark-mode .bg-slate-800\/60,
+html.dark-mode .bg-slate-800\/50,
+html.dark-mode .bg-slate-800\/40 {
+  background-color: #2e2820 !important;
 }
 
-html.light-mode .disabled\:bg-slate-800:disabled {
-  background-color: #e7e0d1 !important;
-  color: #6b6455 !important;
-  border-color: #d9d2c2 !important;
+html.dark-mode .disabled\:bg-slate-800:disabled {
+  background-color: #383026 !important;
+  color: #928878 !important;
+  border-color: #3d362b !important;
 }
 
-html.light-mode .disabled\:bg-slate-800:disabled * {
-  color: #6b6455 !important;
+html.dark-mode .disabled\:bg-slate-800:disabled * {
+  color: #928878 !important;
 }
 
-html.light-mode .hover\:bg-slate-900:hover,
-html.light-mode .hover\:bg-slate-900\/90:hover,
-html.light-mode .hover\:bg-slate-900\/60:hover,
-html.light-mode .hover\:bg-slate-900\/50:hover,
-html.light-mode .hover\:bg-slate-900\/40:hover,
-html.light-mode .hover\:bg-slate-800:hover,
-html.light-mode .hover\:bg-slate-800\/80:hover,
-html.light-mode .hover\:bg-slate-800\/70:hover,
-html.light-mode .hover\:bg-slate-800\/60:hover,
-html.light-mode .hover\:bg-slate-800\/50:hover,
-html.light-mode .hover\:bg-slate-700:hover {
-  background-color: #e7e0d1 !important;
+html.dark-mode .hover\:bg-slate-900:hover,
+html.dark-mode .hover\:bg-slate-900\/90:hover,
+html.dark-mode .hover\:bg-slate-900\/60:hover,
+html.dark-mode .hover\:bg-slate-900\/50:hover,
+html.dark-mode .hover\:bg-slate-900\/40:hover,
+html.dark-mode .hover\:bg-slate-800:hover,
+html.dark-mode .hover\:bg-slate-800\/80:hover,
+html.dark-mode .hover\:bg-slate-800\/70:hover,
+html.dark-mode .hover\:bg-slate-800\/60:hover,
+html.dark-mode .hover\:bg-slate-800\/50:hover,
+html.dark-mode .hover\:bg-slate-700:hover {
+  background-color: #383026 !important;
 }
 
 /* Clean White Form Inputs, Selects, Textareas & Range Sliders in Light Mode */
-html.light-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-html.light-mode select,
-html.light-mode textarea {
-  background-color: #fffdf8 !important;
-  color: #201d17 !important;
-  border-color: #b9b09c !important;
+html.dark-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html.dark-mode select,
+html.dark-mode textarea {
+  background-color: #1e1a14 !important;
+  color: #f0ebe0 !important;
+  border-color: #4a4234 !important;
   font-weight: 500;
 }
 
-html.light-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"])::placeholder,
-html.light-mode textarea::placeholder,
-html.light-mode .placeholder-slate-400::placeholder,
-html.light-mode .placeholder-slate-500::placeholder,
-html.light-mode .placeholder-slate-600::placeholder {
-  color: #6b6455 !important;
+html.dark-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"])::placeholder,
+html.dark-mode textarea::placeholder,
+html.dark-mode .placeholder-slate-400::placeholder,
+html.dark-mode .placeholder-slate-500::placeholder,
+html.dark-mode .placeholder-slate-600::placeholder {
+  color: #928878 !important;
 }
 
-html.light-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
-html.light-mode select:focus,
-html.light-mode textarea:focus {
-  border-color: #0d7680 !important;
+html.dark-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html.dark-mode select:focus,
+html.dark-mode textarea:focus {
+  border-color: #2f9aa6 !important;
   box-shadow: 0 0 0 2px rgba(13, 118, 128, 0.18) !important;
 }
 
-html.light-mode input[type="range"] {
-  background-color: #d9d2c2 !important;
-  accent-color: #0d7680 !important;
+html.dark-mode input[type="range"] {
+  background-color: #3d362b !important;
+  accent-color: #2f9aa6 !important;
 }
 
 /* Soft Institutional Shadows (Replaces Dark Muddy Shadows in Light Mode) */
-html.light-mode .shadow-emerald-900,
-html.light-mode .shadow-emerald-900\/30,
-html.light-mode .shadow-emerald-950,
-html.light-mode .shadow-emerald-950\/20,
-html.light-mode .shadow-emerald-950\/50,
-html.light-mode .shadow-rose-900,
-html.light-mode .shadow-rose-900\/30,
-html.light-mode .shadow-rose-950,
-html.light-mode .shadow-rose-950\/50,
-html.light-mode .hover\:shadow-slate-950\/50:hover {
-  --tw-shadow-color: rgba(32, 29, 23, 0.08) !important;
+html.dark-mode .shadow-emerald-900,
+html.dark-mode .shadow-emerald-900\/30,
+html.dark-mode .shadow-emerald-950,
+html.dark-mode .shadow-emerald-950\/20,
+html.dark-mode .shadow-emerald-950\/50,
+html.dark-mode .shadow-rose-900,
+html.dark-mode .shadow-rose-900\/30,
+html.dark-mode .shadow-rose-950,
+html.dark-mode .shadow-rose-950\/50,
+html.dark-mode .hover\:shadow-slate-950\/50:hover {
+  --tw-shadow-color: rgba(0, 0, 0, 0.4) !important;
 }
 
 /* --------------------------------------------------------------------------
    2. TINTED BACKGROUNDS (-950, -900 & /opacity Alerts, Badges & Cards)
    -------------------------------------------------------------------------- */
 /* Sky / Cyan Tints */
-html.light-mode .bg-cyan-950,
-html.light-mode .bg-cyan-950\/5,
-html.light-mode .bg-cyan-950\/10,
-html.light-mode .bg-cyan-950\/15,
-html.light-mode .bg-cyan-950\/20,
-html.light-mode .bg-cyan-950\/30,
-html.light-mode .bg-cyan-950\/40,
-html.light-mode .bg-cyan-950\/50,
-html.light-mode .bg-cyan-950\/60,
-html.light-mode .bg-cyan-950\/80 {
-  background-color: #e3efef !important;
+html.dark-mode .bg-cyan-950,
+html.dark-mode .bg-cyan-950\/5,
+html.dark-mode .bg-cyan-950\/10,
+html.dark-mode .bg-cyan-950\/15,
+html.dark-mode .bg-cyan-950\/20,
+html.dark-mode .bg-cyan-950\/30,
+html.dark-mode .bg-cyan-950\/40,
+html.dark-mode .bg-cyan-950\/50,
+html.dark-mode .bg-cyan-950\/60,
+html.dark-mode .bg-cyan-950\/80 {
+  background-color: #16302f !important;
 }
 
-html.light-mode .bg-cyan-500\/5,
-html.light-mode .bg-cyan-500\/10,
-html.light-mode .bg-cyan-500\/15,
-html.light-mode .bg-cyan-500\/20,
-html.light-mode .bg-cyan-500\/30 {
-  background-color: #cfe4e4 !important;
+html.dark-mode .bg-cyan-500\/5,
+html.dark-mode .bg-cyan-500\/10,
+html.dark-mode .bg-cyan-500\/15,
+html.dark-mode .bg-cyan-500\/20,
+html.dark-mode .bg-cyan-500\/30 {
+  background-color: #1d3d3c !important;
 }
 
-html.light-mode .hover\:bg-cyan-500\/20:hover,
-html.light-mode .hover\:bg-cyan-500\/25:hover,
-html.light-mode .hover\:bg-cyan-500\/30:hover {
-  background-color: #bcd8d8 !important;
+html.dark-mode .hover\:bg-cyan-500\/20:hover,
+html.dark-mode .hover\:bg-cyan-500\/25:hover,
+html.dark-mode .hover\:bg-cyan-500\/30:hover {
+  background-color: #2a5250 !important;
 }
 
 /* Emerald / Bullish Green Tints */
-html.light-mode .bg-emerald-950,
-html.light-mode .bg-emerald-950\/20,
-html.light-mode .bg-emerald-950\/30,
-html.light-mode .bg-emerald-950\/35,
-html.light-mode .bg-emerald-950\/40,
-html.light-mode .bg-emerald-950\/60,
-html.light-mode .bg-emerald-950\/70,
-html.light-mode .bg-emerald-950\/80,
-html.light-mode .bg-emerald-950\/90,
-html.light-mode .bg-emerald-900,
-html.light-mode .hover\:bg-emerald-900:hover {
-  background-color: #e6f0e4 !important;
+html.dark-mode .bg-emerald-950,
+html.dark-mode .bg-emerald-950\/20,
+html.dark-mode .bg-emerald-950\/30,
+html.dark-mode .bg-emerald-950\/35,
+html.dark-mode .bg-emerald-950\/40,
+html.dark-mode .bg-emerald-950\/60,
+html.dark-mode .bg-emerald-950\/70,
+html.dark-mode .bg-emerald-950\/80,
+html.dark-mode .bg-emerald-950\/90,
+html.dark-mode .bg-emerald-900,
+html.dark-mode .hover\:bg-emerald-900:hover {
+  background-color: #16301f !important;
 }
 
-html.light-mode .bg-emerald-500\/5,
-html.light-mode .bg-emerald-500\/10,
-html.light-mode .bg-emerald-500\/15,
-html.light-mode .bg-emerald-500\/20,
-html.light-mode .bg-emerald-500\/30,
-html.light-mode .bg-emerald-600\/20 {
-  background-color: #d3e5cf !important;
+html.dark-mode .bg-emerald-500\/5,
+html.dark-mode .bg-emerald-500\/10,
+html.dark-mode .bg-emerald-500\/15,
+html.dark-mode .bg-emerald-500\/20,
+html.dark-mode .bg-emerald-500\/30,
+html.dark-mode .bg-emerald-600\/20 {
+  background-color: #1d3d28 !important;
 }
 
-html.light-mode .hover\:bg-emerald-500\/25:hover,
-html.light-mode .hover\:bg-emerald-500\/30:hover,
-html.light-mode .hover\:bg-emerald-600\/30:hover {
-  background-color: #bfd9b8 !important;
+html.dark-mode .hover\:bg-emerald-500\/25:hover,
+html.dark-mode .hover\:bg-emerald-500\/30:hover,
+html.dark-mode .hover\:bg-emerald-600\/30:hover {
+  background-color: #2a5236 !important;
 }
 
 /* Amber / Gold Warning Tints */
-html.light-mode .bg-amber-950,
-html.light-mode .bg-amber-950\/5,
-html.light-mode .bg-amber-950\/10,
-html.light-mode .bg-amber-950\/35,
-html.light-mode .bg-amber-950\/80,
-html.light-mode .bg-amber-900,
-html.light-mode .hover\:bg-amber-900:hover {
-  background-color: #f7edd8 !important;
+html.dark-mode .bg-amber-950,
+html.dark-mode .bg-amber-950\/5,
+html.dark-mode .bg-amber-950\/10,
+html.dark-mode .bg-amber-950\/35,
+html.dark-mode .bg-amber-950\/80,
+html.dark-mode .bg-amber-900,
+html.dark-mode .hover\:bg-amber-900:hover {
+  background-color: #332810 !important;
 }
 
-html.light-mode .bg-amber-500\/10,
-html.light-mode .bg-amber-500\/15,
-html.light-mode .bg-amber-500\/20,
-html.light-mode .bg-amber-500\/30 {
-  background-color: #f0e0b8 !important;
+html.dark-mode .bg-amber-500\/10,
+html.dark-mode .bg-amber-500\/15,
+html.dark-mode .bg-amber-500\/20,
+html.dark-mode .bg-amber-500\/30 {
+  background-color: #3d3018 !important;
 }
 
 /* Rose / Bearish Red Tints */
-html.light-mode .bg-rose-950,
-html.light-mode .bg-rose-950\/20,
-html.light-mode .bg-rose-950\/30,
-html.light-mode .bg-rose-950\/40,
-html.light-mode .bg-rose-950\/60,
-html.light-mode .bg-rose-950\/80,
-html.light-mode .bg-rose-950\/90,
-html.light-mode .bg-rose-900,
-html.light-mode .bg-rose-900\/40,
-html.light-mode .hover\:bg-rose-900:hover,
-html.light-mode .hover\:bg-rose-900\/40:hover,
-html.light-mode .hover\:bg-rose-950:hover,
-html.light-mode .hover\:bg-rose-950\/40:hover {
-  background-color: #f7e8ea !important;
+html.dark-mode .bg-rose-950,
+html.dark-mode .bg-rose-950\/20,
+html.dark-mode .bg-rose-950\/30,
+html.dark-mode .bg-rose-950\/40,
+html.dark-mode .bg-rose-950\/60,
+html.dark-mode .bg-rose-950\/80,
+html.dark-mode .bg-rose-950\/90,
+html.dark-mode .bg-rose-900,
+html.dark-mode .bg-rose-900\/40,
+html.dark-mode .hover\:bg-rose-900:hover,
+html.dark-mode .hover\:bg-rose-900\/40:hover,
+html.dark-mode .hover\:bg-rose-950:hover,
+html.dark-mode .hover\:bg-rose-950\/40:hover {
+  background-color: #361a20 !important;
 }
 
-html.light-mode .bg-rose-500\/10,
-html.light-mode .bg-rose-500\/15,
-html.light-mode .bg-rose-500\/20,
-html.light-mode .bg-rose-500\/30,
-html.light-mode .bg-rose-600\/20 {
-  background-color: #f0d7db !important;
+html.dark-mode .bg-rose-500\/10,
+html.dark-mode .bg-rose-500\/15,
+html.dark-mode .bg-rose-500\/20,
+html.dark-mode .bg-rose-500\/30,
+html.dark-mode .bg-rose-600\/20 {
+  background-color: #402028 !important;
 }
 
-html.light-mode .hover\:bg-rose-600\/30:hover {
-  background-color: #e5c2c9 !important;
+html.dark-mode .hover\:bg-rose-600\/30:hover {
+  background-color: #5c2a34 !important;
 }
 
 /* Blue & Purple Tints */
-html.light-mode .bg-blue-500\/10,
-html.light-mode .bg-blue-500\/15,
-html.light-mode .bg-blue-500\/20 {
-  background-color: #e3efef !important;
+html.dark-mode .bg-blue-500\/10,
+html.dark-mode .bg-blue-500\/15,
+html.dark-mode .bg-blue-500\/20 {
+  background-color: #16302f !important;
 }
 
-html.light-mode .bg-purple-500\/10,
-html.light-mode .bg-purple-500\/15,
-html.light-mode .bg-purple-500\/20 {
-  background-color: #e4ecf4 !important;
+html.dark-mode .bg-purple-500\/10,
+html.dark-mode .bg-purple-500\/15,
+html.dark-mode .bg-purple-500\/20 {
+  background-color: #1a2636 !important;
 }
 
 /* --------------------------------------------------------------------------
    4. BORDERS, RINGS & TABLE DIVIDERS
    -------------------------------------------------------------------------- */
-html.light-mode .border-slate-900,
-html.light-mode .border-slate-800,
-html.light-mode .border-slate-800\/90,
-html.light-mode .border-slate-800\/80,
-html.light-mode .border-slate-800\/70,
-html.light-mode .border-slate-800\/60,
-html.light-mode .border-slate-700,
-html.light-mode .border-slate-700\/90,
-html.light-mode .border-slate-700\/80,
-html.light-mode .border-slate-700\/70,
-html.light-mode .border-slate-700\/60,
-html.light-mode .border-slate-700\/50,
-html.light-mode .border-slate-600 {
-  border-color: #d9d2c2 !important;
+html.dark-mode .border-slate-900,
+html.dark-mode .border-slate-800,
+html.dark-mode .border-slate-800\/90,
+html.dark-mode .border-slate-800\/80,
+html.dark-mode .border-slate-800\/70,
+html.dark-mode .border-slate-800\/60,
+html.dark-mode .border-slate-700,
+html.dark-mode .border-slate-700\/90,
+html.dark-mode .border-slate-700\/80,
+html.dark-mode .border-slate-700\/70,
+html.dark-mode .border-slate-700\/60,
+html.dark-mode .border-slate-700\/50,
+html.dark-mode .border-slate-600 {
+  border-color: #3d362b !important;
 }
 
-html.light-mode .hover\:border-slate-700:hover {
-  border-color: #b9b09c !important;
+html.dark-mode .hover\:border-slate-700:hover {
+  border-color: #4a4234 !important;
 }
 
-html.light-mode .divide-slate-800 > :not(:last-child),
-html.light-mode .divide-slate-800\/80 > :not(:last-child),
-html.light-mode .divide-slate-800\/60 > :not(:last-child) {
-  border-color: #d9d2c2 !important;
+html.dark-mode .divide-slate-800 > :not(:last-child),
+html.dark-mode .divide-slate-800\/80 > :not(:last-child),
+html.dark-mode .divide-slate-800\/60 > :not(:last-child) {
+  border-color: #3d362b !important;
 }
 
-html.light-mode .border-cyan-900,
-html.light-mode .border-cyan-900\/40,
-html.light-mode .border-cyan-900\/50,
-html.light-mode .border-cyan-800,
-html.light-mode .border-cyan-800\/30,
-html.light-mode .border-cyan-800\/40,
-html.light-mode .border-cyan-800\/50,
-html.light-mode .border-cyan-800\/60,
-html.light-mode .border-cyan-800\/80,
-html.light-mode .border-cyan-500\/20,
-html.light-mode .border-cyan-500\/25,
-html.light-mode .border-cyan-500\/30,
-html.light-mode .border-cyan-500\/40,
-html.light-mode .border-cyan-500\/50 {
-  border-color: #9ec6c6 !important;
+html.dark-mode .border-cyan-900,
+html.dark-mode .border-cyan-900\/40,
+html.dark-mode .border-cyan-900\/50,
+html.dark-mode .border-cyan-800,
+html.dark-mode .border-cyan-800\/30,
+html.dark-mode .border-cyan-800\/40,
+html.dark-mode .border-cyan-800\/50,
+html.dark-mode .border-cyan-800\/60,
+html.dark-mode .border-cyan-800\/80,
+html.dark-mode .border-cyan-500\/20,
+html.dark-mode .border-cyan-500\/25,
+html.dark-mode .border-cyan-500\/30,
+html.dark-mode .border-cyan-500\/40,
+html.dark-mode .border-cyan-500\/50 {
+  border-color: #2a5250 !important;
 }
 
-html.light-mode .border-emerald-900,
-html.light-mode .border-emerald-900\/40,
-html.light-mode .border-emerald-900\/50,
-html.light-mode .border-emerald-900\/60,
-html.light-mode .border-emerald-800,
-html.light-mode .border-emerald-800\/40,
-html.light-mode .border-emerald-800\/50,
-html.light-mode .border-emerald-800\/60,
-html.light-mode .border-emerald-800\/70,
-html.light-mode .border-emerald-800\/80,
-html.light-mode .border-emerald-700,
-html.light-mode .border-emerald-700\/60,
-html.light-mode .border-emerald-700\/70,
-html.light-mode .border-emerald-700\/80,
-html.light-mode .border-emerald-500\/20,
-html.light-mode .border-emerald-500\/25,
-html.light-mode .border-emerald-500\/30,
-html.light-mode .border-emerald-500\/35,
-html.light-mode .border-emerald-500\/40,
-html.light-mode .border-emerald-500\/50 {
-  border-color: #a3c9a0 !important;
+html.dark-mode .border-emerald-900,
+html.dark-mode .border-emerald-900\/40,
+html.dark-mode .border-emerald-900\/50,
+html.dark-mode .border-emerald-900\/60,
+html.dark-mode .border-emerald-800,
+html.dark-mode .border-emerald-800\/40,
+html.dark-mode .border-emerald-800\/50,
+html.dark-mode .border-emerald-800\/60,
+html.dark-mode .border-emerald-800\/70,
+html.dark-mode .border-emerald-800\/80,
+html.dark-mode .border-emerald-700,
+html.dark-mode .border-emerald-700\/60,
+html.dark-mode .border-emerald-700\/70,
+html.dark-mode .border-emerald-700\/80,
+html.dark-mode .border-emerald-500\/20,
+html.dark-mode .border-emerald-500\/25,
+html.dark-mode .border-emerald-500\/30,
+html.dark-mode .border-emerald-500\/35,
+html.dark-mode .border-emerald-500\/40,
+html.dark-mode .border-emerald-500\/50 {
+  border-color: #2a5236 !important;
 }
 
-html.light-mode .border-amber-500\/20,
-html.light-mode .border-amber-500\/25,
-html.light-mode .border-amber-500\/30,
-html.light-mode .border-amber-500\/35,
-html.light-mode .border-amber-500\/40,
-html.light-mode .border-amber-500\/50 {
-  border-color: #ddbf7a !important;
+html.dark-mode .border-amber-500\/20,
+html.dark-mode .border-amber-500\/25,
+html.dark-mode .border-amber-500\/30,
+html.dark-mode .border-amber-500\/35,
+html.dark-mode .border-amber-500\/40,
+html.dark-mode .border-amber-500\/50 {
+  border-color: #5c4a20 !important;
 }
 
-html.light-mode .border-rose-900,
-html.light-mode .border-rose-900\/40,
-html.light-mode .border-rose-900\/50,
-html.light-mode .border-rose-800,
-html.light-mode .border-rose-800\/50,
-html.light-mode .border-rose-800\/70,
-html.light-mode .border-rose-800\/80,
-html.light-mode .border-rose-700,
-html.light-mode .border-rose-700\/50,
-html.light-mode .border-rose-700\/60,
-html.light-mode .border-rose-700\/70,
-html.light-mode .border-rose-700\/80,
-html.light-mode .border-rose-500\/20,
-html.light-mode .border-rose-500\/25,
-html.light-mode .border-rose-500\/30,
-html.light-mode .border-rose-500\/40,
-html.light-mode .border-rose-500\/50 {
-  border-color: #d9a3ad !important;
+html.dark-mode .border-rose-900,
+html.dark-mode .border-rose-900\/40,
+html.dark-mode .border-rose-900\/50,
+html.dark-mode .border-rose-800,
+html.dark-mode .border-rose-800\/50,
+html.dark-mode .border-rose-800\/70,
+html.dark-mode .border-rose-800\/80,
+html.dark-mode .border-rose-700,
+html.dark-mode .border-rose-700\/50,
+html.dark-mode .border-rose-700\/60,
+html.dark-mode .border-rose-700\/70,
+html.dark-mode .border-rose-700\/80,
+html.dark-mode .border-rose-500\/20,
+html.dark-mode .border-rose-500\/25,
+html.dark-mode .border-rose-500\/30,
+html.dark-mode .border-rose-500\/40,
+html.dark-mode .border-rose-500\/50 {
+  border-color: #5c2a34 !important;
 }
 
-html.light-mode .border-blue-500\/30 {
-  border-color: #9ec6c6 !important;
+html.dark-mode .border-blue-500\/30 {
+  border-color: #2a5250 !important;
 }
 
-html.light-mode .border-purple-500\/30 {
-  border-color: #a9c2da !important;
+html.dark-mode .border-purple-500\/30 {
+  border-color: #2a3d52 !important;
 }
 
 /* --------------------------------------------------------------------------
    5. TYPOGRAPHY & WCAG AAA HIGH-CONTRAST TEXT IN LIGHT MODE
    -------------------------------------------------------------------------- */
 /* Primary & Secondary Headings / Key Numbers: Pure Deep Ink (#201d17) */
-html.light-mode .text-white,
-html.light-mode .text-slate-100,
-html.light-mode .text-slate-200 {
-  color: #201d17 !important;
+html.dark-mode .text-white,
+html.dark-mode .text-slate-100,
+html.dark-mode .text-slate-200 {
+  color: #f0ebe0 !important;
 }
 
 /* Body Text, Descriptions, Checklist Items & Navigation: Crisp Slate 900 (#322e26) */
-html.light-mode .text-slate-300 {
-  color: #322e26 !important;
+html.dark-mode .text-slate-300 {
+  color: #ddd5c6 !important;
 }
 
 /* Subtitles, Labels & Table Content: High-Contrast Slate 800 (#4a453b) */
-html.light-mode .text-slate-400 {
-  color: #4a453b !important;
+html.dark-mode .text-slate-400 {
+  color: #b8b0a0 !important;
 }
 
 /* Metadata, Captions, Timestamps & Muted Labels: Solid Slate 700 (#4a453b) */
-html.light-mode .text-slate-500,
-html.light-mode .text-slate-600,
-html.light-mode .text-slate-700 {
-  color: #4a453b !important;
+html.dark-mode .text-slate-500,
+html.dark-mode .text-slate-600,
+html.dark-mode .text-slate-700 {
+  color: #b8b0a0 !important;
 }
 
-html.light-mode .hover\:text-white:hover,
-html.light-mode .hover\:text-slate-200:hover,
-html.light-mode .hover\:text-slate-300:hover {
-  color: #201d17 !important;
+html.dark-mode .hover\:text-white:hover,
+html.dark-mode .hover\:text-slate-200:hover,
+html.dark-mode .hover\:text-slate-300:hover {
+  color: #f0ebe0 !important;
 }
 
 /* Deep Ink Accent Text (WCAG AAA Contrast on White & Tinted Light Surfaces) */
-html.light-mode .text-cyan-200,
-html.light-mode .text-cyan-300,
-html.light-mode .text-cyan-400,
-html.light-mode .text-cyan-400\/90,
-html.light-mode .hover\:text-cyan-200:hover,
-html.light-mode .hover\:text-cyan-300:hover,
-html.light-mode .group:hover .group-hover\:text-cyan-300,
-html.light-mode .group:hover .group-hover\:text-cyan-400 {
-  color: #0b5d66 !important;
+html.dark-mode .text-cyan-200,
+html.dark-mode .text-cyan-300,
+html.dark-mode .text-cyan-400,
+html.dark-mode .text-cyan-400\/90,
+html.dark-mode .hover\:text-cyan-200:hover,
+html.dark-mode .hover\:text-cyan-300:hover,
+html.dark-mode .group:hover .group-hover\:text-cyan-300,
+html.dark-mode .group:hover .group-hover\:text-cyan-400 {
+  color: #6fc9d3 !important;
 }
 
-html.light-mode .text-emerald-100,
-html.light-mode .text-emerald-200,
-html.light-mode .text-emerald-300,
-html.light-mode .text-emerald-400,
-html.light-mode .text-emerald-400\/70,
-html.light-mode .text-emerald-500,
-html.light-mode .hover\:text-emerald-200:hover,
-html.light-mode .hover\:text-emerald-300:hover {
-  color: #1c6b40 !important;
+html.dark-mode .text-emerald-100,
+html.dark-mode .text-emerald-200,
+html.dark-mode .text-emerald-300,
+html.dark-mode .text-emerald-400,
+html.dark-mode .text-emerald-400\/70,
+html.dark-mode .text-emerald-500,
+html.dark-mode .hover\:text-emerald-200:hover,
+html.dark-mode .hover\:text-emerald-300:hover {
+  color: #6cc796 !important;
 }
 
-html.light-mode .text-amber-100,
-html.light-mode .text-amber-200,
-html.light-mode .text-amber-300,
-html.light-mode .text-amber-300\/90,
-html.light-mode .text-amber-400,
-html.light-mode .text-amber-400\/70,
-html.light-mode .text-amber-400\/80,
-html.light-mode .hover\:text-amber-300:hover {
-  color: #8f5e0a !important;
+html.dark-mode .text-amber-100,
+html.dark-mode .text-amber-200,
+html.dark-mode .text-amber-300,
+html.dark-mode .text-amber-300\/90,
+html.dark-mode .text-amber-400,
+html.dark-mode .text-amber-400\/70,
+html.dark-mode .text-amber-400\/80,
+html.dark-mode .hover\:text-amber-300:hover {
+  color: #e0b050 !important;
 }
 
-html.light-mode .text-rose-200,
-html.light-mode .text-rose-300,
-html.light-mode .text-rose-400,
-html.light-mode .text-rose-400\/70,
-html.light-mode .text-rose-500,
-html.light-mode .hover\:text-rose-300:hover,
-html.light-mode .hover\:text-rose-400:hover {
-  color: #9f1d32 !important;
+html.dark-mode .text-rose-200,
+html.dark-mode .text-rose-300,
+html.dark-mode .text-rose-400,
+html.dark-mode .text-rose-400\/70,
+html.dark-mode .text-rose-500,
+html.dark-mode .hover\:text-rose-300:hover,
+html.dark-mode .hover\:text-rose-400:hover {
+  color: #e88290 !important;
 }
 
-html.light-mode .text-blue-300,
-html.light-mode .text-blue-400 {
-  color: #0b5d66 !important;
+html.dark-mode .text-blue-300,
+html.dark-mode .text-blue-400 {
+  color: #6fc9d3 !important;
 }
 
-html.light-mode .text-purple-300,
-html.light-mode .text-purple-400 {
-  color: #3f5d7a !important;
+html.dark-mode .text-purple-300,
+html.dark-mode .text-purple-400 {
+  color: #7d9bc4 !important;
 }
 
-html.light-mode .text-orange-400 {
-  color: #8f5e0a !important;
+html.dark-mode .text-orange-400 {
+  color: #e0b050 !important;
 }
 
 /* --------------------------------------------------------------------------
    6. AUTHORITATIVE SOLID ACTION BUTTONS & ACTIVE TABS IN LIGHT MODE
    -------------------------------------------------------------------------- */
 /* Transform Neon Cyan/Emerald/Amber Buttons to Rich Institutional Buttons with White Text */
-html.light-mode .bg-cyan-400.text-slate-950,
-html.light-mode .bg-cyan-500.text-slate-950 {
-  background-color: #0d7680 !important;
-  border-color: #0a5c64 !important;
-  color: #fffdf8 !important;
+html.dark-mode .bg-cyan-400.text-slate-950,
+html.dark-mode .bg-cyan-500.text-slate-950 {
+  background-color: #2f9aa6 !important;
+  border-color: #238692 !important;
+  color: #f0ebe0 !important;
 }
 
-html.light-mode .bg-cyan-400.text-slate-950:hover,
-html.light-mode .bg-cyan-500.text-slate-950:hover {
-  background-color: #0a5c64 !important;
+html.dark-mode .bg-cyan-400.text-slate-950:hover,
+html.dark-mode .bg-cyan-500.text-slate-950:hover {
+  background-color: #238692 !important;
 }
 
-html.light-mode .bg-emerald-400.text-slate-950,
-html.light-mode .bg-emerald-500.text-slate-950 {
-  background-color: #217a46 !important;
-  border-color: #196238 !important;
-  color: #fffdf8 !important;
+html.dark-mode .bg-emerald-400.text-slate-950,
+html.dark-mode .bg-emerald-500.text-slate-950 {
+  background-color: #3fa06a !important;
+  border-color: #2e8b57 !important;
+  color: #f0ebe0 !important;
 }
 
-html.light-mode .bg-emerald-400.text-slate-950:hover,
-html.light-mode .bg-emerald-500.text-slate-950:hover {
-  background-color: #196238 !important;
+html.dark-mode .bg-emerald-400.text-slate-950:hover,
+html.dark-mode .bg-emerald-500.text-slate-950:hover {
+  background-color: #2e8b57 !important;
 }
 
-html.light-mode .bg-amber-400.text-slate-950,
-html.light-mode .bg-amber-500.text-slate-950 {
-  background-color: #b07514 !important;
+html.dark-mode .bg-amber-400.text-slate-950,
+html.dark-mode .bg-amber-500.text-slate-950 {
+  background-color: #cf9a3a !important;
   border-color: #8f5e0a !important;
-  color: #fffdf8 !important;
+  color: #f0ebe0 !important;
 }
 
-html.light-mode .bg-amber-400.text-slate-950:hover,
-html.light-mode .bg-amber-500.text-slate-950:hover {
-  background-color: #8f5e0a !important;
+html.dark-mode .bg-amber-400.text-slate-950:hover,
+html.dark-mode .bg-amber-500.text-slate-950:hover {
+  background-color: #cf9a3a !important;
 }
 
-html.light-mode .bg-slate-700.text-white {
-  background-color: #322e26 !important;
-  color: #fffdf8 !important;
+html.dark-mode .bg-slate-700.text-white {
+  background-color: #2e2820 !important;
+  color: #f0ebe0 !important;
 }
 
-html.light-mode .bg-emerald-600.text-white:not(:disabled),
-html.light-mode .bg-emerald-500.text-white:not(:disabled),
-html.light-mode .bg-rose-700.text-white:not(:disabled),
-html.light-mode .bg-rose-600.text-white:not(:disabled),
-html.light-mode .bg-rose-500.text-white:not(:disabled),
-html.light-mode .bg-red-600.text-white:not(:disabled),
-html.light-mode .bg-red-500.text-white:not(:disabled),
-html.light-mode .bg-cyan-600.text-white:not(:disabled),
-html.light-mode .bg-blue-600.text-white:not(:disabled),
-html.light-mode .bg-purple-600.text-white:not(:disabled),
-html.light-mode .bg-purple-500.text-white:not(:disabled),
-html.light-mode .bg-indigo-600.text-white:not(:disabled),
-html.light-mode .bg-cyan-400.text-slate-950 *,
-html.light-mode .bg-cyan-500.text-slate-950 *,
-html.light-mode .bg-emerald-400.text-slate-950 *,
-html.light-mode .bg-emerald-500.text-slate-950 *,
-html.light-mode .bg-amber-400.text-slate-950 *,
-html.light-mode .bg-amber-500.text-slate-950 *,
-html.light-mode .bg-slate-700.text-white *,
-html.light-mode .bg-rose-700.text-white:not(:disabled) *,
-html.light-mode .bg-rose-600.text-white:not(:disabled) *,
-html.light-mode .bg-emerald-600.text-white:not(:disabled) *,
-html.light-mode .bg-cyan-600.text-white:not(:disabled) *,
-html.light-mode .bg-blue-600.text-white:not(:disabled) *,
-html.light-mode .bg-purple-600.text-white:not(:disabled) * {
-  color: #fffdf8 !important;
+html.dark-mode .bg-emerald-600.text-white:not(:disabled),
+html.dark-mode .bg-emerald-500.text-white:not(:disabled),
+html.dark-mode .bg-rose-700.text-white:not(:disabled),
+html.dark-mode .bg-rose-600.text-white:not(:disabled),
+html.dark-mode .bg-rose-500.text-white:not(:disabled),
+html.dark-mode .bg-red-600.text-white:not(:disabled),
+html.dark-mode .bg-red-500.text-white:not(:disabled),
+html.dark-mode .bg-cyan-600.text-white:not(:disabled),
+html.dark-mode .bg-blue-600.text-white:not(:disabled),
+html.dark-mode .bg-purple-600.text-white:not(:disabled),
+html.dark-mode .bg-purple-500.text-white:not(:disabled),
+html.dark-mode .bg-indigo-600.text-white:not(:disabled),
+html.dark-mode .bg-cyan-400.text-slate-950 *,
+html.dark-mode .bg-cyan-500.text-slate-950 *,
+html.dark-mode .bg-emerald-400.text-slate-950 *,
+html.dark-mode .bg-emerald-500.text-slate-950 *,
+html.dark-mode .bg-amber-400.text-slate-950 *,
+html.dark-mode .bg-amber-500.text-slate-950 *,
+html.dark-mode .bg-slate-700.text-white *,
+html.dark-mode .bg-rose-700.text-white:not(:disabled) *,
+html.dark-mode .bg-rose-600.text-white:not(:disabled) *,
+html.dark-mode .bg-emerald-600.text-white:not(:disabled) *,
+html.dark-mode .bg-cyan-600.text-white:not(:disabled) *,
+html.dark-mode .bg-blue-600.text-white:not(:disabled) *,
+html.dark-mode .bg-purple-600.text-white:not(:disabled) * {
+  color: #f0ebe0 !important;
 }
 
 /* Solid semantic buttons: explicit warm-palette backgrounds (Tailwind defaults
    would otherwise leave neon rose/emerald/indigo behind). */
-html.light-mode .bg-rose-700.text-white:not(:disabled),
-html.light-mode .bg-rose-600.text-white:not(:disabled),
-html.light-mode .bg-rose-500.text-white:not(:disabled),
-html.light-mode .bg-red-600.text-white:not(:disabled),
-html.light-mode .bg-red-500.text-white:not(:disabled) {
-  background-color: #ad2842 !important;
-  border-color: #8f1f35 !important;
+html.dark-mode .bg-rose-700.text-white:not(:disabled),
+html.dark-mode .bg-rose-600.text-white:not(:disabled),
+html.dark-mode .bg-rose-500.text-white:not(:disabled),
+html.dark-mode .bg-red-600.text-white:not(:disabled),
+html.dark-mode .bg-red-500.text-white:not(:disabled) {
+  background-color: #c0405a !important;
+  border-color: #c0405a !important;
 }
-html.light-mode .hover\:bg-rose-700:hover,
-html.light-mode .hover\:bg-rose-600:hover,
-html.light-mode .hover\:bg-red-600:hover {
-  background-color: #8f1f35 !important;
-}
-
-html.light-mode .bg-emerald-600.text-white:not(:disabled) {
-  background-color: #217a46 !important;
-  border-color: #196238 !important;
-}
-html.light-mode .hover\:bg-emerald-600:hover {
-  background-color: #196238 !important;
+html.dark-mode .hover\:bg-rose-700:hover,
+html.dark-mode .hover\:bg-rose-600:hover,
+html.dark-mode .hover\:bg-red-600:hover {
+  background-color: #c0405a !important;
 }
 
-html.light-mode .bg-cyan-600.text-white:not(:disabled),
-html.light-mode .bg-blue-600.text-white:not(:disabled) {
-  background-color: #0d7680 !important;
-  border-color: #0a5c64 !important;
+html.dark-mode .bg-emerald-600.text-white:not(:disabled) {
+  background-color: #3fa06a !important;
+  border-color: #2e8b57 !important;
 }
-html.light-mode .hover\:bg-cyan-600:hover,
-html.light-mode .hover\:bg-blue-600:hover {
-  background-color: #0a5c64 !important;
+html.dark-mode .hover\:bg-emerald-600:hover {
+  background-color: #2e8b57 !important;
 }
 
-html.light-mode .bg-purple-600.text-white:not(:disabled),
-html.light-mode .bg-purple-500.text-white:not(:disabled),
-html.light-mode .bg-indigo-600.text-white:not(:disabled) {
-  background-color: #3f5d7a !important;
-  border-color: #34506b !important;
+html.dark-mode .bg-cyan-600.text-white:not(:disabled),
+html.dark-mode .bg-blue-600.text-white:not(:disabled) {
+  background-color: #2f9aa6 !important;
+  border-color: #238692 !important;
 }
-html.light-mode .hover\:bg-purple-600:hover,
-html.light-mode .hover\:bg-indigo-600:hover {
-  background-color: #34506b !important;
-}
-
-/* --------------------------------------------------------------------------
-   7. CANDLESTICK PATTERN SVG DIAGRAMS IN LIGHT MODE
-   -------------------------------------------------------------------------- */
-html.light-mode svg line[stroke="#4a453b"] {
-  stroke: #6b6455 !important;
+html.dark-mode .hover\:bg-cyan-600:hover,
+html.dark-mode .hover\:bg-blue-600:hover {
+  background-color: #238692 !important;
 }
 
-html.light-mode svg line[stroke="#b9b09c"] {
-  stroke: #4a453b !important;
+html.dark-mode .bg-purple-600.text-white:not(:disabled),
+html.dark-mode .bg-purple-500.text-white:not(:disabled),
+html.dark-mode .bg-indigo-600.text-white:not(:disabled) {
+  background-color: #7d9bc4 !important;
+  border-color: #6a88b0 !important;
 }
-
-html.light-mode svg text[fill="#b9b09c"],
-html.light-mode svg text[fill="#6b6455"] {
-  fill: #322e26 !important;
-  font-weight: 600 !important;
-}
-
-html.light-mode svg text[fill="#1c6b40"],
-html.light-mode svg text[fill="#217a46"] {
-  fill: #1c6b40 !important;
-  font-weight: 700 !important;
-}
-
-html.light-mode svg text[fill="#9f1d32"] {
-  fill: #9f1d32 !important;
-  font-weight: 700 !important;
-}
-
-html.light-mode svg text[fill="#b07514"] {
-  fill: #8f5e0a !important;
-  font-weight: 700 !important;
-}
-
-/* --------------------------------------------------------------------------
-   8. COOKIE BANNER IN LIGHT MODE
-   -------------------------------------------------------------------------- */
-html.light-mode #tradebd-cookie-banner {
-  background-color: #fffdf8 !important;
-  border-color: #d9d2c2 !important;
-  box-shadow: 0 20px 25px -5px rgba(32, 29, 23, 0.15) !important;
-}
-
-html.light-mode #cookie-banner-text {
-  color: #4a453b !important;
-}
-
-html.light-mode #cookie-privacy-btn {
-  color: #0d7680 !important;
+html.dark-mode .hover\:bg-purple-600:hover,
+html.dark-mode .hover\:bg-indigo-600:hover {
+  background-color: #6a88b0 !important;
 }
 
 /* Hide Google Translate default top bar & hover tooltips when translating into additional languages */

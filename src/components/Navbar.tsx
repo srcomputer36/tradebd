@@ -61,9 +61,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement>(null);
 
-  // Light theme only — dark mode has been removed from the site.
+  // Dark theme is the only theme on the site.
   useEffect(() => {
-    document.documentElement.classList.add('light-mode');
+    document.documentElement.classList.add('dark-mode');
     try {
       localStorage.removeItem('tradebd_theme_v2');
     } catch {

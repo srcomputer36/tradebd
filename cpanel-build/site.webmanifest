@@ -4,8 +4,8 @@
   "description": "Tradebd is a free Forex & Crypto Trading Academy, live technical analysis chart platform, economic calendar, and virtual paper trading simulator.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0f19",
-  "theme_color": "#0b0f19",
+  "background_color": "#14110c",
+  "theme_color": "#14110c",
   "icons": [
     {
       "src": "/favicon.svg",
