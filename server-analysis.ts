@@ -304,6 +304,220 @@ function assessDataQuality(candles: Candle[], tfMs: number, category: string, no
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Fundamental + sentiment layer (the 3-pillar analysis framework)     */
+/* ------------------------------------------------------------------ */
+
+interface NewsEvent {
+  title: string;
+  currency: string;
+  time: number;
+  impact: 'HIGH' | 'MEDIUM' | 'LOW';
+}
+
+interface NewsBlackout {
+  active: boolean;
+  title: string | null;
+  currency: string | null;
+  minutesUntil: number | null;
+  source: 'calendar' | 'nfp-rule' | null;
+}
+
+interface FundamentalInfo {
+  newsBlackout: NewsBlackout;
+  currencyStrength: { base: number | null; quote: number | null; baseRank: number | null; quoteRank: number | null; pairsUsed: number } | null;
+}
+
+interface SentimentInfo {
+  fearGreed: { value: number; label: string } | null;
+  risk: { score: number; label: 'RISK_ON' | 'RISK_OFF' | 'MIXED' } | null;
+}
+
+interface AnalysisContext {
+  fundamental: FundamentalInfo;
+  sentiment: SentimentInfo;
+}
+
+const KNOWN_CCY = ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'];
+// How each currency tends to move when the market is risk-on (positive = gains).
+const RISK_ON_SENS: Record<string, number> = { AUD: 2, NZD: 2, CAD: 1, EUR: 1, GBP: 1, USD: -1, JPY: -2, CHF: -2, XAU: -2, XAG: -2 };
+
+/** Currencies whose high-impact news can move this asset. */
+function assetCurrencies(asset: AnalysisAsset): string[] {
+  if (asset.category === 'crypto') return ['USD'];
+  return asset.id.split('-').map((p) => p.toUpperCase());
+}
+
+/** First Friday of the current UTC month at 13:30 UTC (US NFP release). */
+function nfpTimeThisMonth(now: number): number {
+  const d = new Date(now);
+  const first = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1, 13, 30, 0);
+  const dow = new Date(first).getUTCDay();
+  return first + ((5 - dow + 7) % 7) * 86400000;
+}
+
+/** Normalize the ForexFactory weekly JSON export into HIGH/MEDIUM/LOW events. */
+function parseCalendarEvents(raw: unknown): NewsEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NewsEvent[] = [];
+  for (const e of raw as any[]) {
+    const time = Date.parse(String(e?.date));
+    const currency = String(e?.country || '').toUpperCase();
+    if (!Number.isFinite(time) || !currency) continue;
+    const imp = String(e?.impact || '').toUpperCase();
+    out.push({
+      title: String(e?.title || ''),
+      currency,
+      time,
+      impact: imp === 'HIGH' ? 'HIGH' : imp === 'MEDIUM' ? 'MEDIUM' : 'LOW',
+    });
+  }
+  return out;
+}
+
+/**
+ * News blackout: a HIGH-impact event for one of the asset's currencies within
+ * 30 min before / 15 min after release. Falls back to the deterministic NFP
+ * first-Friday rule when the live calendar is unavailable.
+ */
+function newsBlackout(currencies: string[], now: number, events: NewsEvent[]): NewsBlackout {
+  for (const e of events) {
+    if (e.impact !== 'HIGH' || !currencies.includes(e.currency)) continue;
+    const diffMin = (e.time - now) / 60000;
+    if (diffMin <= 30 && diffMin >= -15) {
+      return { active: true, title: e.title, currency: e.currency, minutesUntil: Math.round(diffMin), source: 'calendar' };
+    }
+  }
+  if (currencies.includes('USD')) {
+    const diffMin = (nfpTimeThisMonth(now) - now) / 60000;
+    if (diffMin <= 30 && diffMin >= -15) {
+      return { active: true, title: 'US Non-Farm Payrolls (NFP)', currency: 'USD', minutesUntil: Math.round(diffMin), source: 'nfp-rule' };
+    }
+  }
+  return { active: false, title: null, currency: null, minutesUntil: null, source: null };
+}
+
+/** 24-candle percent change of a series (null if too short). */
+function seriesChangePct(candles: Candle[] | null): number | null {
+  if (!candles || candles.length < 25) return null;
+  const prev = candles[candles.length - 25].close;
+  return prev > 0 ? ((candles[candles.length - 1].close - prev) / prev) * 100 : null;
+}
+
+/** Risk-on/risk-off gauge from AUD/JPY, USD/JPY and gold (price-based proxy). */
+function computeRiskSentiment(audjpy: Candle[] | null, usdjpy: Candle[] | null, xau: Candle[] | null): SentimentInfo['risk'] {
+  const dead = 0.15;
+  const votes: number[] = [];
+  const a = seriesChangePct(audjpy);
+  const u = seriesChangePct(usdjpy);
+  const g = seriesChangePct(xau);
+  if (a != null) votes.push(a > dead ? 1 : a < -dead ? -1 : 0);
+  if (u != null) votes.push(u > dead ? 1 : u < -dead ? -1 : 0);
+  if (g != null) votes.push(g > dead ? -1 : g < -dead ? 1 : 0);
+  if (votes.length < 2) return null;
+  const score = Math.round((votes.reduce((s, v) => s + v, 0) / votes.length) * 100);
+  const label: 'RISK_ON' | 'RISK_OFF' | 'MIXED' = score >= 34 ? 'RISK_ON' : score <= -34 ? 'RISK_OFF' : 'MIXED';
+  return { score, label };
+}
+
+/** Average 24-candle strength of each major currency across cached pairs. */
+function computeCurrencyStrength(pairs: { id: string; candles: Candle[] | null }[]): Record<string, number> | null {
+  const sums: Record<string, number> = {};
+  const counts: Record<string, number> = {};
+  let used = 0;
+  for (const { id, candles } of pairs) {
+    const chg = seriesChangePct(candles);
+    if (chg == null) continue;
+    const [b, q] = id.split('-').map((s) => s.toUpperCase());
+    if (!KNOWN_CCY.includes(b) || !KNOWN_CCY.includes(q)) continue;
+    sums[b] = (sums[b] || 0) + chg; counts[b] = (counts[b] || 0) + 1;
+    sums[q] = (sums[q] || 0) - chg; counts[q] = (counts[q] || 0) + 1;
+    used++;
+  }
+  if (used < 6) return null;
+  const out: Record<string, number> = {};
+  for (const c of Object.keys(sums)) out[c] = sums[c] / counts[c];
+  return out;
+}
+
+/** Build the fundamental + sentiment context for an asset from cached data. */
+function buildContext(asset: AnalysisAsset, tfKey: string, now: number, events: NewsEvent[], fng: { value: number; label: string } | null): AnalysisContext {
+  const currencies = assetCurrencies(asset);
+  const nb = newsBlackout(currencies, now, events);
+  let strength: FundamentalInfo['currencyStrength'] = null;
+  let risk: SentimentInfo['risk'] = null;
+  if (asset.category !== 'crypto') {
+    const byId = (id: string) => ANALYSIS_ASSETS.find((a) => a.id === id) || null;
+    const cached = (id: string) => { const a = byId(id); return a ? cachedCandlesOnly(a, tfKey) : null; };
+    risk = computeRiskSentiment(cached('aud-jpy'), cached('usd-jpy'), cached('xau-usd'));
+    const forexPairs = ANALYSIS_ASSETS.filter((a) => a.category === 'forex' && a.id.split('-').every((p) => KNOWN_CCY.includes(p.toUpperCase())));
+    const meter = computeCurrencyStrength(forexPairs.map((a) => ({ id: a.id, candles: cachedCandlesOnly(a, tfKey) })));
+    if (meter) {
+      const [b, q] = asset.id.split('-').map((s) => s.toUpperCase());
+      const ranked = Object.keys(meter).sort((x, y) => meter[y] - meter[x]);
+      strength = {
+        base: meter[b] != null ? Number(meter[b].toFixed(3)) : null,
+        quote: meter[q] != null ? Number(meter[q].toFixed(3)) : null,
+        baseRank: meter[b] != null ? ranked.indexOf(b) + 1 : null,
+        quoteRank: meter[q] != null ? ranked.indexOf(q) + 1 : null,
+        pairsUsed: forexPairs.filter((a) => cachedCandlesOnly(a, tfKey)).length,
+      };
+    }
+  }
+  return {
+    fundamental: { newsBlackout: nb, currencyStrength: strength },
+    sentiment: { fearGreed: asset.category === 'crypto' ? fng : null, risk },
+  };
+}
+
+// Live economic calendar (ForexFactory weekly export) — cached hard to respect
+// the feed's rate limits; graceful fallback to the deterministic NFP rule.
+let calendarCache: { events: NewsEvent[]; at: number } | null = null;
+let calendarBlockedUntil = 0;
+const CALENDAR_TTL_MS = 30 * 60_000;
+async function getEconomicCalendar(): Promise<NewsEvent[]> {
+  const now = Date.now();
+  if (calendarCache && now - calendarCache.at < CALENDAR_TTL_MS) return calendarCache.events;
+  if (now < calendarBlockedUntil) return calendarCache?.events ?? [];
+  try {
+    const res = await fetchWithTimeout('https://nfs.faireconomy.media/ff_calendar_thisweek.json', 6000);
+    if (res.ok) {
+      const events = parseCalendarEvents(await res.json());
+      calendarCache = { events, at: now };
+      return events;
+    }
+  } catch {
+    // fall through to backoff
+  }
+  calendarBlockedUntil = now + 10 * 60_000;
+  return calendarCache?.events ?? [];
+}
+
+// Crypto Fear & Greed Index (alternative.me) — daily data, cached 1 hour.
+let fngCache: { value: number; label: string; at: number } | null = null;
+let fngBlockedUntil = 0;
+async function getFearGreed(): Promise<{ value: number; label: string } | null> {
+  const now = Date.now();
+  if (fngCache && now - fngCache.at < 60 * 60_000) return { value: fngCache.value, label: fngCache.label };
+  if (now < fngBlockedUntil) return fngCache ? { value: fngCache.value, label: fngCache.label } : null;
+  try {
+    const res = await fetchWithTimeout('https://api.alternative.me/fng/?limit=1', 5000);
+    if (res.ok) {
+      const j: any = await res.json();
+      const item = j?.data?.[0];
+      const value = Number(item?.value);
+      if (Number.isFinite(value)) {
+        fngCache = { value, label: String(item?.value_classification || ''), at: now };
+        return { value, label: fngCache.label };
+      }
+    }
+  } catch {
+    // fall through to backoff
+  }
+  fngBlockedUntil = now + 10 * 60_000;
+  return fngCache ? { value: fngCache.value, label: fngCache.label } : null;
+}
+
 function parseBinanceKlines(raw: unknown): Candle[] | null {
   if (!Array.isArray(raw)) return null;
   const candles: Candle[] = [];
@@ -854,8 +1068,8 @@ function managementPlan(
       ? 'স্টপ নিকটতম স্ট্রাকচার লেভেল (সাপোর্ট/রেজিস্ট্যান্স)-এর ঠিক বাইরে ATR বাফারসহ রাখা হয়েছে।'
       : 'স্টপ ATR-ভিত্তিক (ভোলাটিলিটি-সমন্বিত)।';
   return {
-    managementEn: `Risk only 1–2% of your account. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. ${slEn} ${regimeEn}`,
-    managementBn: `একাউন্টের ১–২% এর বেশি রিস্ক নয়। TP1-এ ~৫০% পজিশন বন্ধ করে স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) আনুন। বাকিটা TP2 পর্যন্ত চালান। স্টপ-লস কখনো বাড়াবেন না। ${slBn} ${regimeBn}`,
+    managementEn: `Risk only 1–2% of your account and avoid excessive leverage. Targets carry at least a 1:2 reward:risk. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. Follow your trading plan — never revenge-trade after a loss, and log every trade in your journal. ${slEn} ${regimeEn}`,
+    managementBn: `একাউন্টের ১–২% এর বেশি রিস্ক নয় এবং অতিরিক্ত লিভারেজ এড়ান। টার্গেটে কমপক্ষে ১:২ রিস্ক-রিওয়ার্ড রাখা হয়েছে। TP1-এ ~৫০% পজিশন বন্ধ করে স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) আনুন। বাকিটা TP2 পর্যন্ত চালান। স্টপ-লস কখনো বাড়াবেন না। ট্রেডিং প্ল্যান মেনে চলুন — লসের পর তাড়াহুড়ো করে ট্রেড নয়, প্রতিটি ট্রেড জার্নালে লিপিবদ্ধ করুন। ${slBn} ${regimeBn}`,
   };
 }
 
@@ -916,7 +1130,7 @@ function buildSetupChecks(snap: IndicatorSnapshot, dir: 'BUY' | 'SELL'): SetupCh
   return checks;
 }
 
-function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[]): TradeSuggestion {
+function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[], ctx: AnalysisContext | null = null): TradeSuggestion {
   const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap } = snap;
   const a = atr && atr > 0 ? atr : price * 0.004;
   const p = asset.precision;
@@ -1050,6 +1264,37 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   addFactor('NEUTRAL', 0, `Market regime: ${regimeLabelEn} (ADX ${adx != null ? adx.toFixed(0) : 'n/a'}, BB-width ${snap.bbWidthPct != null ? snap.bbWidthPct + 'th pct' : 'n/a'})`, `মার্কেট রেজিম: ${regimeLabelBn} (ADX ${adx != null ? adx.toFixed(0) : 'n/a'}, BB-প্রস্থ ${snap.bbWidthPct != null ? snap.bbWidthPct + '%' : 'n/a'})`);
   addFactor('NEUTRAL', 0, `Session: ${session.nameEn} — liquidity ${session.quality}`, `সেশন: ${session.nameBn} — লিকুইডিটি ${session.quality === 'HIGH' ? 'উচ্চ' : session.quality === 'MEDIUM' ? 'মাঝারি' : 'কম'}`);
 
+  // --- Fundamental + sentiment confluence (the 3-pillar framework) ---
+  const fund = ctx?.fundamental ?? null;
+  const sent = ctx?.sentiment ?? null;
+
+  // Crypto Fear & Greed — a contrarian sentiment gauge (extreme fear = opportunity,
+  // extreme greed = caution). Source: alternative.me.
+  if (sent?.fearGreed && asset.category === 'crypto') {
+    const v = sent.fearGreed.value;
+    if (v <= 25) addFactor('BUY', 1, `Crypto Fear & Greed ${v} (extreme fear) — contrarian opportunity zone`, `ক্রিপ্টো ফিয়ার অ্যান্ড গ্রিড ${v} (চরম ভয়) — কন্ট্রারিয়ান সুযোগের অঞ্চল`);
+    else if (v >= 75) addFactor('SELL', 1, `Crypto Fear & Greed ${v} (extreme greed) — contrarian caution`, `ক্রিপ্টো ফিয়ার অ্যান্ড গ্রিড ${v} (চরম লোভ) — কন্ট্রারিয়ান সতর্কতা`);
+  }
+
+  // Risk-on/risk-off confluence for forex/metals via currency risk sensitivity.
+  if (sent?.risk && sent.risk.label !== 'MIXED' && asset.category !== 'crypto') {
+    const [b, q] = asset.id.split('-').map((s) => s.toUpperCase());
+    const sens = (RISK_ON_SENS[b] ?? 0) - (RISK_ON_SENS[q] ?? 0);
+    if (sens !== 0) {
+      const riskOn = sent.risk.label === 'RISK_ON';
+      const favorsBuy = riskOn ? sens > 0 : sens < 0;
+      const side: SignalFactor['side'] = favorsBuy ? 'BUY' : 'SELL';
+      addFactor(side, 1, `Risk sentiment is ${riskOn ? 'RISK-ON' : 'RISK-OFF'} — supports ${side} on ${asset.symbol}`, `রিস্ক সেন্টিমেন্ট ${riskOn ? 'RISK-ON' : 'RISK-OFF'} — ${asset.symbol}-এ ${side} সমর্থন করে`);
+    }
+  }
+
+  // Currency-strength confluence: trade the stronger currency vs the weaker.
+  const cs = fund?.currencyStrength;
+  if (cs && cs.base != null && cs.quote != null) {
+    if (cs.base - cs.quote >= 0.05) addFactor('BUY', 1, `Base currency is stronger across pairs (rank ${cs.baseRank} vs ${cs.quoteRank})`, `বেস কারেন্সি পেয়ারগুলোতে শক্তিশালী (র‍্যাঙ্ক ${cs.baseRank} বনাম ${cs.quoteRank})`);
+    else if (cs.quote - cs.base >= 0.05) addFactor('SELL', 1, `Quote currency is stronger across pairs (rank ${cs.quoteRank} vs ${cs.baseRank})`, `কোট কারেন্সি পেয়ারগুলোতে শক্তিশালী (র‍্যাঙ্ক ${cs.quoteRank} বনাম ${cs.baseRank})`);
+  }
+
   const net = buy - sell;
   let signal: TradeSuggestion['signal'] = 'NEUTRAL';
   let confidence: TradeSuggestion['confidence'] = 'low';
@@ -1104,7 +1349,7 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   // Data-quality guard: never issue a trade signal on stale/closed-market data,
   // and never claim high confidence on a delayed feed or a bad-tick spike.
   const dq = snap.dataQuality;
-  let dqBlock: 'closed' | 'stale' | null = null;
+  let dqBlock: 'closed' | 'stale' | 'news' | null = null;
   if (dq) {
     if (dq.marketClosed) {
       dqBlock = 'closed';
@@ -1128,6 +1373,14 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     }
   }
 
+  // News blackout guard: stand aside around high-impact economic releases.
+  if (fund?.newsBlackout.active) {
+    dqBlock = 'news';
+    signal = 'NEUTRAL';
+    confidence = 'low';
+    factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: 'High-impact news window — standing aside until volatility settles', labelBn: 'বড় খবরের উইন্ডো — অস্থিরতা কমলে তবেই ট্রেড, এখন বিরত থাকা হচ্ছে' });
+  }
+
   // Setup-quality checklist (also gates "high" confidence for honesty).
   const checkDir: 'BUY' | 'SELL' = signal !== 'NEUTRAL' ? signal : net >= 0 ? 'BUY' : 'SELL';
   const checks = buildSetupChecks(snap, checkDir);
@@ -1143,6 +1396,9 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   } else if (dqBlock === 'stale') {
     plainBn = `${asset.symbol}-এর সর্বশেষ দর অনেক পুরনো — ডেটা ফিড আপডেট হচ্ছে না। পুরনো দামে সিগন্যাল ভুল হতে পারে, তাই এখন অপেক্ষা করুন। তাজা ক্যান্ডেল এলে সিগন্যাল নিজে থেকেই আপডেট হবে।`;
     plainEn = `The latest ${asset.symbol} quote is too old — the data feed is not updating. Signals on stale prices can be wrong, so wait. The signal will refresh automatically when fresh candles arrive.`;
+  } else if (dqBlock === 'news') {
+    plainBn = `${asset.symbol}-এ এখন বড় অর্থনৈতিক খবরের উইন্ডো চলছে — খবর প্রকাশের সময় দাম হঠাৎ অনেক নড়ে ও স্প্রেড বাড়ে। এখন নতুন ট্রেড না করে খবরের পর প্রথম ক্যান্ডেল ক্লোজ হওয়া পর্যন্ত অপেক্ষা করুন।`;
+    plainEn = `${asset.symbol} is in a high-impact news window — prices swing sharply and spreads widen around releases. Avoid new trades now; wait for the first candle to close after the release.`;
   }
 
   const score = Math.max(0, Math.min(100, Math.round(50 + (net / 10) * 50)));
@@ -1182,7 +1438,8 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
 
   // Regime-adaptive stop distance and reward targets.
   const slMult = regime === 'VOLATILE' ? 2.0 : regime === 'RANGING' ? 1.2 : 1.5;
-  const tp1R = regime === 'RANGING' ? 1.6 : regime === 'VOLATILE' ? 1.8 : 2.0;
+  // Minimum 1:2 reward:risk on the first target (user risk-management rule).
+  const tp1R = 2.0;
   const tp2R = regime === 'TRENDING' ? 3.5 : regime === 'VOLATILE' ? 3.0 : 2.5;
 
   const entryMid = price;
@@ -1473,6 +1730,10 @@ interface FullAnalysis {
   mtf: MtfCell[];
   /** Timestamp (ms) when the current candle closes. */
   nextCandleAt: number;
+  /** Fundamental pillar: news blackout + currency strength. */
+  fundamental: FundamentalInfo;
+  /** Sentiment pillar: crypto Fear & Greed + risk-on/off gauge. */
+  sentiment: SentimentInfo;
 }
 
 const analysisCache = new Map<string, { analysis: FullAnalysis; at: number }>();
@@ -1709,17 +1970,22 @@ async function buildMtfMatrix(asset: AnalysisAsset, tfKey: string, currentCandle
 }
 
 async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAnalysis> {
-  // Fetch the traded timeframe and the higher timeframe in parallel.
-  const [{ candles: allCandles, dataSource, note }, htf] = await Promise.all([
+  // Fetch candles, the higher timeframe, the economic calendar and (for crypto)
+  // the Fear & Greed index in parallel. Calendar/F&G are cached hard and fail
+  // gracefully so they never block or blow the Twelve Data credit budget.
+  const [{ candles: allCandles, dataSource, note }, htf, events, fng] = await Promise.all([
     fetchCandles(asset, tfKey),
     readHigherTimeframe(asset, tfKey),
+    getEconomicCalendar(),
+    asset.category === 'crypto' ? getFearGreed() : Promise.resolve(null),
   ]);
   // Grade earlier signals of this asset/timeframe against the new candles.
   evaluateOutcomes(asset, tfKey, allCandles);
   const tfMs = TIMEFRAMES[tfKey]?.ms ?? 3_600_000;
   const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
+  const ctx = buildContext(asset, tfKey, Date.now(), events, fng);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
-  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles);
+  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx);
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
   if (engine === 'gemini') {
     suggestion.factors.unshift({
@@ -1771,6 +2037,8 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
     },
     mtf,
     nextCandleAt,
+    fundamental: ctx.fundamental,
+    sentiment: ctx.sentiment,
   };
   pushHistory(analysis);
   return analysis;

@@ -80,6 +80,7 @@ check('snapshot shape', !!an && typeof an.snapshot.price === 'number' && 'rsi' i
 check('advanced indicators present', !!an && 'stochK' in an.snapshot && 'stochD' in an.snapshot && 'divergence' in an.snapshot && 'donchian' in an.snapshot && 'pivots' in an.snapshot && an.snapshot.pivots && typeof an.snapshot.pivots.p === 'number' && typeof an.snapshot.pivots.r1 === 'number' && typeof an.snapshot.pivots.s1 === 'number');
 check('supertrend + vwap present', !!an && an.snapshot.supertrend && ['UP', 'DOWN'].includes(an.snapshot.supertrend.direction) && typeof an.snapshot.supertrend.value === 'number' && typeof an.snapshot.vwap === 'number');
 check('dataQuality present + fresh simulated feed', !!an && an.snapshot.dataQuality && ['FRESH', 'DELAYED', 'STALE'].includes(an.snapshot.dataQuality.freshness) && an.snapshot.dataQuality.freshness === 'FRESH' && typeof an.snapshot.dataQuality.lastCandleAt === 'number' && typeof an.snapshot.dataQuality.ageMinutes === 'number' && typeof an.snapshot.dataQuality.gaps === 'number' && typeof an.snapshot.dataQuality.spike === 'boolean' && typeof an.snapshot.dataQuality.marketClosed === 'boolean', JSON.stringify(an?.snapshot?.dataQuality));
+check('fundamental + sentiment pillars present', !!an && an.fundamental && an.fundamental.newsBlackout && typeof an.fundamental.newsBlackout.active === 'boolean' && 'currencyStrength' in an.fundamental && an.sentiment && 'fearGreed' in an.sentiment && 'risk' in an.sentiment, JSON.stringify({ f: an?.fundamental, s: an?.sentiment }));
 check('setup checklist + plain summary', !!an && Array.isArray(an.suggestion.checks) && an.suggestion.checks.length === 6 && an.suggestion.checks.every(c => typeof c.ok === 'boolean' && typeof c.labelBn === 'string') && typeof an.suggestion.plainBn === 'string' && an.suggestion.plainBn.length > 10 && typeof an.suggestion.plainEn === 'string');
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
@@ -224,6 +225,7 @@ try {
     const ndq = ns.dataQuality, pdq = ps.dataQuality;
     check('dataQuality freshness matches Node', ndq && pdq && ndq.freshness === pdq.freshness, `${ndq?.freshness} vs ${pdq?.freshness}`);
     check('dataQuality gaps/spike/closed match Node', ndq && pdq && ndq.gaps === pdq.gaps && ndq.spike === pdq.spike && ndq.marketClosed === pdq.marketClosed, `${JSON.stringify(ndq)} vs ${JSON.stringify(pdq)}`);
+    check('fundamental newsBlackout matches Node', nodeRes2.analysis.fundamental?.newsBlackout?.active === phpRes.json.analysis.fundamental?.newsBlackout?.active, `${nodeRes2.analysis.fundamental?.newsBlackout?.active} vs ${phpRes.json.analysis.fundamental?.newsBlackout?.active}`);
     const nsg = nodeRes2.analysis.suggestion, psg = phpRes.json.analysis.suggestion;
     check('setup checklist matches Node', Array.isArray(nsg.checks) && Array.isArray(psg.checks) && nsg.checks.length === psg.checks.length && nsg.checks.every((c, i) => c.id === psg.checks[i].id && c.ok === psg.checks[i].ok), `${JSON.stringify(nsg.checks?.map(c=>c.id+':'+c.ok))} vs ${JSON.stringify(psg.checks?.map(c=>c.id+':'+c.ok))}`);
     check('plainBn matches Node', nsg.plainBn === psg.plainBn, `${nsg.plainBn} vs ${psg.plainBn}`);
@@ -332,6 +334,78 @@ $raise = $good; $raise['confidence'] = 'high';
 $resRaise = tb_gemini_refine($asset, '1h', $snap, $sim, $fb, 'fake-key', $mkFake($raise));
 $out['refine_raise_clamped'] = $resRaise['suggestion']['confidence'] === $fb['confidence'];
 
+// 6) Economic calendar parse + news blackout + NFP fallback
+$ffRaw = [
+  ['title' => 'US CPI', 'country' => 'USD', 'date' => '2026-12-02T13:30:00+00:00', 'impact' => 'High'],
+  ['title' => 'ECB Rate', 'country' => 'EUR', 'date' => '2026-12-03T13:15:00+00:00', 'impact' => 'High'],
+  ['title' => 'Minor', 'country' => 'USD', 'date' => '2026-12-02T15:00:00+00:00', 'impact' => 'Low'],
+];
+$ev = tb_parse_calendar_events($ffRaw);
+$out['cal_count'] = count($ev);
+$out['cal_high_usd'] = $ev[0]['impact'] === 'HIGH' && $ev[0]['currency'] === 'USD';
+$nb = tb_news_blackout(['USD'], strtotime('2026-12-02T13:20:00+00:00') * 1000, $ev);
+$out['nb_active'] = $nb['active'];
+$out['nb_title'] = $nb['title'];
+$nb2 = tb_news_blackout(['USD'], strtotime('2026-12-02T11:00:00+00:00') * 1000, $ev);
+$out['nb_inactive'] = $nb2['active'];
+$nfpTime = tb_nfp_time_this_month(strtotime('2026-12-01T00:00:00+00:00') * 1000);
+$nb3 = tb_news_blackout(['USD'], $nfpTime - 10 * 60000, []);
+$out['nfp_fallback'] = $nb3['active'] && $nb3['source'] === 'nfp-rule';
+$out['nfp_is_friday'] = gmdate('w', (int) floor($nfpTime / 1000)) === '5';
+$out['nfp_is_1330'] = gmdate('Hi', (int) floor($nfpTime / 1000)) === '1330';
+$out['asset_ccy_crypto'] = tb_asset_currencies(['category' => 'crypto', 'id' => 'btc-usdt']);
+$out['asset_ccy_forex'] = tb_asset_currencies(['category' => 'forex', 'id' => 'eur-usd']);
+
+// 7) News guard forces NEUTRAL via context
+$ctxNews = ['fundamental' => ['newsBlackout' => ['active' => true, 'title' => 'Test CPI', 'currency' => 'USD', 'minutesUntil' => 10, 'source' => 'calendar'], 'currencyStrength' => null], 'sentiment' => ['fearGreed' => null, 'risk' => null]];
+$sgNews = tb_rule_suggestion($asset, $snap, $sim, $ctxNews);
+$out['news_guard_signal'] = $sgNews['signal'];
+$out['news_guard_conf'] = $sgNews['confidence'];
+
+// 8) Fear & Greed contrarian factor for crypto
+$btc = null; foreach ($assets as $x) { if ($x['id'] === 'btc-usdt') $btc = $x; }
+$bc = tb_simulate_candles($btc, '1h');
+$bsn = tb_build_snapshot($bc, $btc['precision']);
+$ctxFng = ['fundamental' => ['newsBlackout' => ['active' => false, 'title' => null, 'currency' => null, 'minutesUntil' => null, 'source' => null], 'currencyStrength' => null], 'sentiment' => ['fearGreed' => ['value' => 15, 'label' => 'Extreme Fear'], 'risk' => null]];
+$bsg = tb_rule_suggestion($btc, $bsn, $bc, $ctxFng);
+$hasFngBuy = false;
+foreach ($bsg['factors'] as $f) { if (strpos($f['labelEn'], 'Fear & Greed 15') !== false && $f['side'] === 'BUY') $hasFngBuy = true; }
+$out['fng_factor'] = $hasFngBuy;
+
+// 9) Risk sentiment + currency strength (synthetic series)
+$mkSeries = function ($start, $end) { $cs = []; for ($i = 0; $i < 30; $i++) { $p = $start + ($end - $start) * ($i / 29); $cs[] = ['time' => $i * 3600000, 'open' => $p, 'high' => $p * 1.001, 'low' => $p * 0.999, 'close' => $p, 'volume' => 100]; } return $cs; };
+$ron = tb_compute_risk_sentiment($mkSeries(100, 102), $mkSeries(150, 152), $mkSeries(2000, 1980));
+$out['risk_on'] = $ron['label'];
+$roff = tb_compute_risk_sentiment($mkSeries(100, 98), $mkSeries(150, 148), $mkSeries(2000, 2020));
+$out['risk_off'] = $roff['label'];
+$out['risk_null'] = tb_compute_risk_sentiment(null, null, null);
+$pairs = [
+  ['id' => 'eur-usd', 'candles' => $mkSeries(1.0, 1.02)],
+  ['id' => 'gbp-usd', 'candles' => $mkSeries(1.2, 1.23)],
+  ['id' => 'usd-jpy', 'candles' => $mkSeries(150, 148)],
+  ['id' => 'aud-usd', 'candles' => $mkSeries(0.65, 0.66)],
+  ['id' => 'usd-cad', 'candles' => $mkSeries(1.35, 1.33)],
+  ['id' => 'nzd-usd', 'candles' => $mkSeries(0.60, 0.61)],
+];
+$meter = tb_compute_currency_strength($pairs);
+$out['strength_usd_weak'] = $meter !== null && $meter['USD'] < 0;
+$out['strength_eur_strong'] = $meter !== null && $meter['EUR'] > 0;
+$out['strength_null_few'] = tb_compute_currency_strength(array_slice($pairs, 0, 3));
+
+// 10) Minimum 1:2 reward:risk on every trade signal
+$rrOk = true; $rrFound = false;
+foreach (['btc-usdt', 'eth-usdt', 'eur-usd', 'gbp-usd', 'xau-usd'] as $id) {
+  foreach (['15m', '1h', '4h'] as $tf) {
+    $a = null; foreach ($assets as $x) { if ($x['id'] === $id) $a = $x; }
+    $c = tb_simulate_candles($a, $tf);
+    $sn = tb_build_snapshot($c, $a['precision']);
+    $sg = tb_rule_suggestion($a, $sn, $c);
+    if ($sg['signal'] !== 'NEUTRAL') { $rrFound = true; if ($sg['riskReward'] < 2.0) $rrOk = false; }
+  }
+}
+$out['rr_min2'] = $rrOk;
+$out['rr_found'] = $rrFound;
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -347,6 +421,15 @@ echo json_encode($out);
   check('refine: good AI kept, levels/score stay rule-engine', u.refine_good_engine === 'gemini' && u.refine_levels_from_rules === true, `${u.refine_good_engine} levels=${u.refine_levels_from_rules}`);
   check('refine: hallucinated numbers fall back to rules', u.refine_halluc_engine === 'rules', u.refine_halluc_engine);
   check('refine: AI can lower confidence but never raise it', u.refine_lower_conf === 'low' && u.refine_raise_clamped === true, `lower=${u.refine_lower_conf} clamped=${u.refine_raise_clamped}`);
+  check('calendar parse: 3 events, HIGH USD normalized', u.cal_count === 3 && u.cal_high_usd === true, JSON.stringify({ n: u.cal_count, h: u.cal_high_usd }));
+  check('news blackout: active in window, inactive outside', u.nb_active === true && u.nb_title === 'US CPI' && u.nb_inactive === false, JSON.stringify({ a: u.nb_active, t: u.nb_title, i: u.nb_inactive }));
+  check('NFP fallback: first Friday 13:30 UTC, activates window', u.nfp_fallback === true && u.nfp_is_friday === true && u.nfp_is_1330 === true, JSON.stringify({ f: u.nfp_fallback, fri: u.nfp_is_friday, t: u.nfp_is_1330 }));
+  check('asset currencies: crypto→USD, forex→both', JSON.stringify(u.asset_ccy_crypto) === '["USD"]' && JSON.stringify(u.asset_ccy_forex) === '["EUR","USD"]', JSON.stringify(u.asset_ccy_forex));
+  check('news guard forces NEUTRAL + low', u.news_guard_signal === 'NEUTRAL' && u.news_guard_conf === 'low', `${u.news_guard_signal}/${u.news_guard_conf}`);
+  check('Fear & Greed extreme fear adds contrarian BUY factor', u.fng_factor === true, String(u.fng_factor));
+  check('risk sentiment: RISK_ON / RISK_OFF / null', u.risk_on === 'RISK_ON' && u.risk_off === 'RISK_OFF' && u.risk_null === null, `${u.risk_on}/${u.risk_off}/${u.risk_null}`);
+  check('currency strength: USD weak, EUR strong, <6 pairs null', u.strength_usd_weak === true && u.strength_eur_strong === true && u.strength_null_few === null, JSON.stringify({ usd: u.strength_usd_weak, eur: u.strength_eur_strong, few: u.strength_null_few }));
+  check('every trade signal carries >= 1:2 reward:risk', u.rr_min2 === true && u.rr_found === true, `min2=${u.rr_min2} found=${u.rr_found}`);
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }

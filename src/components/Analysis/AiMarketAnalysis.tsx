@@ -335,6 +335,132 @@ const IndicatorGlossary: React.FC<{ isBn: boolean }> = ({ isBn }) => {
 };
 
 /** Cumulative-R equity sparkline for the performance scorecard. */
+/** The 3-pillar confluence: Technical + Fundamental + Sentiment at a glance. */
+const ThreePillarPanel: React.FC<{ analysis: FullAnalysis; isBn: boolean }> = ({ analysis, isBn }) => {
+  const sug = analysis.suggestion;
+  const fund = analysis.fundamental;
+  const sent = analysis.sentiment;
+  const dir = sug.signal;
+  const okCount = sug.checks.filter((c) => c.ok).length;
+  const sideOf = (pred: (f: SignalFactor) => boolean) => {
+    const f = sug.factors.find(pred);
+    return f ? f.side : null;
+  };
+  const strengthSide = sideOf((f) => f.labelEn.includes('stronger across pairs'));
+  const riskSide = sideOf((f) => f.labelEn.startsWith('Risk sentiment'));
+  const fngSide = sideOf((f) => f.labelEn.startsWith('Crypto Fear & Greed'));
+  const align = (side: string | null): 'ALIGNED' | 'CONFLICT' | 'NEUTRAL' =>
+    side == null || dir === 'NEUTRAL' ? 'NEUTRAL' : side === dir ? 'ALIGNED' : 'CONFLICT';
+  const techState = dir === 'NEUTRAL' ? 'WAIT' : okCount >= 4 ? 'ALIGNED' : 'MIXED';
+  const fundState = fund?.newsBlackout.active ? 'BLOCKED' : align(strengthSide);
+  const sentState = align(fngSide ?? riskSide);
+
+  const stateStyle: Record<string, string> = {
+    ALIGNED: 'bg-[#16301f] border-[#2a5236] text-[#6cc796]',
+    CONFLICT: 'bg-[#361a20] border-[#5c2a34] text-[#e88290]',
+    BLOCKED: 'bg-[#361a20] border-[#5c2a34] text-[#e88290]',
+    MIXED: 'bg-[#332810] border-[#5c4a20] text-[#e0b050]',
+    WAIT: 'bg-[#332810] border-[#5c4a20] text-[#e0b050]',
+    NEUTRAL: 'bg-slate-800 border-slate-700 text-slate-400',
+  };
+  const stateLabel = (s: string) =>
+    isBn
+      ? s === 'ALIGNED' ? 'পক্ষে' : s === 'CONFLICT' ? 'বিপরীত' : s === 'BLOCKED' ? 'বন্ধ' : s === 'WAIT' ? 'অপেক্ষা' : s === 'MIXED' ? 'মিশ্র' : 'নিরপেক্ষ'
+      : s === 'ALIGNED' ? 'Aligned' : s === 'CONFLICT' ? 'Conflict' : s === 'BLOCKED' ? 'Blocked' : s === 'WAIT' ? 'Wait' : s === 'MIXED' ? 'Mixed' : 'Neutral';
+
+  const pillars = [
+    { Icon: Activity, label: isBn ? 'টেকনিক্যাল' : 'Technical', state: techState, sub: `${okCount}/6` },
+    { Icon: Globe2, label: isBn ? 'ফান্ডামেন্টাল' : 'Fundamental', state: fundState, sub: fund?.newsBlackout.active ? (isBn ? 'খবর' : 'News') : fund?.currencyStrength ? (isBn ? 'শক্তি' : 'Strength') : '—' },
+    { Icon: Gauge, label: isBn ? 'সেন্টিমেন্ট' : 'Sentiment', state: sentState, sub: sent?.fearGreed ? 'F&G' : sent?.risk ? (isBn ? 'রিস্ক' : 'Risk') : '—' },
+  ];
+
+  const cs = fund?.currencyStrength;
+  const risk = sent?.risk;
+  const fng = sent?.fearGreed;
+
+  return (
+    <div className="rounded-lg border border-slate-700 bg-slate-900/50 px-3 py-2.5">
+      <div className="text-[10px] font-extrabold text-slate-300 flex items-center gap-1 mb-1.5">
+        <Layers className="w-3 h-3" /> {isBn ? 'ত্রি-স্তম্ভ বিশ্লেষণ' : 'Three-pillar analysis'}
+      </div>
+      <div className="grid grid-cols-3 gap-1.5">
+        {pillars.map((p) => (
+          <div key={p.label} className={`rounded-md border px-2 py-1.5 text-center ${stateStyle[p.state]}`}>
+            <p.Icon className="w-3.5 h-3.5 mx-auto mb-0.5" />
+            <div className="text-[9px] font-bold leading-tight">{p.label}</div>
+            <div className="text-[9px] font-extrabold">{stateLabel(p.state)}</div>
+            <div className="text-[8px] font-mono opacity-70">{p.sub}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Sentiment detail */}
+      {fng && (
+        <div className="mt-2 flex items-center justify-between text-[10px]">
+          <span className="text-slate-400">{isBn ? 'ক্রিপ্টো ফিয়ার অ্যান্ড গ্রিড' : 'Crypto Fear & Greed'}</span>
+          <span className={`font-mono font-bold ${fng.value <= 25 ? 'text-[#6cc796]' : fng.value >= 75 ? 'text-[#e88290]' : 'text-[#e0b050]'}`}>
+            {fng.value} · {fng.label}
+          </span>
+        </div>
+      )}
+      {risk && (
+        <div className="mt-2 flex items-center justify-between text-[10px]">
+          <span className="text-slate-400">{isBn ? 'রিস্ক সেন্টিমেন্ট (প্রক্সি)' : 'Risk sentiment (proxy)'}</span>
+          <span className={`font-mono font-bold ${risk.label === 'RISK_ON' ? 'text-[#6cc796]' : risk.label === 'RISK_OFF' ? 'text-[#e88290]' : 'text-[#e0b050]'}`}>
+            {risk.score > 0 ? '+' : ''}{risk.score} · {risk.label}
+          </span>
+        </div>
+      )}
+
+      {/* Currency strength meter */}
+      {cs && cs.base != null && cs.quote != null && (
+        <div className="mt-2">
+          <div className="flex items-center justify-between text-[10px] mb-1">
+            <span className="text-slate-400">{isBn ? 'কারেন্সি শক্তি' : 'Currency strength'}</span>
+            <span className="font-mono text-slate-500">{isBn ? `${cs.pairsUsed} পেয়ার` : `${cs.pairsUsed} pairs`}</span>
+          </div>
+          <div className="flex items-center gap-2 text-[10px] font-mono">
+            <span className="w-10 text-right text-slate-300">{analysis.asset.id.split('-')[0].toUpperCase()}</span>
+            <div className="flex-1 h-2 rounded bg-slate-800 overflow-hidden">
+              <div className={`h-full ${cs.base >= cs.quote ? 'bg-[#3fa06a]' : 'bg-[#d16070]'}`} style={{ width: `${Math.min(100, Math.max(6, 50 + (cs.base - cs.quote) * 40))}%` }} />
+            </div>
+            <span className="w-10 text-slate-300">{analysis.asset.id.split('-')[1].toUpperCase()}</span>
+          </div>
+          <div className="flex justify-between text-[8px] text-slate-500 mt-0.5 font-mono">
+            <span>{isBn ? 'র‍্যাঙ্ক' : 'rank'} {cs.baseRank ?? '—'}</span>
+            <span>{isBn ? 'র‍্যাঙ্ক' : 'rank'} {cs.quoteRank ?? '—'}</span>
+          </div>
+        </div>
+      )}
+
+      <p className="text-[8px] text-slate-500 mt-1.5 leading-relaxed">
+        {fng
+          ? isBn ? 'ফিয়ার অ্যান্ড গ্রিড সূত্র: alternative.me · কন্ট্রারিয়ান ইঙ্গিত, নিশ্চয়তা নয়।' : 'Fear & Greed source: alternative.me · a contrarian hint, not a guarantee.'
+          : isBn ? 'রিস্ক ও শক্তি মিটার ক্যাশে থাকা দাম থেকে গণনা করা প্রক্সি — COT রিপোর্ট নয়।' : 'Risk & strength meters are price-based proxies from cached data — not a COT report.'}
+      </p>
+    </div>
+  );
+};
+
+/** Trading psychology reminder — discipline beats prediction. */
+const DisciplineCard: React.FC<{ isBn: boolean }> = ({ isBn }) => (
+  <div className="rounded-lg border border-[#2a5250] bg-[#16302f] px-3 py-2.5">
+    <div className="text-[10px] font-extrabold text-[#6fc9d3] flex items-center gap-1 mb-1">
+      <ClipboardList className="w-3 h-3" /> {isBn ? 'ট্রেডিং সাইকোলজি ও পরিকল্পনা' : 'Trading psychology & plan'}
+    </div>
+    <ul className="text-[10px] leading-relaxed text-[#ddd5c6] list-disc pl-4 space-y-0.5">
+      <li>{isBn ? 'প্রতিটি ট্রেডের আগে প্ল্যান লিখুন — এন্ট্রি, স্টপ-লস, টার্গেট আগে থেকেই ঠিক করুন।' : 'Write a plan before every trade — entry, stop-loss and target decided in advance.'}</li>
+      <li>{isBn ? 'লস পুষিয়ে নিতে তাড়াহুড়ো করে ট্রেড (রিভেঞ্জ ট্রেড) করবেন না।' : 'Never revenge-trade to recover a loss.'}</li>
+      <li>{isBn ? 'লোভ ও ভয় নিয়ন্ত্রণে রাখুন — সিগন্যাল NEUTRAL হলে অপেক্ষা করাই ভালো ট্রেড।' : 'Control greed and fear — when the signal is NEUTRAL, waiting is the better trade.'}</li>
+      <li>
+        {isBn ? 'প্রতিটি ট্রেড জার্নালে লিপিবদ্ধ করুন — ' : 'Log every trade in your journal — '}
+        <a href="/simulator" className="text-[#6fc9d3] underline font-bold">{isBn ? 'পেপার ট্রেডিং জার্নাল' : 'Paper Trading Journal'}</a>
+        {isBn ? ' এ ভুল চেনা যায়।' : ' helps you spot your mistakes.'}
+      </li>
+    </ul>
+  </div>
+);
+
 const EquitySparkline: React.FC<{ curve: number[] }> = ({ curve }) => {
   if (curve.length < 2) return null;
   const w = 260;
@@ -1208,6 +1334,33 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 </div>
               )}
 
+              {/* High-impact news blackout — stand aside around economic releases */}
+              {detail.fundamental?.newsBlackout.active && (
+                <div className="rounded-lg border border-[#5c2a34] bg-[#361a20] px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 text-[#e88290]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    <b>{isBn ? 'বড় খবরের উইন্ডো — এখন ট্রেড নয়।' : 'High-impact news window — no new trades now.'}</b>{' '}
+                    {detail.fundamental.newsBlackout.title}
+                    {detail.fundamental.newsBlackout.minutesUntil != null && (
+                      <span className="font-mono">
+                        {' '}({detail.fundamental.newsBlackout.minutesUntil >= 0
+                          ? isBn ? `${detail.fundamental.newsBlackout.minutesUntil} মিনিট পরে` : `in ${detail.fundamental.newsBlackout.minutesUntil} min`
+                          : isBn ? `${Math.abs(detail.fundamental.newsBlackout.minutesUntil)} মিনিট আগে প্রকাশিত` : `released ${Math.abs(detail.fundamental.newsBlackout.minutesUntil)} min ago`})
+                      </span>
+                    )}
+                    {'. '}
+                    {isBn
+                      ? 'খবরের পর প্রথম ক্যান্ডেল ক্লোজ হওয়া পর্যন্ত অপেক্ষা করুন — স্প্রেড ও অস্থিরতা তখন বেশি থাকে।'
+                      : 'Wait for the first candle to close after the release — spreads and volatility are elevated.'}
+                    {detail.fundamental.newsBlackout.source === 'nfp-rule' && (
+                      <span className="block text-[9px] text-slate-500 mt-0.5">
+                        {isBn ? '(নির্ধারিত NFP সময়সূচি অনুযায়ী — লাইভ ক্যালেন্ডার পাওয়া যায়নি)' : '(from the scheduled NFP rule — live calendar unavailable)'}
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
+
               {/* Data-quality warning — honesty first: closed market, stale feed, bad tick */}
               {snap?.dataQuality && (snap.dataQuality.marketClosed || snap.dataQuality.freshness !== 'FRESH' || snap.dataQuality.spike) && (
                 <div
@@ -1410,6 +1563,14 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   </p>
                 </div>
               )}
+
+              {/* Three-pillar confluence + sentiment/strength detail */}
+              {detail.fundamental && detail.sentiment && (
+                <ThreePillarPanel analysis={detail} isBn={isBn} />
+              )}
+
+              {/* Trading psychology & discipline */}
+              <DisciplineCard isBn={isBn} />
 
               {/* Indicator chips */}
               {snap && (

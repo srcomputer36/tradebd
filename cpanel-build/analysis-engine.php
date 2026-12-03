@@ -526,6 +526,160 @@ function tb_assess_data_quality($candles, $tfMs, $category, $now) {
     ];
 }
 
+/* ------------------------------------------------------------------ */
+/* Fundamental + sentiment layer (3-pillar framework) — 1:1 Node port  */
+/* ------------------------------------------------------------------ */
+
+/** Currencies whose high-impact news can move this asset. */
+function tb_asset_currencies($asset) {
+    if ($asset['category'] === 'crypto') return ['USD'];
+    return array_map('strtoupper', explode('-', $asset['id']));
+}
+
+/** First Friday of the current UTC month at 13:30 UTC (US NFP release). */
+function tb_nfp_time_this_month($now) {
+    $sec = (int) floor($now / 1000);
+    $y = (int) gmdate('Y', $sec);
+    $m = (int) gmdate('n', $sec);
+    $first = gmmktime(13, 30, 0, $m, 1, $y) * 1000;
+    $dow = (int) gmdate('w', (int) floor($first / 1000));
+    return $first + ((5 - $dow + 7) % 7) * 86400000;
+}
+
+/** Normalize the ForexFactory weekly JSON export into HIGH/MEDIUM/LOW events. */
+function tb_parse_calendar_events($raw) {
+    if (!is_array($raw)) return [];
+    $out = [];
+    foreach ($raw as $e) {
+        if (!is_array($e)) continue;
+        $time = isset($e['date']) ? strtotime($e['date']) : false;
+        $currency = isset($e['country']) ? strtoupper($e['country']) : '';
+        if ($time === false || $currency === '') continue;
+        $imp = isset($e['impact']) ? strtoupper($e['impact']) : '';
+        $out[] = [
+            'title' => isset($e['title']) ? $e['title'] : '',
+            'currency' => $currency,
+            'time' => $time * 1000,
+            'impact' => $imp === 'HIGH' ? 'HIGH' : ($imp === 'MEDIUM' ? 'MEDIUM' : 'LOW'),
+        ];
+    }
+    return $out;
+}
+
+/** News blackout: HIGH-impact event within 30 min before / 15 min after release. */
+function tb_news_blackout($currencies, $now, $events) {
+    foreach ($events as $e) {
+        if ($e['impact'] !== 'HIGH' || !in_array($e['currency'], $currencies, true)) continue;
+        $diffMin = ($e['time'] - $now) / 60000;
+        if ($diffMin <= 30 && $diffMin >= -15) {
+            return ['active' => true, 'title' => $e['title'], 'currency' => $e['currency'], 'minutesUntil' => (int) round($diffMin), 'source' => 'calendar'];
+        }
+    }
+    if (in_array('USD', $currencies, true)) {
+        $diffMin = (tb_nfp_time_this_month($now) - $now) / 60000;
+        if ($diffMin <= 30 && $diffMin >= -15) {
+            return ['active' => true, 'title' => 'US Non-Farm Payrolls (NFP)', 'currency' => 'USD', 'minutesUntil' => (int) round($diffMin), 'source' => 'nfp-rule'];
+        }
+    }
+    return ['active' => false, 'title' => null, 'currency' => null, 'minutesUntil' => null, 'source' => null];
+}
+
+/** 24-candle percent change of a series (null if too short). */
+function tb_series_change_pct($candles) {
+    if (!$candles || count($candles) < 25) return null;
+    $n = count($candles);
+    $prev = $candles[$n - 25]['close'];
+    return $prev > 0 ? (($candles[$n - 1]['close'] - $prev) / $prev) * 100 : null;
+}
+
+/** Risk-on/risk-off gauge from AUD/JPY, USD/JPY and gold (price-based proxy). */
+function tb_compute_risk_sentiment($audjpy, $usdjpy, $xau) {
+    $dead = 0.15;
+    $votes = [];
+    $a = tb_series_change_pct($audjpy);
+    $u = tb_series_change_pct($usdjpy);
+    $g = tb_series_change_pct($xau);
+    if ($a !== null) $votes[] = $a > $dead ? 1 : ($a < -$dead ? -1 : 0);
+    if ($u !== null) $votes[] = $u > $dead ? 1 : ($u < -$dead ? -1 : 0);
+    if ($g !== null) $votes[] = $g > $dead ? -1 : ($g < -$dead ? 1 : 0);
+    if (count($votes) < 2) return null;
+    $score = (int) round(array_sum($votes) / count($votes) * 100);
+    $label = $score >= 34 ? 'RISK_ON' : ($score <= -34 ? 'RISK_OFF' : 'MIXED');
+    return ['score' => $score, 'label' => $label];
+}
+
+/** Average 24-candle strength of each major currency across cached pairs. */
+function tb_compute_currency_strength($pairs) {
+    $known = ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'];
+    $sums = [];
+    $counts = [];
+    $used = 0;
+    foreach ($pairs as $p) {
+        $chg = tb_series_change_pct($p['candles']);
+        if ($chg === null) continue;
+        $parts = array_map('strtoupper', explode('-', $p['id']));
+        $b = $parts[0];
+        $q = $parts[1];
+        if (!in_array($b, $known, true) || !in_array($q, $known, true)) continue;
+        $sums[$b] = (isset($sums[$b]) ? $sums[$b] : 0) + $chg;
+        $counts[$b] = (isset($counts[$b]) ? $counts[$b] : 0) + 1;
+        $sums[$q] = (isset($sums[$q]) ? $sums[$q] : 0) - $chg;
+        $counts[$q] = (isset($counts[$q]) ? $counts[$q] : 0) + 1;
+        $used++;
+    }
+    if ($used < 6) return null;
+    $out = [];
+    foreach ($sums as $c => $s) $out[$c] = $s / $counts[$c];
+    return $out;
+}
+
+/** Build the fundamental + sentiment context for an asset from cached data. */
+function tb_build_context($asset, $tfKey, $now, $events, $fng, $cacheFile) {
+    $currencies = tb_asset_currencies($asset);
+    $nb = tb_news_blackout($currencies, $now, $events);
+    $strength = null;
+    $risk = null;
+    if ($asset['category'] !== 'crypto') {
+        $assets = tb_assets();
+        $byId = function ($id) use ($assets) { foreach ($assets as $a) { if ($a['id'] === $id) return $a; } return null; };
+        $cached = function ($id) use ($byId, $tfKey, $cacheFile) { $a = $byId($id); return $a ? tb_cached_candles_only($a, $tfKey, $cacheFile) : null; };
+        $risk = tb_compute_risk_sentiment($cached('aud-jpy'), $cached('usd-jpy'), $cached('xau-usd'));
+        $known = ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'];
+        $forexPairs = [];
+        foreach ($assets as $a) {
+            if ($a['category'] !== 'forex') continue;
+            $parts = array_map('strtoupper', explode('-', $a['id']));
+            if (count(array_intersect($parts, $known)) === count($parts)) $forexPairs[] = $a;
+        }
+        $pairs = [];
+        $pairsUsed = 0;
+        foreach ($forexPairs as $a) {
+            $c = tb_cached_candles_only($a, $tfKey, $cacheFile);
+            $pairs[] = ['id' => $a['id'], 'candles' => $c];
+            if ($c) $pairsUsed++;
+        }
+        $meter = tb_compute_currency_strength($pairs);
+        if ($meter) {
+            $parts = array_map('strtoupper', explode('-', $asset['id']));
+            $b = $parts[0];
+            $q = $parts[1];
+            arsort($meter);
+            $ranked = array_keys($meter);
+            $strength = [
+                'base' => isset($meter[$b]) ? tb_num($meter[$b], 3) : null,
+                'quote' => isset($meter[$q]) ? tb_num($meter[$q], 3) : null,
+                'baseRank' => isset($meter[$b]) ? array_search($b, $ranked) + 1 : null,
+                'quoteRank' => isset($meter[$q]) ? array_search($q, $ranked) + 1 : null,
+                'pairsUsed' => $pairsUsed,
+            ];
+        }
+    }
+    return [
+        'fundamental' => ['newsBlackout' => $nb, 'currencyStrength' => $strength],
+        'sentiment' => ['fearGreed' => $asset['category'] === 'crypto' ? $fng : null, 'risk' => $risk],
+    ];
+}
+
 function tb_simulate_candles($asset, $tfKey) {
     $tfs = tb_timeframes();
     $tf = $tfs[$tfKey];
@@ -803,8 +957,8 @@ function tb_management_plan($signal, $regime, $slBasis) {
         ? 'স্টপ নিকটতম স্ট্রাকচার লেভেল (সাপোর্ট/রেজিস্ট্যান্স)-এর ঠিক বাইরে ATR বাফারসহ রাখা হয়েছে।'
         : 'স্টপ ATR-ভিত্তিক (ভোলাটিলিটি-সমন্বিত)।';
     return [
-        'managementEn' => 'Risk only 1–2% of your account. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. ' . $slEn . ' ' . $regimeEn,
-        'managementBn' => 'একাউন্টের ১–২% এর বেশি রিস্ক নয়। TP1-এ ~৫০% পজিশন বন্ধ করে স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) আনুন। বাকিটা TP2 পর্যন্ত চালান। স্টপ-লস কখনো বাড়াবেন না। ' . $slBn . ' ' . $regimeBn,
+        'managementEn' => 'Risk only 1–2% of your account and avoid excessive leverage. Targets carry at least a 1:2 reward:risk. At TP1 close ~50% and move stop-loss to entry (break-even). Let the rest run to TP2. Never widen the stop-loss. Follow your trading plan — never revenge-trade after a loss, and log every trade in your journal. ' . $slEn . ' ' . $regimeEn,
+        'managementBn' => 'একাউন্টের ১–২% এর বেশি রিস্ক নয় এবং অতিরিক্ত লিভারেজ এড়ান। টার্গেটে কমপক্ষে ১:২ রিস্ক-রিওয়ার্ড রাখা হয়েছে। TP1-এ ~৫০% পজিশন বন্ধ করে স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) আনুন। বাকিটা TP2 পর্যন্ত চালান। স্টপ-লস কখনো বাড়াবেন না। ট্রেডিং প্ল্যান মেনে চলুন — লসের পর তাড়াহুড়ো করে ট্রেড নয়, প্রতিটি ট্রেড জার্নালে লিপিবদ্ধ করুন। ' . $slBn . ' ' . $regimeBn,
     ];
 }
 
@@ -855,7 +1009,7 @@ function tb_build_setup_checks($snap, $dir) {
     return $checks;
 }
 
-function tb_rule_suggestion($asset, $snap, $candles) {
+function tb_rule_suggestion($asset, $snap, $candles, $ctx = null) {
     $price = $snap['price'];
     $rsi = $snap['rsi'];
     $macdHist = $snap['macdHist'];
@@ -1003,6 +1157,37 @@ function tb_rule_suggestion($asset, $snap, $candles) {
     $qualityBn = $session['quality'] === 'HIGH' ? 'উচ্চ' : ($session['quality'] === 'MEDIUM' ? 'মাঝারি' : 'কম');
     $addFactor('NEUTRAL', 0, 'Session: ' . $session['nameEn'] . ' — liquidity ' . $session['quality'], 'সেশন: ' . $session['nameBn'] . ' — লিকুইডিটি ' . $qualityBn);
 
+    // --- Fundamental + sentiment confluence (the 3-pillar framework) ---
+    $fund = $ctx !== null && isset($ctx['fundamental']) ? $ctx['fundamental'] : null;
+    $sent = $ctx !== null && isset($ctx['sentiment']) ? $ctx['sentiment'] : null;
+
+    // Crypto Fear & Greed — contrarian sentiment gauge (source: alternative.me).
+    if ($sent && isset($sent['fearGreed']) && $sent['fearGreed'] && $asset['category'] === 'crypto') {
+        $v = $sent['fearGreed']['value'];
+        if ($v <= 25) $addFactor('BUY', 1, 'Crypto Fear & Greed ' . $v . ' (extreme fear) — contrarian opportunity zone', 'ক্রিপ্টো ফিয়ার অ্যান্ড গ্রিড ' . $v . ' (চরম ভয়) — কন্ট্রারিয়ান সুযোগের অঞ্চল');
+        elseif ($v >= 75) $addFactor('SELL', 1, 'Crypto Fear & Greed ' . $v . ' (extreme greed) — contrarian caution', 'ক্রিপ্টো ফিয়ার অ্যান্ড গ্রিড ' . $v . ' (চরম লোভ) — কন্ট্রারিয়ান সতর্কতা');
+    }
+
+    // Risk-on/risk-off confluence for forex/metals via currency risk sensitivity.
+    if ($sent && isset($sent['risk']) && $sent['risk'] && $sent['risk']['label'] !== 'MIXED' && $asset['category'] !== 'crypto') {
+        $riskOnSens = ['AUD' => 2, 'NZD' => 2, 'CAD' => 1, 'EUR' => 1, 'GBP' => 1, 'USD' => -1, 'JPY' => -2, 'CHF' => -2, 'XAU' => -2, 'XAG' => -2];
+        $parts = array_map('strtoupper', explode('-', $asset['id']));
+        $sens = (isset($riskOnSens[$parts[0]]) ? $riskOnSens[$parts[0]] : 0) - (isset($riskOnSens[$parts[1]]) ? $riskOnSens[$parts[1]] : 0);
+        if ($sens !== 0) {
+            $riskOn = $sent['risk']['label'] === 'RISK_ON';
+            $favorsBuy = $riskOn ? $sens > 0 : $sens < 0;
+            $side = $favorsBuy ? 'BUY' : 'SELL';
+            $addFactor($side, 1, 'Risk sentiment is ' . ($riskOn ? 'RISK-ON' : 'RISK-OFF') . ' — supports ' . $side . ' on ' . $asset['symbol'], 'রিস্ক সেন্টিমেন্ট ' . ($riskOn ? 'RISK-ON' : 'RISK-OFF') . ' — ' . $asset['symbol'] . '-এ ' . $side . ' সমর্থন করে');
+        }
+    }
+
+    // Currency-strength confluence: trade the stronger currency vs the weaker.
+    $cs = $fund && isset($fund['currencyStrength']) ? $fund['currencyStrength'] : null;
+    if ($cs && $cs['base'] !== null && $cs['quote'] !== null) {
+        if ($cs['base'] - $cs['quote'] >= 0.05) $addFactor('BUY', 1, 'Base currency is stronger across pairs (rank ' . $cs['baseRank'] . ' vs ' . $cs['quoteRank'] . ')', 'বেস কারেন্সি পেয়ারগুলোতে শক্তিশালী (র‍্যাঙ্ক ' . $cs['baseRank'] . ' বনাম ' . $cs['quoteRank'] . ')');
+        elseif ($cs['quote'] - $cs['base'] >= 0.05) $addFactor('SELL', 1, 'Quote currency is stronger across pairs (rank ' . $cs['quoteRank'] . ' vs ' . $cs['baseRank'] . ')', 'কোট কারেন্সি পেয়ারগুলোতে শক্তিশালী (র‍্যাঙ্ক ' . $cs['quoteRank'] . ' বনাম ' . $cs['baseRank'] . ')');
+    }
+
     $net = $buy - $sell;
     $signal = 'NEUTRAL';
     $confidence = 'low';
@@ -1069,6 +1254,14 @@ function tb_rule_suggestion($asset, $snap, $candles) {
         }
     }
 
+    // News blackout guard: stand aside around high-impact economic releases.
+    if ($fund && isset($fund['newsBlackout']) && $fund['newsBlackout']['active']) {
+        $dqBlock = 'news';
+        $signal = 'NEUTRAL';
+        $confidence = 'low';
+        array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'High-impact news window — standing aside until volatility settles', 'labelBn' => 'বড় খবরের উইন্ডো — অস্থিরতা কমলে তবেই ট্রেড, এখন বিরত থাকা হচ্ছে']);
+    }
+
     // Setup-quality checklist (also gates "high" confidence for honesty).
     $checkDir = $signal !== 'NEUTRAL' ? $signal : ($net >= 0 ? 'BUY' : 'SELL');
     $checks = tb_build_setup_checks($snap, $checkDir);
@@ -1084,6 +1277,9 @@ function tb_rule_suggestion($asset, $snap, $candles) {
     } elseif ($dqBlock === 'stale') {
         $plainBn = $asset['symbol'] . '-এর সর্বশেষ দর অনেক পুরনো — ডেটা ফিড আপডেট হচ্ছে না। পুরনো দামে সিগন্যাল ভুল হতে পারে, তাই এখন অপেক্ষা করুন। তাজা ক্যান্ডেল এলে সিগন্যাল নিজে থেকেই আপডেট হবে।';
         $plainEn = 'The latest ' . $asset['symbol'] . ' quote is too old — the data feed is not updating. Signals on stale prices can be wrong, so wait. The signal will refresh automatically when fresh candles arrive.';
+    } elseif ($dqBlock === 'news') {
+        $plainBn = $asset['symbol'] . '-এ এখন বড় অর্থনৈতিক খবরের উইন্ডো চলছে — খবর প্রকাশের সময় দাম হঠাৎ অনেক নড়ে ও স্প্রেড বাড়ে। এখন নতুন ট্রেড না করে খবরের পর প্রথম ক্যান্ডেল ক্লোজ হওয়া পর্যন্ত অপেক্ষা করুন।';
+        $plainEn = $asset['symbol'] . ' is in a high-impact news window — prices swing sharply and spreads widen around releases. Avoid new trades now; wait for the first candle to close after the release.';
     }
 
     $score = max(0, min(100, (int) round(50 + ($net / 10) * 50)));
@@ -1127,7 +1323,8 @@ function tb_rule_suggestion($asset, $snap, $candles) {
     }
 
     $slMult = $regime === 'VOLATILE' ? 2.0 : ($regime === 'RANGING' ? 1.2 : 1.5);
-    $tp1R = $regime === 'RANGING' ? 1.6 : ($regime === 'VOLATILE' ? 1.8 : 2.0);
+    // Minimum 1:2 reward:risk on the first target (user risk-management rule).
+    $tp1R = 2.0;
     $tp2R = $regime === 'TRENDING' ? 3.5 : ($regime === 'VOLATILE' ? 3.0 : 2.5);
 
     $entryMid = $price;

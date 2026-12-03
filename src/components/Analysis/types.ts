@@ -118,6 +118,30 @@ export interface IndicatorSnapshot {
   dataQuality: DataQualityInfo | null;
 }
 
+/** Fundamental pillar: high-impact news blackout + currency-strength meter. */
+export interface FundamentalInfo {
+  newsBlackout: {
+    active: boolean;
+    title: string | null;
+    currency: string | null;
+    minutesUntil: number | null;
+    source: 'calendar' | 'nfp-rule' | null;
+  };
+  currencyStrength: {
+    base: number | null;
+    quote: number | null;
+    baseRank: number | null;
+    quoteRank: number | null;
+    pairsUsed: number;
+  } | null;
+}
+
+/** Sentiment pillar: crypto Fear & Greed + risk-on/off gauge. */
+export interface SentimentInfo {
+  fearGreed: { value: number; label: string } | null;
+  risk: { score: number; label: 'RISK_ON' | 'RISK_OFF' | 'MIXED' } | null;
+}
+
 /** Reliability report for the candle series the signal is computed from. */
 export interface DataQualityInfo {
   freshness: 'FRESH' | 'DELAYED' | 'STALE';
@@ -199,6 +223,8 @@ export interface FullAnalysis {
   series: AnalysisSeries;
   mtf: MtfCell[];
   nextCandleAt: number;
+  fundamental: FundamentalInfo;
+  sentiment: SentimentInfo;
 }
 
 export interface ScanItem {
