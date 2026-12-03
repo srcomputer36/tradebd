@@ -448,6 +448,7 @@ function tb_fetch_candles($asset, $tfKey, $cacheFile) {
         }
     }
 
+    $result['candles'] = tb_sanitize_candles($result['candles']);
     $cache['candles'][$key] = ['result' => $result, 'at' => tb_now_ms()];
     return $result;
 }
@@ -498,7 +499,8 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
         tb_history_save($historyFile, $history);
     }
 
-    $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf);
+    $dataQuality = tb_assess_data_quality($allCandles, $tfMs, $asset['category'], tb_now_ms());
+    $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
     $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles);
     $geminiKey = tb_env('GEMINI_API_KEY');
     $refined = tb_gemini_refine($asset, $tfKey, $snapshot, $allCandles, $fallback, $geminiKey ? $geminiKey : null, 'tb_http_post_json');
@@ -507,8 +509,8 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile) {
     if ($engine === 'gemini') {
         array_unshift($suggestion['factors'], [
             'side' => 'NEUTRAL', 'weight' => 0,
-            'labelEn' => 'Refined by Gemini AI — score kept within ±10 of the rule engine',
-            'labelBn' => 'Gemini AI দ্বারা পরিমার্জিত — স্কোর রুল ইঞ্জিনের ±১০ এর মধ্যে রাখা হয়েছে',
+            'labelEn' => 'Explanation written by Gemini AI and fact-checked against the engine data — all levels & the score come from the rule engine',
+            'labelBn' => 'ব্যাখ্যা Gemini AI-এর লেখা ও ইঞ্জিনের ডেটার সাথে মিলিয়ে যাচাই করা — সব লেভেল ও স্কোর রুল ইঞ্জিন থেকে',
         ]);
     }
 

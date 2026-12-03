@@ -477,6 +477,55 @@ function tb_vwap($candles, $period = 50) {
 /* Simulated market fallback (deterministic, same RNG as Node)         */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Drop malformed bars (bad OHLC relationships, non-positive prices), sort by
+ * time and de-duplicate timestamps so indicators never see corrupt input.
+ * 1:1 port of sanitizeCandles() in server-analysis.ts.
+ */
+function tb_sanitize_candles($candles) {
+    $valid = [];
+    foreach ($candles as $c) {
+        $t = $c['time']; $o = $c['open']; $h = $c['high']; $l = $c['low']; $cl = $c['close'];
+        if (!is_finite((float) $t) || $t <= 0) continue;
+        if (!is_finite((float) $o) || !is_finite((float) $h) || !is_finite((float) $l) || !is_finite((float) $cl)) continue;
+        if ($o <= 0 || $h <= 0 || $l <= 0 || $cl <= 0) continue;
+        if ($h < $l || $h < max($o, $cl) || $l > min($o, $cl)) continue;
+        $valid[(int) $t] = $c; // dedupe by timestamp, keep last occurrence
+    }
+    ksort($valid);
+    return array_values($valid);
+}
+
+/** Assess freshness, gaps, bad-tick spikes and weekend closure of a series. */
+function tb_assess_data_quality($candles, $tfMs, $category, $now) {
+    $n = count($candles);
+    $lastTime = $n ? $candles[$n - 1]['time'] : $now;
+    $ageMs = max(0, $now - $lastTime);
+    $freshness = $ageMs < 1.5 * $tfMs ? 'FRESH' : ($ageMs < 3 * $tfMs ? 'DELAYED' : 'STALE');
+    $recent = array_slice($candles, -120);
+    $gaps = 0;
+    $rn = count($recent);
+    for ($i = 1; $i < $rn; $i++) {
+        if ($recent[$i]['time'] - $recent[$i - 1]['time'] > 1.5 * $tfMs) $gaps++;
+    }
+    $ranges = array_map(function ($c) { return $c['high'] - $c['low']; }, array_slice($candles, -30));
+    sort($ranges);
+    $median = count($ranges) ? $ranges[(int) floor(count($ranges) / 2)] : 0;
+    $lastRange = $n ? $candles[$n - 1]['high'] - $candles[$n - 1]['low'] : 0;
+    $spike = $median > 0 && $lastRange > 6 * $median;
+    $day = (int) gmdate('w', (int) floor($now / 1000));
+    $hour = (int) gmdate('G', (int) floor($now / 1000));
+    $marketClosed = $category !== 'crypto' && ($day === 6 || ($day === 0 && $hour < 21) || ($day === 5 && $hour >= 22));
+    return [
+        'freshness' => $freshness,
+        'lastCandleAt' => $lastTime,
+        'ageMinutes' => round($ageMs / 60000, 1),
+        'gaps' => $gaps,
+        'spike' => $spike,
+        'marketClosed' => $marketClosed,
+    ];
+}
+
 function tb_simulate_candles($asset, $tfKey) {
     $tfs = tb_timeframes();
     $tf = $tfs[$tfKey];
@@ -637,7 +686,7 @@ function tb_current_session($nowMs = null) {
         'প্রধান সেশনগুলোর মাঝে — লিকুইডিটি কম; সিগন্যাল কম নির্ভরযোগ্য।');
 }
 
-function tb_build_snapshot($candles, $precision, $htf = null) {
+function tb_build_snapshot($candles, $precision, $htf = null, $dq = null) {
     $n = count($candles);
     $closes = array_map(function ($c) { return $c['close']; }, $candles);
     $price = $closes[$n - 1];
@@ -708,6 +757,7 @@ function tb_build_snapshot($candles, $precision, $htf = null) {
         'pivots' => tb_pivots($candles, $precision),
         'supertrend' => tb_supertrend($candles, 10, 3),
         'vwap' => tb_vwap($candles, 50),
+        'dataQuality' => $dq,
     ];
 }
 
@@ -992,6 +1042,33 @@ function tb_rule_suggestion($asset, $snap, $candles) {
         }
     }
 
+    // Data-quality guard: never issue a trade signal on stale/closed-market data,
+    // and never claim high confidence on a delayed feed or a bad-tick spike.
+    $dq = isset($snap['dataQuality']) ? $snap['dataQuality'] : null;
+    $dqBlock = null;
+    if ($dq) {
+        if ($dq['marketClosed']) {
+            $dqBlock = 'closed';
+            $signal = 'NEUTRAL';
+            $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Market is closed for the weekend — no fresh quotes', 'labelBn' => 'সাপ্তাহিক ছুটিতে মার্কেট বন্ধ — নতুন দর নেই']);
+        } elseif ($dq['freshness'] === 'STALE') {
+            $dqBlock = 'stale';
+            $signal = 'NEUTRAL';
+            $confidence = 'low';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Price data is stale — standing aside until fresh candles arrive', 'labelBn' => 'দামের ডেটা পুরনো — তাজা ক্যান্ডেল আসা পর্যন্ত বিরত থাকা হচ্ছে']);
+        } else {
+            if ($dq['freshness'] === 'DELAYED' && $confidence === 'high') {
+                $confidence = 'medium';
+                array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Data feed is delayed — confidence reduced', 'labelBn' => 'ডেটা ফিড বিলম্বিত — আস্থা কমানো হলো']);
+            }
+            if ($dq['spike']) {
+                if ($confidence === 'high') $confidence = 'medium';
+                array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Abnormal spike in the last candle (possible bad tick) — extra caution', 'labelBn' => 'শেষ ক্যান্ডেলে অস্বাভাবিক স্পাইক (ভুল টিক হতে পারে) — বাড়তি সতর্কতা']);
+            }
+        }
+    }
+
     // Setup-quality checklist (also gates "high" confidence for honesty).
     $checkDir = $signal !== 'NEUTRAL' ? $signal : ($net >= 0 ? 'BUY' : 'SELL');
     $checks = tb_build_setup_checks($snap, $checkDir);
@@ -1001,6 +1078,13 @@ function tb_rule_suggestion($asset, $snap, $candles) {
     $confBn = $confidence === 'high' ? 'উচ্চ' : ($confidence === 'medium' ? 'মাঝারি' : 'কম');
     $plainBn = 'এখন ' . $asset['symbol'] . '-এ পরিষ্কার কোনো সুযোগ নেই (' . $okCount . '/6টি শর্ত মিলছে)। জোর করে ট্রেড না করে অপেক্ষা করুন — সুযোগ এলে সিগন্যাল আপডেট হবে।';
     $plainEn = 'No clear opportunity on ' . $asset['symbol'] . ' right now (' . $okCount . '/6 conditions met). Waiting beats forcing a trade — the signal will update when a setup forms.';
+    if ($dqBlock === 'closed') {
+        $plainBn = $asset['symbol'] . '-এর মার্কেট এখন সাপ্তাহিক ছুটিতে বন্ধ। নতুন দর আসছে না — মার্কেট খোলার পর তাজা ডেটায় সিগন্যাল দেখুন। এখন ট্রেড করা নিরাপদ নয়।';
+        $plainEn = 'The ' . $asset['symbol'] . ' market is closed for the weekend. No fresh quotes are arriving — wait for the market to reopen and check the signal on fresh data. Trading now is not safe.';
+    } elseif ($dqBlock === 'stale') {
+        $plainBn = $asset['symbol'] . '-এর সর্বশেষ দর অনেক পুরনো — ডেটা ফিড আপডেট হচ্ছে না। পুরনো দামে সিগন্যাল ভুল হতে পারে, তাই এখন অপেক্ষা করুন। তাজা ক্যান্ডেল এলে সিগন্যাল নিজে থেকেই আপডেট হবে।';
+        $plainEn = 'The latest ' . $asset['symbol'] . ' quote is too old — the data feed is not updating. Signals on stale prices can be wrong, so wait. The signal will refresh automatically when fresh candles arrive.';
+    }
 
     $score = max(0, min(100, (int) round(50 + ($net / 10) * 50)));
 
@@ -1098,10 +1182,65 @@ function tb_rule_suggestion($asset, $snap, $candles) {
 /* Gemini AI refinement (optional; key stays server-side)              */
 /* ------------------------------------------------------------------ */
 
-function tb_valid_suggestion($s, $snap) {
+/**
+ * Anti-hallucination guard: every number the AI writes must exist in the
+ * engine's own data (indicator values, prices, levels) — otherwise the whole
+ * AI response is rejected and the deterministic rule text is used instead.
+ * 1:1 port of aiNumbersAllowed() in server-analysis.ts.
+ */
+function tb_ai_numbers_allowed($text, $snap, $fallback) {
+    // Normalize Bengali digits to ASCII so both scripts are checked equally.
+    $norm = str_replace(['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'], ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'], $text);
+    preg_match_all('/\d+(?:\.\d+)?/', $norm, $m);
+    $nums = $m[0];
+    if (count($nums) === 0) return true;
+    $allowed = [];
+    $push = function ($v) use (&$allowed) {
+        if ($v !== null && is_finite((float) $v)) { $allowed[] = (float) $v; $allowed[] = abs((float) $v); }
+    };
+    $push($snap['price']); $push($snap['changePct']); $push($snap['rsi']);
+    $push($snap['macd']); $push($snap['macdSignal']); $push($snap['macdHist']); $push($snap['macdHistPrev']);
+    $push($snap['ema20']); $push($snap['ema50']); $push($snap['ema200']); $push($snap['atr']);
+    $push($snap['bbUpper']); $push($snap['bbMiddle']); $push($snap['bbLower']);
+    $push($snap['adx']); $push($snap['plusDI']); $push($snap['minusDI']); $push($snap['volumeRatio']); $push($snap['bbWidthPct']);
+    $push($snap['stochK']); $push($snap['stochD']); $push($snap['vwap']);
+    if ($snap['supertrend']) $push($snap['supertrend']['value']);
+    if ($snap['donchian']) { $push($snap['donchian']['upper']); $push($snap['donchian']['lower']); }
+    if ($snap['pivots']) { $push($snap['pivots']['p']); $push($snap['pivots']['r1']); $push($snap['pivots']['r2']); $push($snap['pivots']['r3']); $push($snap['pivots']['s1']); $push($snap['pivots']['s2']); $push($snap['pivots']['s3']); }
+    if ($snap['fib']) {
+        $push($snap['fib']['swingLow']); $push($snap['fib']['swingHigh']);
+        foreach ($snap['fib']['levels'] as $l) { $push($l['price']); $push($l['ratio']); }
+    }
+    foreach ($snap['levels'] as $l) $push($l['price']);
+    if ($snap['htf']) $push($snap['htf']['rsi']);
+    $push($fallback['entryLow']); $push($fallback['entryHigh']); $push($fallback['stopLoss']);
+    $push($fallback['takeProfit1']); $push($fallback['takeProfit2']); $push($fallback['riskReward']); $push($fallback['rr2']); $push($fallback['score']);
+    $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $snap['price'] * 0.004;
+    $tol = max(0.35 * $a, 0.06);
+    $generic = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5]; // R multiples / risk %
+    foreach ($nums as $raw) {
+        $n = (float) $raw;
+        if (strpos($raw, '.') === false && $n <= 200) continue; // RSI, periods, %, counts
+        if (in_array($n, $generic)) continue;
+        $ok = false;
+        foreach ($allowed as $v) { if (abs($n - $v) <= $tol) { $ok = true; break; } }
+        if (!$ok) return false;
+    }
+    return true;
+}
+
+/**
+ * The AI is an explainer, not a decision-maker: it must confirm the rule
+ * engine's signal, may only LOWER confidence, and every number it mentions
+ * is fact-checked against the snapshot. Levels/score never come from the AI.
+ */
+function tb_valid_ai_review($s, $snap, $fallback) {
     if (!is_array($s) || !isset($s['signal']) || !in_array($s['signal'], ['BUY', 'SELL', 'NEUTRAL'], true)) return false;
+    if ($s['signal'] !== $fallback['signal']) return false;
     if (!isset($s['confidence']) || !in_array($s['confidence'], ['low', 'medium', 'high'], true)) return false;
     if (!isset($s['reasonEn']) || !is_string($s['reasonEn']) || !isset($s['reasonBn']) || !is_string($s['reasonBn'])) return false;
+    if (mb_strlen(trim($s['reasonEn']), 'UTF-8') < 20 || mb_strlen(trim($s['reasonBn']), 'UTF-8') < 20) return false;
+    if (!preg_match('/[\x{0980}-\x{09FF}]/u', $s['reasonBn'])) return false; // must be real Bengali
     if ($snap['rsi'] !== null) {
         if ($s['signal'] === 'BUY' && $snap['rsi'] > 78) return false;
         if ($s['signal'] === 'SELL' && $snap['rsi'] < 22) return false;
@@ -1110,18 +1249,9 @@ function tb_valid_suggestion($s, $snap) {
         if ($s['signal'] === 'BUY' && $snap['htf']['trend'] === 'DOWN' && $s['confidence'] === 'high') return false;
         if ($s['signal'] === 'SELL' && $snap['htf']['trend'] === 'UP' && $s['confidence'] === 'high') return false;
     }
-    if ($s['signal'] === 'NEUTRAL') return true;
-    $nums = [isset($s['entryLow']) ? $s['entryLow'] : null, isset($s['entryHigh']) ? $s['entryHigh'] : null, isset($s['stopLoss']) ? $s['stopLoss'] : null, isset($s['takeProfit1']) ? $s['takeProfit1'] : null, isset($s['takeProfit2']) ? $s['takeProfit2'] : null, isset($s['riskReward']) ? $s['riskReward'] : null];
-    foreach ($nums as $v) { if (!(is_int($v) || is_float($v)) || !is_finite((float) $v) || $v <= 0) return false; }
-    $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $snap['price'] * 0.004;
-    $mid = ($s['entryLow'] + $s['entryHigh']) / 2;
-    if (abs($mid - $snap['price']) > 4 * $a) return false;
-    if ($s['entryLow'] > $s['entryHigh']) return false;
-    if ($s['riskReward'] < 0.5 || $s['riskReward'] > 10) return false;
-    if ($s['signal'] === 'BUY') {
-        return $s['stopLoss'] < $mid && $s['takeProfit1'] > $mid && $s['takeProfit2'] > $mid;
-    }
-    return $s['stopLoss'] > $mid && $s['takeProfit1'] < $mid && $s['takeProfit2'] < $mid;
+    if (!tb_ai_numbers_allowed($s['reasonEn'], $snap, $fallback)) return false;
+    if (!tb_ai_numbers_allowed($s['reasonBn'], $snap, $fallback)) return false;
+    return true;
 }
 
 /**
@@ -1143,8 +1273,13 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
     $htfTrend = $snap['htf'] ? $snap['htf']['trend'] : 'n/a';
     $htfRsi = $snap['htf'] ? $f($snap['htf']['rsi'], 1) : 'n/a';
 
+    $okCount = count(array_filter($fallback['checks'], function ($c) { return $c['ok']; }));
+    $decisionBlock = $fallback['signal'] === 'NEUTRAL'
+        ? "Signal: NEUTRAL (no trade — wait)\nConfidence: " . $fallback['confidence'] . "\nSetup checks passed: " . $okCount . '/6'
+        : "Signal: " . $fallback['signal'] . "\nConfidence: " . $fallback['confidence'] . "\nEntry zone: " . $fallback['entryLow'] . ' – ' . $fallback['entryHigh'] . "\nStop-loss: " . $fallback['stopLoss'] . "\nTake-profit 1: " . $fallback['takeProfit1'] . "\nTake-profit 2: " . $fallback['takeProfit2'] . "\nSetup checks passed: " . $okCount . '/6';
     $prompt = "You are a disciplined technical analyst for the Tradebd educational platform.\n"
-        . "Analyze this market snapshot and produce ONE trade suggestion. Prefer NEUTRAL when signals conflict — never force a trade.\n\n"
+        . "A deterministic rule engine has ALREADY decided the signal and computed every trade level from the data below. Your job is ONLY to explain that decision honestly in plain language — you must not change it.\n\n"
+        . "Rule-engine decision (FINAL):\n" . $decisionBlock . "\n\n"
         . 'Asset: ' . $asset['symbol'] . ' (' . $asset['category'] . ")\n"
         . 'Timeframe: ' . $tfs[$tfKey]['label'] . "\n"
         . 'Last price: ' . tb_round($snap['price'], $p) . "\n"
@@ -1165,15 +1300,14 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
         . 'Fibonacci (' . $fibHead . '): ' . $fibLevels . "\n"
         . 'Last 20 closes: ' . $last20 . "\n\n"
         . "Rules:\n"
-        . "- Entry zone must be near the last price (within ~2 ATR). Stop-loss distance should be roughly 1–2.5 ATR.\n"
-        . "- BUY: stop-loss below entry, take-profits above entry. SELL: the opposite.\n"
-        . "- takeProfit1 should give risk:reward of at least 1.5; takeProfit2 further out. In a TRENDING regime let TP2 run (3R+); in a RANGING regime take profits earlier.\n"
-        . "- Prefer NEUTRAL when ADX < 18 (choppy) or when the signal fights the higher-timeframe trend.\n"
-        . "- Never BUY with RSI > 78 or SELL with RSI < 22. Never call a high-confidence counter-trend trade vs the higher timeframe.\n"
-        . "- reasonEn: 2 short sentences in English. reasonBn: the same meaning in natural Bengali (বাংলা). Keep terms like RSI, MACD, EMA, Stop Loss in English script.\n"
+        . '- Return the SAME signal: "' . $fallback['signal'] . "\". Never invent a different one.\n"
+        . '- confidence may be equal to or LOWER than "' . $fallback['confidence'] . "\" — never higher.\n"
+        . "- reasonEn: exactly 2 short sentences explaining WHY this decision fits the data (cite the strongest indicators). reasonBn: the same meaning in natural Bengali (বাংলা). Keep terms like RSI, MACD, EMA, Stop Loss in English script.\n"
+        . "- Use ONLY numbers that appear in the data above (indicator values, prices, levels). Never invent prices, targets or percentages. Prefer using no numbers at all.\n"
+        . "- If the data is mixed or risky, say so honestly — do not hype the trade.\n"
         . "- This is educational, not financial advice.\n\n"
         . "Return ONLY JSON:\n"
-        . '{"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","score":0-100,"entryLow":number|null,"entryHigh":number|null,"stopLoss":number|null,"takeProfit1":number|null,"takeProfit2":number|null,"riskReward":number|null,"rr2":number|null,"reasonEn":"...","reasonBn":"..."}';
+        . '{"signal":"' . $fallback['signal'] . '","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}';
 
     $url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent';
     $body = [
@@ -1184,46 +1318,26 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
     $text = isset($response['candidates'][0]['content']['parts'][0]['text']) ? $response['candidates'][0]['content']['parts'][0]['text'] : null;
     if (!is_string($text) || $text === '') return ['suggestion' => $fallback, 'engine' => 'rules'];
     $parsed = json_decode($text, true);
-    if (!tb_valid_suggestion($parsed, $snap)) return ['suggestion' => $fallback, 'engine' => 'rules'];
+    if (!tb_valid_ai_review($parsed, $snap, $fallback)) return ['suggestion' => $fallback, 'engine' => 'rules'];
 
-    $aiScore = (isset($parsed['score']) && (is_int($parsed['score']) || is_float($parsed['score'])) && is_finite((float) $parsed['score']))
-        ? max(0, min(100, (int) round($parsed['score'])))
-        : $fallback['score'];
-    $score = max($fallback['score'] - 10, min($fallback['score'] + 10, $aiScore));
-    $mgmt = tb_management_plan($parsed['signal'], $snap['regime'], 'ATR');
-    $entryLow = isset($parsed['entryLow']) && $parsed['entryLow'] !== null ? tb_round($parsed['entryLow'], $p) : null;
-    $entryHigh = isset($parsed['entryHigh']) && $parsed['entryHigh'] !== null ? tb_round($parsed['entryHigh'], $p) : null;
-    $stopLoss = isset($parsed['stopLoss']) && $parsed['stopLoss'] !== null ? tb_round($parsed['stopLoss'], $p) : null;
-    $takeProfit1 = isset($parsed['takeProfit1']) && $parsed['takeProfit1'] !== null ? tb_round($parsed['takeProfit1'], $p) : null;
-    $takeProfit2 = isset($parsed['takeProfit2']) && $parsed['takeProfit2'] !== null ? tb_round($parsed['takeProfit2'], $p) : null;
-    $riskReward = isset($parsed['riskReward']) && $parsed['riskReward'] !== null ? tb_num($parsed['riskReward'], 2) : null;
-    $rr2 = isset($parsed['rr2']) && $parsed['rr2'] !== null ? tb_num($parsed['rr2'], 2) : $fallback['rr2'];
-    if ($entryLow !== null && $entryHigh !== null && $stopLoss !== null && $takeProfit1 !== null) {
-        $mid = ($entryLow + $entryHigh) / 2;
-        $riskDist = abs($mid - $stopLoss);
-        if ($riskDist > 0) {
-            $riskReward = tb_num(abs($takeProfit1 - $mid) / $riskDist, 2);
-            if ($takeProfit2 !== null) $rr2 = tb_num(abs($takeProfit2 - $mid) / $riskDist, 2);
-        }
+    // The AI may only LOWER confidence — never raise it. Every level, the
+    // score, checklist and management plan stay 100% rule-engine output.
+    $rank = ['low' => 0, 'medium' => 1, 'high' => 2];
+    $confBn = ['high' => 'উচ্চ', 'medium' => 'মাঝারি', 'low' => 'কম'];
+    $conf = $rank[$parsed['confidence']] < $rank[$fallback['confidence']] ? $parsed['confidence'] : $fallback['confidence'];
+    $plainBn = $fallback['plainBn'];
+    $plainEn = $fallback['plainEn'];
+    if ($conf !== $fallback['confidence']) {
+        $plainEn = str_replace(', ' . $fallback['confidence'] . ' confidence)', ', ' . $conf . ' confidence)', $plainEn);
+        $plainBn = str_replace('আস্থা ' . $confBn[$fallback['confidence']] . ')', 'আস্থা ' . $confBn[$conf] . ')', $plainBn);
     }
-    $clean = array_merge([
-        'signal' => $parsed['signal'],
-        'confidence' => $parsed['confidence'],
-        'score' => $score,
-        'entryLow' => $entryLow,
-        'entryHigh' => $entryHigh,
-        'stopLoss' => $stopLoss,
-        'takeProfit1' => $takeProfit1,
-        'takeProfit2' => $takeProfit2,
-        'riskReward' => $riskReward,
+    $clean = array_merge($fallback, [
+        'confidence' => $conf,
         'reasonEn' => mb_substr($parsed['reasonEn'], 0, 600, 'UTF-8'),
         'reasonBn' => mb_substr($parsed['reasonBn'], 0, 600, 'UTF-8'),
-        'factors' => $fallback['factors'],
-        'rr2' => $rr2,
-        'checks' => $fallback['checks'],
-        'plainBn' => $fallback['plainBn'],
-        'plainEn' => $fallback['plainEn'],
-    ], $mgmt);
+        'plainBn' => $plainBn,
+        'plainEn' => $plainEn,
+    ]);
     return ['suggestion' => $clean, 'engine' => 'gemini'];
 }
 
