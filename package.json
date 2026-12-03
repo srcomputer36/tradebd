@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "package:cpanel": "npm run build && rm -f tradebd-cpanel-upload.zip && cd cpanel-build && zip -rq ../tradebd-cpanel-upload.zip . -x \"node_modules/*\""
+    "package:cpanel": "npm run build && rm -f tradebd-cpanel-upload.zip && cd cpanel-build && zip -rq ../tradebd-cpanel-upload.zip . -x \"node_modules/*\" \"market-analysis-history.json\" \"market-analysis-learning.json\" \"analysis-admin.json\" \".tradebd-*\" \".env*\" \"*.log\""
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

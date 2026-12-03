@@ -117,6 +117,11 @@ r = await req('/api/analysis/learning/reset', { method: 'POST', token, csrf });
 check('learning reset with csrf 200', r.status === 200);
 r = await req('/api/analysis/learning', { token });
 check('learning reset persisted (samples 0)', r.status === 200 && r.json.learning.store.samples === 0 && php.fileExists('/www/market-analysis-learning.json'));
+// Corrupted store file must be sanitized on load, never crash the engine.
+php.writeFile('/www/market-analysis-learning.json', JSON.stringify({ version: 1, samples: 'bad', updatedAt: 'x', learnedIds: [123, 'ok'], factors: { 'supertrend:BUY': { wins: 'NaN', losses: 2 }, 'rsi:BUY': { wins: 5, losses: 1 } }, assets: 'corrupt' }));
+r = await req('/api/analysis/learning', { token });
+check('corrupted learning file sanitized on load', r.status === 200 && r.json.learning.store.samples === 0 && r.json.learning.store.factors['rsi:BUY'].wins === 5 && !r.json.learning.store.factors['supertrend:BUY'] && JSON.stringify(r.json.learning.store.learnedIds) === '["ok"]', JSON.stringify(r.json.learning?.store).slice(0, 200));
+await req('/api/analysis/learning/reset', { method: 'POST', token, csrf });
 
 r = await req('/api/analysis/history/clear', { method: 'POST', token });
 check('clear without csrf 403', r.status === 403 && r.json.code === 'CSRF_INVALID');
@@ -578,6 +583,11 @@ $out['learn_session'] = $ls2['sessions']['HIGH']['wins'];
 $h2 = $h1; $h2['id'] = 'sig-2'; $h2['outcome'] = 'SL';
 tb_learn_outcome($ls2, $h2, 1700000000002);
 $out['learn_loss_counted'] = $ls2['factors']['supertrend:BUY']['losses'];
+// Demo/simulated outcomes must NEVER be learned from (live-only learning).
+$hSim = $h1; $hSim['id'] = 'sig-sim'; $hSim['dataSource'] = 'simulated';
+$out['learn_sim_skipped'] = !tb_learn_outcome($ls2, $hSim, 1700000000003) && $ls2['samples'] === 2;
+$hLive = $h1; $hLive['id'] = 'sig-live'; $hLive['dataSource'] = 'live';
+$out['learn_live_ok'] = tb_learn_outcome($ls2, $hLive, 1700000000004) && $ls2['samples'] === 3;
 
 // losing supertrend history reduces its vote weight (2 -> 1.5 at 0/20)
 $lsW = tb_learning_empty();
@@ -647,6 +657,7 @@ echo json_encode($out);
   check('factor keys classify correctly', u.fk_supertrend === 'supertrend:BUY' && u.fk_divergence === 'divergence:BUY' && u.fk_rsi === 'rsi:BUY' && u.fk_ema === 'emaStack:BUY', JSON.stringify({ st: u.fk_supertrend, div: u.fk_divergence, rsi: u.fk_rsi, ema: u.fk_ema }));
   check('multiplier: gated <8, wins raise, losses lower, clamped 1.4', u.mult_gate === 1 && u.mult_small === 1 && u.mult_win > 1 && u.mult_win <= 1.4 && u.mult_loss < 1 && u.mult_loss >= 0.6 && u.mult_clamp === 1.4, JSON.stringify({ g: u.mult_gate, s: u.mult_small, w: u.mult_win, l: u.mult_loss, c: u.mult_clamp }));
   check('learn outcome: dedup, counts, opposite-side skipped', u.learn_first === true && u.learn_dedup === false && u.learn_samples === 1 && u.learn_st_wins === 1 && u.learn_opposite_skipped === true && u.learn_asset === 1 && u.learn_regime === 1 && u.learn_session === 1 && u.learn_loss_counted === 1, JSON.stringify(u));
+  check('learning is live-only: simulated skipped, live learned', u.learn_sim_skipped === true && u.learn_live_ok === true, JSON.stringify({ sim: u.learn_sim_skipped, live: u.learn_live_ok }));
   check('learned losses reduce factor weight (2 -> 1.5)', u.weight_base === 2 && u.weight_learned === 1.5, `${u.weight_base} -> ${u.weight_learned}`);
   check('losing pair/timeframe stands aside; weak one capped', u.asset_block_signal === 'NEUTRAL' && u.asset_cap_signal === 'BUY' && u.asset_cap_conf === 'medium', JSON.stringify({ block: u.asset_block_signal, cap: u.asset_cap_signal, conf: u.asset_cap_conf }));
   check('poor regime performance caps confidence', u.regime_cap_signal === 'BUY' && u.regime_cap_conf === 'medium', `${u.regime_cap_signal}/${u.regime_cap_conf}`);
