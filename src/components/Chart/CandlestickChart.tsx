@@ -291,7 +291,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     const gridSteps = 5;
     ctx.strokeStyle = 'rgba(240, 235, 224, 0.08)';
     ctx.lineWidth = 1;
-    ctx.fillStyle = '#b8b0a0';
+    ctx.fillStyle = '#d8d0c0';
     ctx.font = '600 10px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
 
@@ -546,7 +546,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
       // RSI Line
       ctx.beginPath();
-      ctx.strokeStyle = '#7d9bc4';
+      ctx.strokeStyle = '#a9c1e1';
       ctx.lineWidth = 1.6;
       let firstRsi = true;
       for (let g = firstGlobalIdx; g <= lastGlobalIdx; g++) {
@@ -565,7 +565,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       ctx.stroke();
 
       const latestVisibleRsi = rsi[Math.min(candles.length - 1, Math.max(0, lastGlobalIdx))];
-      ctx.fillStyle = '#7d9bc4';
+      ctx.fillStyle = '#a9c1e1';
       ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.fillText(
         `RSI (14): ${latestVisibleRsi ? latestVisibleRsi.toFixed(1) : '--'}`,
@@ -576,7 +576,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
     // 8b. Draw Vertical Time Grid Lines & Bottom Time Axis Labels
     const timeAxisY = height - 4;
-    ctx.fillStyle = '#b8b0a0';
+    ctx.fillStyle = '#d8d0c0';
     ctx.font = '600 9px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     const timeTickStep = Math.max(1, Math.floor(visibleCount / 6));
@@ -609,14 +609,14 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         ? '#3fa06a'
         : '#d16070';
       ctx.fillRect(chartWidth + 2, currentY - 9, rightPriceBarWidth - 4, 18);
-      ctx.fillStyle = '#f0ebe0';
+      ctx.fillStyle = '#f8f4ec';
       ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.fillText(currentPrice.toFixed(asset.precision), chartWidth + 7, currentY + 4);
     }
 
     if (hasRSI && subHeight > 20) {
       const rsiToY = (val: number) => subTop + (1 - val / 100) * subHeight;
-      ctx.fillStyle = '#b8b0a0';
+      ctx.fillStyle = '#d8d0c0';
       ctx.font = '600 9px "JetBrains Mono", monospace';
       ctx.fillText('70', chartWidth + 6, rsiToY(70) + 3);
       ctx.fillText('50', chartWidth + 6, rsiToY(50) + 3);
@@ -648,7 +648,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
             minPrice + ((mainHeight - 15 - hy) / (mainHeight - 30)) * priceRange;
           ctx.fillStyle = '#2e2820';
           ctx.fillRect(chartWidth + 2, hy - 9, rightPriceBarWidth - 4, 18);
-          ctx.fillStyle = '#f0ebe0';
+          ctx.fillStyle = '#f8f4ec';
           ctx.font = 'bold 10px "JetBrains Mono", monospace';
           ctx.fillText(cursorPrice.toFixed(asset.precision), chartWidth + 7, hy + 4);
         }

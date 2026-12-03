@@ -17,7 +17,7 @@ interface AnalysisChartProps {
 const COLORS = {
   bg: '#14110c',
   grid: 'rgba(240, 235, 224, 0.08)',
-  axisText: '#b8b0a0',
+  axisText: '#d8d0c0',
   up: '#3fa06a',
   down: '#d16070',
   ema20: '#cf9a3a',
@@ -25,7 +25,7 @@ const COLORS = {
   ema200: '#7d9bc4',
   bb: 'rgba(148, 163, 184, 0.5)',
   bbFill: 'rgba(148, 163, 184, 0.08)',
-  rsi: '#b08a9c',
+  rsi: '#d2acba',
   adx: '#cf9a3a',
   macd: '#2f9aa6',
   macdSignal: '#cf9a3a',
@@ -374,7 +374,7 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         ctx.fillText(fmtTime(candles[i].time, timeframe), xAt(i), height - padBottom / 2);
       }
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#ddd5c6';
+      ctx.fillStyle = '#eae4d8';
       ctx.font = 'bold 11px "Plus Jakarta Sans", ui-sans-serif, sans-serif';
       ctx.fillText(`${symbol} · ${timeframe}`, 10, 11);
       ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
@@ -424,13 +424,13 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         <canvas ref={canvasRef} className="w-full h-full block" />
       </div>
       <div className="absolute bottom-6 left-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[9px] font-mono pointer-events-none bg-white/80 rounded px-1.5 py-0.5">
-        <span style={{ color: COLORS.ema20 }}>EMA20</span>
-        <span style={{ color: COLORS.ema50 }}>EMA50</span>
-        <span style={{ color: COLORS.ema200 }}>EMA200</span>
+        <span style={{ color: '#f3c870' }}>EMA20</span>
+        <span style={{ color: '#93e1ea' }}>EMA50</span>
+        <span style={{ color: '#a9c1e1' }}>EMA200</span>
         <span className="text-slate-600">BB(20,2)</span>
         <span className="text-emerald-700">S</span>
         <span className="text-rose-700">R</span>
-        <span style={{ color: COLORS.fib }}>FIB</span>
+        <span style={{ color: '#f3c870' }}>FIB</span>
       </div>
     </div>
   );

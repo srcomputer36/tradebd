@@ -12,7 +12,7 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
         <svg viewBox="0 0 200 120" className={className} fill="none">
           {/* Support Line */}
           <line x1="10" y1="95" x2="190" y2="95" stroke="#b8b0a0" strokeDasharray="3 3" strokeWidth="1" />
-          <text x="15" y="112" fill="#928878" fontSize="9" fontFamily="sans-serif">Support Zone (ডিমান্ড লেভেল)</text>
+          <text x="15" y="112" fill="#d8d0c0" fontSize="9" fontFamily="sans-serif">Support Zone (ডিমান্ড লেভেল)</text>
           {/* Prior Red Candle */}
           <line x1="50" y1="25" x2="50" y2="75" stroke="#d16070" strokeWidth="1.5" />
           <rect x="42" y="35" width="16" height="30" fill="#d16070" rx="1" />
@@ -26,8 +26,8 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           <line x1="155" y1="30" x2="155" y2="70" stroke="#3fa06a" strokeWidth="1.5" />
           <rect x="147" y="35" width="16" height="28" fill="#3fa06a" rx="1" />
           {/* Annotation markers */}
-          <text x="132" y="54" fill="#6cc796" fontSize="8" fontWeight="600">Entry</text>
-          <text x="130" y="102" fill="#e88290" fontSize="8">SL</text>
+          <text x="132" y="54" fill="#93e1b5" fontSize="8" fontWeight="600">Entry</text>
+          <text x="130" y="102" fill="#f5a9b3" fontSize="8">SL</text>
         </svg>
       );
 
@@ -44,8 +44,8 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           {/* Reversal Arrow */}
           <path d="M145 65 L175 40" stroke="#3fa06a" strokeWidth="1.5" strokeDasharray="2 2" />
           <polygon points="178,38 174,44 171,39" fill="#3fa06a" />
-          <text x="112" y="24" fill="#3fa06a" fontSize="9" fontWeight="600">Engulfs</text>
-          <text x="135" y="96" fill="#e88290" fontSize="8">SL Below</text>
+          <text x="112" y="24" fill="#93e1b5" fontSize="9" fontWeight="600">Engulfs</text>
+          <text x="135" y="96" fill="#f5a9b3" fontSize="8">SL Below</text>
         </svg>
       );
 
@@ -63,7 +63,7 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           <rect x="126" y="32" width="18" height="48" fill="#3fa06a" rx="1" />
           {/* 50% line */}
           <line x1="46" y1="49" x2="144" y2="49" stroke="#928878" strokeDasharray="2 2" strokeWidth="1" />
-          <text x="150" y="52" fill="#928878" fontSize="8">&gt;50% Close</text>
+          <text x="150" y="52" fill="#d8d0c0" fontSize="8">&gt;50% Close</text>
         </svg>
       );
 
@@ -72,7 +72,7 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
         <svg viewBox="0 0 200 120" className={className} fill="none">
           {/* Resistance Line */}
           <line x1="10" y1="25" x2="190" y2="25" stroke="#b8b0a0" strokeDasharray="3 3" strokeWidth="1" />
-          <text x="15" y="18" fill="#928878" fontSize="9" fontFamily="sans-serif">Resistance Zone (সাপ্লাই লেভেল)</text>
+          <text x="15" y="18" fill="#d8d0c0" fontSize="9" fontFamily="sans-serif">Resistance Zone (সাপ্লাই লেভেল)</text>
           {/* Uptrend candle */}
           <line x1="50" y1="45" x2="50" y2="95" stroke="#3fa06a" strokeWidth="1.5" />
           <rect x="42" y="55" width="16" height="30" fill="#3fa06a" rx="1" />
@@ -82,8 +82,8 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           {/* Downward reversal confirmation */}
           <line x1="140" y1="58" x2="140" y2="100" stroke="#d16070" strokeWidth="1.5" />
           <rect x="132" y="65" width="16" height="28" fill="#d16070" rx="1" />
-          <text x="105" y="24" fill="#e88290" fontSize="8">SL Above</text>
-          <text x="107" y="70" fill="#e88290" fontSize="8">Sell Entry</text>
+          <text x="105" y="24" fill="#f5a9b3" fontSize="8">SL Above</text>
+          <text x="107" y="70" fill="#f5a9b3" fontSize="8">Sell Entry</text>
         </svg>
       );
 
@@ -97,7 +97,7 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           {/* Huge Red Engulfing */}
           <line x1="120" y1="28" x2="120" y2="90" stroke="#d16070" strokeWidth="2" />
           <rect x="110" y="34" width="20" height="48" fill="#d16070" rx="1" />
-          <text x="112" y="102" fill="#e88290" fontSize="8">Bearish Dominance</text>
+          <text x="112" y="102" fill="#f5a9b3" fontSize="8">Bearish Dominance</text>
         </svg>
       );
 
@@ -122,9 +122,9 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
         <svg viewBox="0 0 200 120" className={className} fill="none">
           <line x1="100" y1="20" x2="100" y2="100" stroke="#928878" strokeWidth="2" />
           <line x1="82" y1="60" x2="118" y2="60" stroke="#928878" strokeWidth="3" />
-          <text x="40" y="45" fill="#928878" fontSize="8">Upper Wick (Rejection)</text>
-          <text x="40" y="80" fill="#928878" fontSize="8">Lower Wick (Support)</text>
-          <text x="125" y="63" fill="#cf9a3a" fontSize="9" fontWeight="600">Open = Close</text>
+          <text x="40" y="45" fill="#d8d0c0" fontSize="8">Upper Wick (Rejection)</text>
+          <text x="40" y="80" fill="#d8d0c0" fontSize="8">Lower Wick (Support)</text>
+          <text x="125" y="63" fill="#f3c870" fontSize="9" fontWeight="600">Open = Close</text>
         </svg>
       );
 
@@ -133,7 +133,7 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
         <svg viewBox="0 0 200 120" className={className} fill="none">
           {/* Neckline */}
           <line x1="20" y1="50" x2="180" y2="50" stroke="#cf9a3a" strokeDasharray="3 3" strokeWidth="1.5" />
-          <text x="25" y="44" fill="#cf9a3a" fontSize="9" fontWeight="600">Neckline (নেকলাইন)</text>
+          <text x="25" y="44" fill="#f3c870" fontSize="9" fontWeight="600">Neckline (নেকলাইন)</text>
           {/* Support Line */}
           <line x1="20" y1="95" x2="180" y2="95" stroke="#b8b0a0" strokeWidth="1" />
           {/* W Shape Path */}
@@ -147,9 +147,9 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           {/* Points */}
           <circle cx="65" cy="95" r="3.5" fill="#3fa06a" />
           <circle cx="135" cy="95" r="3.5" fill="#3fa06a" />
-          <text x="52" y="110" fill="#928878" fontSize="8">Bottom 1</text>
-          <text x="122" y="110" fill="#928878" fontSize="8">Bottom 2</text>
-          <text x="145" y="32" fill="#6cc796" fontSize="8" fontWeight="600">Breakout & Target</text>
+          <text x="52" y="110" fill="#d8d0c0" fontSize="8">Bottom 1</text>
+          <text x="122" y="110" fill="#d8d0c0" fontSize="8">Bottom 2</text>
+          <text x="145" y="32" fill="#93e1b5" fontSize="8" fontWeight="600">Breakout & Target</text>
         </svg>
       );
 
@@ -160,7 +160,7 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           <line x1="20" y1="30" x2="180" y2="30" stroke="#b8b0a0" strokeWidth="1" />
           {/* Neckline */}
           <line x1="20" y1="75" x2="180" y2="75" stroke="#cf9a3a" strokeDasharray="3 3" strokeWidth="1.5" />
-          <text x="25" y="70" fill="#cf9a3a" fontSize="9" fontWeight="600">Neckline (নেকলাইন)</text>
+          <text x="25" y="70" fill="#f3c870" fontSize="9" fontWeight="600">Neckline (নেকলাইন)</text>
           {/* M Shape Path */}
           <path
             d="M 30 90 L 65 30 L 100 75 L 135 30 L 170 100"
@@ -171,9 +171,9 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
           />
           <circle cx="65" cy="30" r="3.5" fill="#d16070" />
           <circle cx="135" cy="30" r="3.5" fill="#d16070" />
-          <text x="54" y="22" fill="#928878" fontSize="8">Top 1</text>
-          <text x="124" y="22" fill="#928878" fontSize="8">Top 2</text>
-          <text x="145" y="112" fill="#e88290" fontSize="8" fontWeight="600">Breakdown</text>
+          <text x="54" y="22" fill="#d8d0c0" fontSize="8">Top 1</text>
+          <text x="124" y="22" fill="#d8d0c0" fontSize="8">Top 2</text>
+          <text x="145" y="112" fill="#f5a9b3" fontSize="8" fontWeight="600">Breakdown</text>
         </svg>
       );
 
@@ -182,7 +182,7 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
         <svg viewBox="0 0 200 120" className={className} fill="none">
           {/* Neckline */}
           <line x1="20" y1="80" x2="180" y2="80" stroke="#cf9a3a" strokeDasharray="3 3" strokeWidth="1.5" />
-          <text x="25" y="75" fill="#cf9a3a" fontSize="8" fontWeight="600">Neckline</text>
+          <text x="25" y="75" fill="#f3c870" fontSize="8" fontWeight="600">Neckline</text>
           {/* Head and shoulders path */}
           <path
             d="M 25 80 L 50 45 L 75 80 L 100 20 L 125 80 L 150 45 L 175 95"
@@ -191,9 +191,9 @@ export const PatternSvg: React.FC<PatternSvgProps> = ({ type, className = 'w-ful
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <text x="40" y="38" fill="#928878" fontSize="8">Left Sh.</text>
-          <text x="92" y="14" fill="#e88290" fontSize="9" fontWeight="bold">Head</text>
-          <text x="140" y="38" fill="#928878" fontSize="8">Right Sh.</text>
+          <text x="40" y="38" fill="#d8d0c0" fontSize="8">Left Sh.</text>
+          <text x="92" y="14" fill="#f5a9b3" fontSize="9" fontWeight="bold">Head</text>
+          <text x="140" y="38" fill="#d8d0c0" fontSize="8">Right Sh.</text>
         </svg>
       );
 
