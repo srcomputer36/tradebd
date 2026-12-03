@@ -431,6 +431,48 @@ function tb_pivots($candles, $precision) {
     ];
 }
 
+function tb_supertrend($candles, $period = 10, $mult = 3) {
+    $n = count($candles);
+    if ($n < $period + 2) return null;
+    $atr = tb_atr($candles, $period);
+    $prevFU = null; $prevFL = null; $prevSt = null;
+    $st = 0; $dir = 'UP'; $started = false;
+    for ($i = 0; $i < $n; $i++) {
+        $a = $atr[$i];
+        if ($a === null) continue;
+        $hl2 = ($candles[$i]['high'] + $candles[$i]['low']) / 2;
+        $bu = $hl2 + $mult * $a;
+        $bl = $hl2 - $mult * $a;
+        $prevClose = $candles[$i - 1]['close'];
+        $fu = ($prevFU === null || $bu < $prevFU || $prevClose > $prevFU) ? $bu : $prevFU;
+        $fl = ($prevFL === null || $bl > $prevFL || $prevClose < $prevFL) ? $bl : $prevFL;
+        if ($prevSt === null) $st = $candles[$i]['close'] > $fu ? $fl : $fu;
+        elseif ($prevSt === $prevFU) $st = $candles[$i]['close'] > $fu ? $fl : $fu;
+        else $st = $candles[$i]['close'] < $fl ? $fu : $fl;
+        $dir = ($st === $fl) ? 'UP' : 'DOWN';
+        $prevFU = $fu; $prevFL = $fl; $prevSt = $st;
+        $started = true;
+    }
+    return $started ? ['value' => $st, 'direction' => $dir] : null;
+}
+
+function tb_vwap($candles, $period = 50) {
+    $n = count($candles);
+    if ($n < 2) return null;
+    $start = max(0, $n - $period);
+    $pv = 0.0; $vol = 0.0; $tpSum = 0.0; $cnt = 0;
+    for ($i = $start; $i < $n; $i++) {
+        $tp = ($candles[$i]['high'] + $candles[$i]['low'] + $candles[$i]['close']) / 3;
+        $v = isset($candles[$i]['volume']) ? $candles[$i]['volume'] : 0;
+        $pv += $tp * $v;
+        $vol += $v;
+        $tpSum += $tp;
+        $cnt++;
+    }
+    if ($vol > 0) return $pv / $vol;
+    return $cnt > 0 ? $tpSum / $cnt : null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Simulated market fallback (deterministic, same RNG as Node)         */
 /* ------------------------------------------------------------------ */
@@ -664,6 +706,8 @@ function tb_build_snapshot($candles, $precision, $htf = null) {
         'divergence' => tb_rsi_divergence($candles, $rsiArr),
         'donchian' => tb_donchian($candles, 20),
         'pivots' => tb_pivots($candles, $precision),
+        'supertrend' => tb_supertrend($candles, 10, 3),
+        'vwap' => tb_vwap($candles, 50),
     ];
 }
 
@@ -714,6 +758,53 @@ function tb_management_plan($signal, $regime, $slBasis) {
     ];
 }
 
+/* Six plain-language setup conditions (✓/✗ checklist); gates high confidence. */
+function tb_build_setup_checks($snap, $dir) {
+    $price = $snap['price'];
+    $ema20 = $snap['ema20']; $ema50 = $snap['ema50']; $ema200 = $snap['ema200'];
+    $supertrend = $snap['supertrend']; $macdHist = $snap['macdHist']; $rsi = $snap['rsi'];
+    $volumeRatio = $snap['volumeRatio']; $adx = $snap['adx']; $htf = $snap['htf'];
+    $levels = $snap['levels']; $pivots = $snap['pivots'];
+    $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $price * 0.004;
+    $buy = $dir === 'BUY';
+    $near = function ($lv) use ($price, $a) { return abs($price - $lv) <= 0.6 * $a; };
+    $checks = [];
+
+    $emaStack = ($ema20 !== null && $ema50 !== null && $ema200 !== null)
+        ? ($buy ? ($ema20 > $ema50 && $ema50 > $ema200) : ($ema20 < $ema50 && $ema50 < $ema200))
+        : false;
+    $stOk = $supertrend ? ($buy ? $supertrend['direction'] === 'UP' : $supertrend['direction'] === 'DOWN') : false;
+    $trendOk = $emaStack || $stOk;
+    $checks[] = ['id' => 'trend', 'ok' => $trendOk, 'labelEn' => 'Trend', 'labelBn' => 'ট্রেন্ড', 'detailEn' => $trendOk ? 'Trend is on your side' : 'Trend is against or unclear', 'detailBn' => $trendOk ? 'ট্রেন্ড আপনার পক্ষে' : 'ট্রেন্ড প্রতিকূল বা অস্পষ্ট'];
+
+    $macdOk = $macdHist !== null ? ($buy ? $macdHist > 0 : $macdHist < 0) : false;
+    $rsiOk = $rsi === null ? true : ($buy ? $rsi >= 50 : $rsi <= 50);
+    $momOk = $macdOk && $rsiOk;
+    $checks[] = ['id' => 'momentum', 'ok' => $momOk, 'labelEn' => 'Momentum', 'labelBn' => 'মোমেন্টাম', 'detailEn' => $momOk ? 'Momentum supports the move' : 'Momentum is weak or opposing', 'detailBn' => $momOk ? 'মোমেন্টাম পক্ষে' : 'মোমেন্টাম দুর্বল বা বিপরীত'];
+
+    $volOk = $volumeRatio !== null && $volumeRatio >= 1.2;
+    $checks[] = ['id' => 'volume', 'ok' => $volOk, 'labelEn' => 'Volume', 'labelBn' => 'ভলিউম', 'detailEn' => $volOk ? 'Volume is above average' : 'Volume is below average', 'detailBn' => $volOk ? 'ভলিউম গড়ের বেশি' : 'ভলিউম গড়ের কম'];
+
+    $levelOk = false;
+    foreach ($levels as $l) {
+        if ($buy && $l['type'] === 'SUPPORT' && $near($l['price'])) $levelOk = true;
+        if (!$buy && $l['type'] === 'RESISTANCE' && $near($l['price'])) $levelOk = true;
+    }
+    if ($pivots) {
+        if ($buy && ($near($pivots['s1']) || $near($pivots['s2']) || $near($pivots['p']))) $levelOk = true;
+        if (!$buy && ($near($pivots['r1']) || $near($pivots['r2']) || $near($pivots['p']))) $levelOk = true;
+    }
+    $checks[] = ['id' => 'level', 'ok' => $levelOk, 'labelEn' => 'Key level', 'labelBn' => 'কী লেভেল', 'detailEn' => $levelOk ? 'Price is at a key level' : 'Price is away from key levels', 'detailBn' => $levelOk ? 'দাম একটি কী লেভেলে আছে' : 'দাম কী লেভেল থেকে দূরে'];
+
+    $clarityOk = $adx !== null && $adx >= 18;
+    $checks[] = ['id' => 'clarity', 'ok' => $clarityOk, 'labelEn' => 'Market clarity', 'labelBn' => 'মার্কেট স্পষ্টতা', 'detailEn' => $clarityOk ? 'Market has direction (not choppy)' : 'Market is choppy — hard to trade', 'detailBn' => $clarityOk ? 'মার্কেটে দিক আছে (এলোমেলো নয়)' : 'মার্কেট এলোমেলো — ট্রেড কঠিন'];
+
+    $htfOk = $htf === null || $htf['trend'] === 'MIXED' || ($buy ? $htf['trend'] === 'UP' : $htf['trend'] === 'DOWN');
+    $checks[] = ['id' => 'htf', 'ok' => $htfOk, 'labelEn' => 'Bigger trend', 'labelBn' => 'বড় ট্রেন্ড', 'detailEn' => $htfOk ? 'Higher timeframe agrees' : 'Higher timeframe conflicts', 'detailBn' => $htfOk ? 'বড় টাইমফ্রেম একমত' : 'বড় টাইমফ্রেম বিপরীত'];
+
+    return $checks;
+}
+
 function tb_rule_suggestion($asset, $snap, $candles) {
     $price = $snap['price'];
     $rsi = $snap['rsi'];
@@ -727,6 +818,7 @@ function tb_rule_suggestion($asset, $snap, $candles) {
     $pattern = $snap['pattern']; $htf = $snap['htf'];
     $regime = $snap['regime']; $session = $snap['session']; $fib = $snap['fib'];
     $stochK = $snap['stochK']; $stochD = $snap['stochD']; $divergence = $snap['divergence']; $donchian = $snap['donchian']; $pivots = $snap['pivots'];
+    $supertrend = $snap['supertrend']; $vwap = $snap['vwap'];
     $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $price * 0.004;
     $p = $asset['precision'];
 
@@ -834,6 +926,18 @@ function tb_rule_suggestion($asset, $snap, $candles) {
         elseif (abs($price - $pivots['r1']) <= 0.3 * $a || abs($price - $pivots['r2']) <= 0.3 * $a) $addFactor('SELL', 1, 'Price is testing a pivot resistance (R1/R2)', 'দাম পিভট রেজিস্ট্যান্স (R1/R2) পরীক্ষা করছে');
     }
 
+    // Supertrend (10,3) — a strong trend-following filter.
+    if ($supertrend) {
+        if ($supertrend['direction'] === 'UP') $addFactor('BUY', 2, 'Supertrend is bullish (price above the trend line)', 'সুপারট্রেন্ড বুলিশ (দাম ট্রেন্ড লাইনের উপরে)');
+        else $addFactor('SELL', 2, 'Supertrend is bearish (price below the trend line)', 'সুপারট্রেন্ড বেয়ারিশ (দাম ট্রেন্ড লাইনের নিচে)');
+    }
+
+    // Rolling VWAP (50) — institutional fair-value benchmark.
+    if ($vwap !== null) {
+        if ($price > $vwap) $addFactor('BUY', 1, 'Price is above VWAP (buyers in control)', 'দাম VWAP-এর উপরে (ক্রেতাদের নিয়ন্ত্রণ)');
+        else $addFactor('SELL', 1, 'Price is below VWAP (sellers in control)', 'দাম VWAP-এর নিচে (বিক্রেতাদের নিয়ন্ত্রণ)');
+    }
+
     $htfConflict = false;
     if ($htf && $htf['trend'] !== 'MIXED') {
         if ($htf['trend'] === 'UP') $addFactor('BUY', 1, 'Higher timeframe (' . $htf['timeframe'] . ') trend is UP — confluence', 'বড় টাইমফ্রেম (' . $htf['timeframe'] . ') ট্রেন্ড ঊর্ধ্বমুখী — কনফ্লুয়েন্স');
@@ -888,6 +992,16 @@ function tb_rule_suggestion($asset, $snap, $candles) {
         }
     }
 
+    // Setup-quality checklist (also gates "high" confidence for honesty).
+    $checkDir = $signal !== 'NEUTRAL' ? $signal : ($net >= 0 ? 'BUY' : 'SELL');
+    $checks = tb_build_setup_checks($snap, $checkDir);
+    $okCount = count(array_filter($checks, function ($c) { return $c['ok']; }));
+    if ($confidence === 'high' && $okCount < 4) $confidence = 'medium';
+
+    $confBn = $confidence === 'high' ? 'উচ্চ' : ($confidence === 'medium' ? 'মাঝারি' : 'কম');
+    $plainBn = 'এখন ' . $asset['symbol'] . '-এ পরিষ্কার কোনো সুযোগ নেই (' . $okCount . '/6টি শর্ত মিলছে)। জোর করে ট্রেড না করে অপেক্ষা করুন — সুযোগ এলে সিগন্যাল আপডেট হবে।';
+    $plainEn = 'No clear opportunity on ' . $asset['symbol'] . ' right now (' . $okCount . '/6 conditions met). Waiting beats forcing a trade — the signal will update when a setup forms.';
+
     $score = max(0, min(100, (int) round(50 + ($net / 10) * 50)));
 
     $topFactors = function ($side) use ($factors) {
@@ -922,6 +1036,9 @@ function tb_rule_suggestion($asset, $snap, $candles) {
             'reasonBn' => $reasonBn,
             'factors' => $factors,
             'rr2' => null,
+            'checks' => $checks,
+            'plainBn' => $plainBn,
+            'plainEn' => $plainEn,
         ], tb_management_plan($signal, $regime, 'ATR'));
     }
 
@@ -952,6 +1069,11 @@ function tb_rule_suggestion($asset, $snap, $candles) {
     $tp1 = $signal === 'BUY' ? $entryMid + $tp1R * $risk : $entryMid - $tp1R * $risk;
     $tp2 = $signal === 'BUY' ? $entryMid + $tp2R * $risk : $entryMid - $tp2R * $risk;
 
+    $actionBn = $signal === 'BUY' ? 'কিনুন' : 'বেচুন';
+    $actionEn = $signal === 'BUY' ? 'buy' : 'sell';
+    $plainBn = $asset['symbol'] . ' এখন ' . ($signal === 'BUY' ? 'কেনার' : 'বেচার') . ' সুযোগ দেখাচ্ছে (' . $okCount . '/6টি শর্ত মিলছে, আস্থা ' . $confBn . ')। প্রায় ' . tb_fixed(tb_round($entryMid, $p), $p) . '-এ ' . $actionBn . ', স্টপ-লস ' . tb_fixed(tb_round($stopLoss, $p), $p) . '-এ রাখুন। লাভ তুলুন ' . tb_fixed(tb_round($tp1, $p), $p) . '-এ (অর্ধেক) ও ' . tb_fixed(tb_round($tp2, $p), $p) . '-এ (বাকিটা)। একাউন্টের ১–২%-এর বেশি রিস্ক নয়।';
+    $plainEn = $asset['symbol'] . ' shows a ' . $signal . ' opportunity (' . $okCount . '/6 conditions met, ' . $confidence . ' confidence). ' . $actionEn . ' near ' . tb_fixed(tb_round($entryMid, $p), $p) . ', set stop-loss at ' . tb_fixed(tb_round($stopLoss, $p), $p) . '. Take profit at ' . tb_fixed(tb_round($tp1, $p), $p) . ' (half) and ' . tb_fixed(tb_round($tp2, $p), $p) . ' (rest). Risk no more than 1–2% of your account.';
+
     return array_merge([
         'signal' => $signal,
         'confidence' => $confidence,
@@ -966,6 +1088,9 @@ function tb_rule_suggestion($asset, $snap, $candles) {
         'reasonBn' => $reasonBn,
         'factors' => $factors,
         'rr2' => tb_num($tp2R, 2),
+        'checks' => $checks,
+        'plainBn' => $plainBn,
+        'plainEn' => $plainEn,
     ], tb_management_plan($signal, $regime, $slBasis));
 }
 
@@ -1095,6 +1220,9 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
         'reasonBn' => mb_substr($parsed['reasonBn'], 0, 600, 'UTF-8'),
         'factors' => $fallback['factors'],
         'rr2' => $rr2,
+        'checks' => $fallback['checks'],
+        'plainBn' => $fallback['plainBn'],
+        'plainEn' => $fallback['plainEn'],
     ], $mgmt);
     return ['suggestion' => $clean, 'engine' => 'gemini'];
 }

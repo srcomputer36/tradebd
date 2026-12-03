@@ -348,6 +348,52 @@ function calculatePivots(candles, precision) {
     s3: round2(prev.low - 2 * (prev.high - p))
   };
 }
+function calculateSupertrend(candles, period = 10, mult = 3) {
+  const n = candles.length;
+  if (n < period + 2) return null;
+  const atr = calculateATR(candles, period);
+  let prevFU = null;
+  let prevFL = null;
+  let prevSt = null;
+  let st = 0;
+  let dir = "UP";
+  let started = false;
+  for (let i = 0; i < n; i++) {
+    const a = atr[i];
+    if (a === null) continue;
+    const hl2 = (candles[i].high + candles[i].low) / 2;
+    const bu = hl2 + mult * a;
+    const bl = hl2 - mult * a;
+    const prevClose = candles[i - 1].close;
+    const fu = prevFU === null || bu < prevFU || prevClose > prevFU ? bu : prevFU;
+    const fl = prevFL === null || bl > prevFL || prevClose < prevFL ? bl : prevFL;
+    if (prevSt === null) st = candles[i].close > fu ? fl : fu;
+    else if (prevSt === prevFU) st = candles[i].close > fu ? fl : fu;
+    else st = candles[i].close < fl ? fu : fl;
+    dir = st === fl ? "UP" : "DOWN";
+    prevFU = fu;
+    prevFL = fl;
+    prevSt = st;
+    started = true;
+  }
+  return started ? { value: st, direction: dir } : null;
+}
+function calculateVWAP(candles, period = 50) {
+  const n = candles.length;
+  if (n < 2) return null;
+  const start2 = Math.max(0, n - period);
+  let pv = 0, vol = 0, tpSum = 0, cnt = 0;
+  for (let i = start2; i < n; i++) {
+    const tp = (candles[i].high + candles[i].low + candles[i].close) / 3;
+    const v = candles[i].volume || 0;
+    pv += tp * v;
+    vol += v;
+    tpSum += tp;
+    cnt++;
+  }
+  if (vol > 0) return pv / vol;
+  return cnt > 0 ? tpSum / cnt : null;
+}
 
 // server-analysis-auth.ts
 import crypto from "crypto";
@@ -1217,7 +1263,9 @@ function buildSnapshot(candles, precision, htf) {
     stochD: last(stoch.d),
     divergence: detectRsiDivergence(candles, rsiArr),
     donchian: calculateDonchian(candles, 20),
-    pivots: calculatePivots(candles, precision)
+    pivots: calculatePivots(candles, precision),
+    supertrend: calculateSupertrend(candles, 10, 3),
+    vwap: calculateVWAP(candles, 50)
   };
 }
 async function readHigherTimeframe(asset, tfKey) {
@@ -1256,8 +1304,40 @@ function managementPlan(signal, regime, slBasis) {
     managementBn: `\u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09AF\u09BC\u0964 TP1-\u098F ~\u09EB\u09E6% \u09AA\u099C\u09BF\u09B6\u09A8 \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C7 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09A4\u09C7 (\u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8) \u0986\u09A8\u09C1\u09A8\u0964 \u09AC\u09BE\u0995\u09BF\u099F\u09BE TP2 \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u099A\u09BE\u09B2\u09BE\u09A8\u0964 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u0995\u0996\u09A8\u09CB \u09AC\u09BE\u09A1\u09BC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 ${slBn} ${regimeBn}`
   };
 }
+function buildSetupChecks(snap, dir) {
+  const { price, ema20, ema50, ema200, supertrend, macdHist, rsi, volumeRatio, adx, htf, levels, pivots, atr } = snap;
+  const a = atr && atr > 0 ? atr : price * 4e-3;
+  const buy = dir === "BUY";
+  const near = (lv) => Math.abs(price - lv) <= 0.6 * a;
+  const checks = [];
+  const emaStack = ema20 != null && ema50 != null && ema200 != null ? buy ? ema20 > ema50 && ema50 > ema200 : ema20 < ema50 && ema50 < ema200 : false;
+  const stOk = supertrend ? buy ? supertrend.direction === "UP" : supertrend.direction === "DOWN" : false;
+  const trendOk = emaStack || stOk;
+  checks.push({ id: "trend", ok: trendOk, labelEn: "Trend", labelBn: "\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1", detailEn: trendOk ? "Trend is on your side" : "Trend is against or unclear", detailBn: trendOk ? "\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u0995\u09CD\u09B7\u09C7" : "\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09AA\u09CD\u09B0\u09A4\u09BF\u0995\u09C2\u09B2 \u09AC\u09BE \u0985\u09B8\u09CD\u09AA\u09B7\u09CD\u099F" });
+  const macdOk = macdHist != null ? buy ? macdHist > 0 : macdHist < 0 : false;
+  const rsiOk = rsi == null ? true : buy ? rsi >= 50 : rsi <= 50;
+  const momOk = macdOk && rsiOk;
+  checks.push({ id: "momentum", ok: momOk, labelEn: "Momentum", labelBn: "\u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE", detailEn: momOk ? "Momentum supports the move" : "Momentum is weak or opposing", detailBn: momOk ? "\u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE \u09AA\u0995\u09CD\u09B7\u09C7" : "\u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE \u09A6\u09C1\u09B0\u09CD\u09AC\u09B2 \u09AC\u09BE \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4" });
+  const volOk = volumeRatio != null && volumeRatio >= 1.2;
+  checks.push({ id: "volume", ok: volOk, labelEn: "Volume", labelBn: "\u09AD\u09B2\u09BF\u0989\u09AE", detailEn: volOk ? "Volume is above average" : "Volume is below average", detailBn: volOk ? "\u09AD\u09B2\u09BF\u0989\u09AE \u0997\u09A1\u09BC\u09C7\u09B0 \u09AC\u09C7\u09B6\u09BF" : "\u09AD\u09B2\u09BF\u0989\u09AE \u0997\u09A1\u09BC\u09C7\u09B0 \u0995\u09AE" });
+  let levelOk = false;
+  for (const l of levels) {
+    if (buy && l.type === "SUPPORT" && near(l.price)) levelOk = true;
+    if (!buy && l.type === "RESISTANCE" && near(l.price)) levelOk = true;
+  }
+  if (pivots) {
+    if (buy && (near(pivots.s1) || near(pivots.s2) || near(pivots.p))) levelOk = true;
+    if (!buy && (near(pivots.r1) || near(pivots.r2) || near(pivots.p))) levelOk = true;
+  }
+  checks.push({ id: "level", ok: levelOk, labelEn: "Key level", labelBn: "\u0995\u09C0 \u09B2\u09C7\u09AD\u09C7\u09B2", detailEn: levelOk ? "Price is at a key level" : "Price is away from key levels", detailBn: levelOk ? "\u09A6\u09BE\u09AE \u098F\u0995\u099F\u09BF \u0995\u09C0 \u09B2\u09C7\u09AD\u09C7\u09B2\u09C7 \u0986\u099B\u09C7" : "\u09A6\u09BE\u09AE \u0995\u09C0 \u09B2\u09C7\u09AD\u09C7\u09B2 \u09A5\u09C7\u0995\u09C7 \u09A6\u09C2\u09B0\u09C7" });
+  const clarityOk = adx != null && adx >= 18;
+  checks.push({ id: "clarity", ok: clarityOk, labelEn: "Market clarity", labelBn: "\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09B8\u09CD\u09AA\u09B7\u09CD\u099F\u09A4\u09BE", detailEn: clarityOk ? "Market has direction (not choppy)" : "Market is choppy \u2014 hard to trade", detailBn: clarityOk ? "\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F\u09C7 \u09A6\u09BF\u0995 \u0986\u099B\u09C7 (\u098F\u09B2\u09CB\u09AE\u09C7\u09B2\u09CB \u09A8\u09AF\u09BC)" : "\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u098F\u09B2\u09CB\u09AE\u09C7\u09B2\u09CB \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09A0\u09BF\u09A8" });
+  const htfOk = htf == null || htf.trend === "MIXED" || (buy ? htf.trend === "UP" : htf.trend === "DOWN");
+  checks.push({ id: "htf", ok: htfOk, labelEn: "Bigger trend", labelBn: "\u09AC\u09A1\u09BC \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1", detailEn: htfOk ? "Higher timeframe agrees" : "Higher timeframe conflicts", detailBn: htfOk ? "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u098F\u0995\u09AE\u09A4" : "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4" });
+  return checks;
+}
 function ruleBasedSuggestion(asset, snap, candles) {
-  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots } = snap;
+  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap } = snap;
   const a = atr && atr > 0 ? atr : price * 4e-3;
   const p = asset.precision;
   let buy = 0;
@@ -1342,6 +1422,14 @@ function ruleBasedSuggestion(asset, snap, candles) {
     if (Math.abs(price - pivots.s1) <= 0.3 * a || Math.abs(price - pivots.s2) <= 0.3 * a) addFactor("BUY", 1, "Price is testing a pivot support (S1/S2)", "\u09A6\u09BE\u09AE \u09AA\u09BF\u09AD\u099F \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F (S1/S2) \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u099B\u09C7");
     else if (Math.abs(price - pivots.r1) <= 0.3 * a || Math.abs(price - pivots.r2) <= 0.3 * a) addFactor("SELL", 1, "Price is testing a pivot resistance (R1/R2)", "\u09A6\u09BE\u09AE \u09AA\u09BF\u09AD\u099F \u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 (R1/R2) \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u099B\u09C7");
   }
+  if (supertrend) {
+    if (supertrend.direction === "UP") addFactor("BUY", 2, "Supertrend is bullish (price above the trend line)", "\u09B8\u09C1\u09AA\u09BE\u09B0\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09AC\u09C1\u09B2\u09BF\u09B6 (\u09A6\u09BE\u09AE \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09B2\u09BE\u0987\u09A8\u09C7\u09B0 \u0989\u09AA\u09B0\u09C7)");
+    else addFactor("SELL", 2, "Supertrend is bearish (price below the trend line)", "\u09B8\u09C1\u09AA\u09BE\u09B0\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09AC\u09C7\u09AF\u09BC\u09BE\u09B0\u09BF\u09B6 (\u09A6\u09BE\u09AE \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09B2\u09BE\u0987\u09A8\u09C7\u09B0 \u09A8\u09BF\u099A\u09C7)");
+  }
+  if (vwap !== null) {
+    if (price > vwap) addFactor("BUY", 1, "Price is above VWAP (buyers in control)", "\u09A6\u09BE\u09AE VWAP-\u098F\u09B0 \u0989\u09AA\u09B0\u09C7 (\u0995\u09CD\u09B0\u09C7\u09A4\u09BE\u09A6\u09C7\u09B0 \u09A8\u09BF\u09AF\u09BC\u09A8\u09CD\u09A4\u09CD\u09B0\u09A3)");
+    else addFactor("SELL", 1, "Price is below VWAP (sellers in control)", "\u09A6\u09BE\u09AE VWAP-\u098F\u09B0 \u09A8\u09BF\u099A\u09C7 (\u09AC\u09BF\u0995\u09CD\u09B0\u09C7\u09A4\u09BE\u09A6\u09C7\u09B0 \u09A8\u09BF\u09AF\u09BC\u09A8\u09CD\u09A4\u09CD\u09B0\u09A3)");
+  }
   let htfConflict = false;
   if (htf && htf.trend !== "MIXED") {
     if (htf.trend === "UP") addFactor("BUY", 1, `Higher timeframe (${htf.timeframe}) trend is UP \u2014 confluence`, `\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE (${htf.timeframe}) \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u098A\u09B0\u09CD\u09A7\u09CD\u09AC\u09AE\u09C1\u0996\u09C0 \u2014 \u0995\u09A8\u09AB\u09CD\u09B2\u09C1\u09AF\u09BC\u09C7\u09A8\u09CD\u09B8`);
@@ -1395,10 +1483,17 @@ function ruleBasedSuggestion(asset, snap, candles) {
       factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `RSI ${rsi.toFixed(1)} is extremely oversold \u2014 shorting here is risky`, labelBn: `RSI ${rsi.toFixed(1)} \u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u0993\u09AD\u09BE\u09B0\u09B8\u09CB\u09B2\u09CD\u09A1 \u2014 \u098F\u0996\u09A8 \u09AC\u09C7\u099A\u09BE \u099D\u09C1\u0981\u0995\u09BF\u09AA\u09C2\u09B0\u09CD\u09A3` });
     }
   }
+  const checkDir = signal !== "NEUTRAL" ? signal : net >= 0 ? "BUY" : "SELL";
+  const checks = buildSetupChecks(snap, checkDir);
+  const okCount = checks.filter((c) => c.ok).length;
+  if (confidence === "high" && okCount < 4) confidence = "medium";
+  const confBn = confidence === "high" ? "\u0989\u099A\u09CD\u099A" : confidence === "medium" ? "\u09AE\u09BE\u099D\u09BE\u09B0\u09BF" : "\u0995\u09AE";
+  let plainBn = `\u098F\u0996\u09A8 ${asset.symbol}-\u098F \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u0995\u09CB\u09A8\u09CB \u09B8\u09C1\u09AF\u09CB\u0997 \u09A8\u09C7\u0987 (${okCount}/6\u099F\u09BF \u09B6\u09B0\u09CD\u09A4 \u09AE\u09BF\u09B2\u099B\u09C7)\u0964 \u099C\u09CB\u09B0 \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09BE \u0995\u09B0\u09C7 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8 \u2014 \u09B8\u09C1\u09AF\u09CB\u0997 \u098F\u09B2\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u0986\u09AA\u09A1\u09C7\u099F \u09B9\u09AC\u09C7\u0964`;
+  let plainEn = `No clear opportunity on ${asset.symbol} right now (${okCount}/6 conditions met). Waiting beats forcing a trade \u2014 the signal will update when a setup forms.`;
   const score = Math.max(0, Math.min(100, Math.round(50 + net / 10 * 50)));
-  const topFactors = (side) => factors.filter((f) => f.side === side).sort((x, y) => y.weight - x.weight);
-  const reasonEn = signal === "NEUTRAL" ? `Signals are mixed on ${asset.symbol} (${factors.slice(0, 3).map((f) => f.labelEn).join("; ")}). No high-quality setup right now \u2014 waiting is the better trade.` : `${signal} case on ${asset.symbol}: ${topFactors(signal).slice(0, 5).map((f) => f.labelEn).join("; ")}. Levels are volatility- and structure-adjusted; risk only 1\u20132% of your account.${htfConflict ? " Counter-trend trade: be extra careful." : ""}`;
-  const reasonBn = signal === "NEUTRAL" ? `${asset.symbol}-\u098F \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09AE\u09BF\u09B6\u09CD\u09B0 (${factors.slice(0, 3).map((f) => f.labelBn).join("; ")})\u0964 \u098F\u0996\u09A8 \u0995\u09CB\u09A8\u09CB \u0989\u099A\u09CD\u099A\u09AE\u09BE\u09A8\u09C7\u09B0 \u09B8\u09C7\u099F\u0986\u09AA \u09A8\u09C7\u0987 \u2014 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09BE\u0987 \u09AD\u09BE\u09B2\u09CB \u099F\u09CD\u09B0\u09C7\u09A1\u0964` : `${asset.symbol}-\u098F ${signal === "BUY" ? "\u0995\u09C7\u09A8\u09BE\u09B0 (BUY)" : "\u09AC\u09C7\u099A\u09BE\u09B0 (SELL)"} \u09AA\u0995\u09CD\u09B7\u09C7 \u09AF\u09C1\u0995\u09CD\u09A4\u09BF: ${topFactors(signal).slice(0, 5).map((f) => f.labelBn).join("; ")}\u0964 \u09B2\u09C7\u09AD\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF \u0993 \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0-\u09B8\u09AE\u09A8\u09CD\u09AC\u09BF\u09A4; \u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964${htfConflict ? " \u098F\u099F\u09BF \u0995\u09BE\u0989\u09A8\u09CD\u099F\u09BE\u09B0-\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u099F\u09CD\u09B0\u09C7\u09A1: \u09AC\u09BE\u09A1\u09BC\u09A4\u09BF \u09B8\u09A4\u09B0\u09CD\u0995 \u09A5\u09BE\u0995\u09C1\u09A8\u0964" : ""}`;
+  const topFactors = (side) => factors.filter((f2) => f2.side === side).sort((x, y) => y.weight - x.weight);
+  const reasonEn = signal === "NEUTRAL" ? `Signals are mixed on ${asset.symbol} (${factors.slice(0, 3).map((f2) => f2.labelEn).join("; ")}). No high-quality setup right now \u2014 waiting is the better trade.` : `${signal} case on ${asset.symbol}: ${topFactors(signal).slice(0, 5).map((f2) => f2.labelEn).join("; ")}. Levels are volatility- and structure-adjusted; risk only 1\u20132% of your account.${htfConflict ? " Counter-trend trade: be extra careful." : ""}`;
+  const reasonBn = signal === "NEUTRAL" ? `${asset.symbol}-\u098F \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09AE\u09BF\u09B6\u09CD\u09B0 (${factors.slice(0, 3).map((f2) => f2.labelBn).join("; ")})\u0964 \u098F\u0996\u09A8 \u0995\u09CB\u09A8\u09CB \u0989\u099A\u09CD\u099A\u09AE\u09BE\u09A8\u09C7\u09B0 \u09B8\u09C7\u099F\u0986\u09AA \u09A8\u09C7\u0987 \u2014 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09BE\u0987 \u09AD\u09BE\u09B2\u09CB \u099F\u09CD\u09B0\u09C7\u09A1\u0964` : `${asset.symbol}-\u098F ${signal === "BUY" ? "\u0995\u09C7\u09A8\u09BE\u09B0 (BUY)" : "\u09AC\u09C7\u099A\u09BE\u09B0 (SELL)"} \u09AA\u0995\u09CD\u09B7\u09C7 \u09AF\u09C1\u0995\u09CD\u09A4\u09BF: ${topFactors(signal).slice(0, 5).map((f2) => f2.labelBn).join("; ")}\u0964 \u09B2\u09C7\u09AD\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u09AD\u09CB\u09B2\u09BE\u099F\u09BF\u09B2\u09BF\u099F\u09BF \u0993 \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0-\u09B8\u09AE\u09A8\u09CD\u09AC\u09BF\u09A4; \u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8% \u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964${htfConflict ? " \u098F\u099F\u09BF \u0995\u09BE\u0989\u09A8\u09CD\u099F\u09BE\u09B0-\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u099F\u09CD\u09B0\u09C7\u09A1: \u09AC\u09BE\u09A1\u09BC\u09A4\u09BF \u09B8\u09A4\u09B0\u09CD\u0995 \u09A5\u09BE\u0995\u09C1\u09A8\u0964" : ""}`;
   if (signal === "NEUTRAL") {
     return {
       signal,
@@ -1414,6 +1509,9 @@ function ruleBasedSuggestion(asset, snap, candles) {
       reasonBn,
       factors,
       rr2: null,
+      checks,
+      plainBn,
+      plainEn,
       ...managementPlan(signal, regime, "ATR")
     };
   }
@@ -1447,6 +1545,11 @@ function ruleBasedSuggestion(asset, snap, candles) {
   const stopLoss = signal === "BUY" ? entryMid - risk : entryMid + risk;
   const tp1 = signal === "BUY" ? entryMid + tp1R * risk : entryMid - tp1R * risk;
   const tp2 = signal === "BUY" ? entryMid + tp2R * risk : entryMid - tp2R * risk;
+  const f = (v) => v.toFixed(p);
+  const actionBn = signal === "BUY" ? "\u0995\u09BF\u09A8\u09C1\u09A8" : "\u09AC\u09C7\u099A\u09C1\u09A8";
+  const actionEn = signal === "BUY" ? "buy" : "sell";
+  plainBn = `${asset.symbol} \u098F\u0996\u09A8 ${signal === "BUY" ? "\u0995\u09C7\u09A8\u09BE\u09B0" : "\u09AC\u09C7\u099A\u09BE\u09B0"} \u09B8\u09C1\u09AF\u09CB\u0997 \u09A6\u09C7\u0996\u09BE\u099A\u09CD\u099B\u09C7 (${okCount}/6\u099F\u09BF \u09B6\u09B0\u09CD\u09A4 \u09AE\u09BF\u09B2\u099B\u09C7, \u0986\u09B8\u09CD\u09A5\u09BE ${confBn})\u0964 \u09AA\u09CD\u09B0\u09BE\u09AF\u09BC ${f(round(entryMid, p))}-\u098F ${actionBn}, \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 ${f(round(stopLoss, p))}-\u098F \u09B0\u09BE\u0996\u09C1\u09A8\u0964 \u09B2\u09BE\u09AD \u09A4\u09C1\u09B2\u09C1\u09A8 ${f(round(tp1, p))}-\u098F (\u0985\u09B0\u09CD\u09A7\u09C7\u0995) \u0993 ${f(round(tp2, p))}-\u098F (\u09AC\u09BE\u0995\u09BF\u099F\u09BE)\u0964 \u098F\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7\u09B0 \u09E7\u2013\u09E8%-\u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u09B0\u09BF\u09B8\u09CD\u0995 \u09A8\u09AF\u09BC\u0964`;
+  plainEn = `${asset.symbol} shows a ${signal} opportunity (${okCount}/6 conditions met, ${confidence} confidence). ${actionEn} near ${f(round(entryMid, p))}, set stop-loss at ${f(round(stopLoss, p))}. Take profit at ${f(round(tp1, p))} (half) and ${f(round(tp2, p))} (rest). Risk no more than 1\u20132% of your account.`;
   return {
     signal,
     confidence,
@@ -1461,6 +1564,9 @@ function ruleBasedSuggestion(asset, snap, candles) {
     reasonBn,
     factors,
     rr2: Number(tp2R.toFixed(2)),
+    checks,
+    plainBn,
+    plainEn,
     ...managementPlan(signal, regime, slBasis)
   };
 }
@@ -1593,6 +1699,10 @@ Return ONLY JSON:
           // Keep the rule engine's transparent factor breakdown for the UI.
           factors: fallback.factors,
           rr2,
+          // Checklist is snapshot-based (still valid); keep the plain summary.
+          checks: fallback.checks,
+          plainBn: fallback.plainBn,
+          plainEn: fallback.plainEn,
           ...mgmt
         };
         return { suggestion: clean, engine: "gemini" };

@@ -57,6 +57,9 @@ export interface TradeSuggestion {
   managementBn: string;
   factors: SignalFactor[];
   rr2: number | null;
+  checks: SetupCheck[];
+  plainBn: string;
+  plainEn: string;
 }
 
 export interface KeyLevel {
@@ -110,6 +113,22 @@ export interface IndicatorSnapshot {
   divergence: DivergenceInfo | null;
   donchian: DonchianInfo | null;
   pivots: PivotPoints | null;
+  supertrend: SupertrendInfo | null;
+  vwap: number | null;
+}
+
+export interface SupertrendInfo {
+  value: number;
+  direction: 'UP' | 'DOWN';
+}
+
+export interface SetupCheck {
+  id: string;
+  ok: boolean;
+  labelEn: string;
+  labelBn: string;
+  detailEn: string;
+  detailBn: string;
 }
 
 export interface DivergenceInfo {
