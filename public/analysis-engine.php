@@ -1764,9 +1764,10 @@ function tb_learned_multiplier($store, $key) {
 
 /** Record one resolved signal into the learning store (deduped by history id). */
 function tb_learn_outcome(&$store, $h, $now) {
-    // Demo/simulated signals are NEVER learned from — fabricated outcomes must
-    // not contaminate the weights used for real live-data decisions.
-    if (isset($h['dataSource']) && $h['dataSource'] === 'simulated') return false;
+    // Manual one-click feedback is a human-verified REAL result — always learned,
+    // even if the signal itself ran on simulated data. Auto outcomes stay live-only.
+    if (isset($h['dataSource']) && $h['dataSource'] === 'simulated'
+        && (!isset($h['outcomeSource']) || $h['outcomeSource'] !== 'manual')) return false;
     $outcome = isset($h['outcome']) ? $h['outcome'] : null;
     $win = $outcome === 'TP1' || $outcome === 'TP2';
     $loss = $outcome === 'SL';
@@ -1791,6 +1792,73 @@ function tb_learn_outcome(&$store, $h, $now) {
     return true;
 }
 
+/** Reverse a previously learned outcome (used when feedback changes/clears). */
+function tb_unlearn_outcome(&$store, $h) {
+    $idx = array_search($h['id'], $store['learnedIds'], true);
+    if ($idx === false) return false;
+    array_splice($store['learnedIds'], $idx, 1);
+    $outcome = isset($h['outcome']) ? $h['outcome'] : null;
+    $win = $outcome === 'TP1' || $outcome === 'TP2';
+    $loss = $outcome === 'SL';
+    if (!$win && !$loss) return false;
+    $dec = function (&$rec, $key) use ($win) {
+        if (!isset($rec[$key])) return;
+        if ($win) $rec[$key]['wins'] = max(0, $rec[$key]['wins'] - 1);
+        else $rec[$key]['losses'] = max(0, $rec[$key]['losses'] - 1);
+    };
+    $keys = isset($h['factorKeys']) ? $h['factorKeys'] : [];
+    foreach ($keys as $key) {
+        $parts = explode(':', $key);
+        if (isset($parts[1]) && $parts[1] === $h['signal']) $dec($store['factors'], $key);
+    }
+    $dec($store['assets'], $h['assetId'] . '|' . $h['timeframe']);
+    if (isset($h['regime']) && $h['regime']) $dec($store['regimes'], $h['regime']);
+    if (isset($h['sessionQuality']) && $h['sessionQuality']) $dec($store['sessions'], $h['sessionQuality']);
+    $store['samples'] = max(0, $store['samples'] - 1);
+    return true;
+}
+
+/**
+ * One-click trade feedback: the user marks a signal WIN / LOSS (or CLEARs it).
+ * The engine immediately unlearns any previous outcome for that signal and
+ * learns the human-verified result — this is the strongest learning input.
+ */
+function tb_apply_feedback(&$history, $id, $result, &$learning, $now) {
+    $found = null;
+    foreach ($history as &$h) {
+        if ($h['id'] === $id) { $found = &$h; break; }
+    }
+    unset($h);
+    if ($found === null) return ['ok' => false, 'code' => 'NOT_FOUND'];
+    if ($found['signal'] !== 'BUY' && $found['signal'] !== 'SELL') return ['ok' => false, 'code' => 'NOT_ACTIONABLE'];
+
+    if ($result === 'CLEAR') {
+        if (!isset($found['outcomeSource']) || $found['outcomeSource'] !== 'manual') return ['ok' => true, 'entry' => $found];
+        tb_unlearn_outcome($learning, $found);
+        $found['outcome'] = isset($found['autoOutcome']) ? $found['autoOutcome'] : 'PENDING';
+        if (isset($found['autoOutcomeAt'])) $found['outcomeAt'] = $found['autoOutcomeAt']; else unset($found['outcomeAt']);
+        unset($found['outcomeSource'], $found['autoOutcome'], $found['autoOutcomeAt']);
+        tb_learn_outcome($learning, $found, $now);
+        return ['ok' => true, 'entry' => $found];
+    }
+
+    // Idempotent: clicking the same verdict again changes nothing.
+    if (isset($found['outcomeSource']) && $found['outcomeSource'] === 'manual'
+        && (($result === 'WIN' && $found['outcome'] === 'TP1') || ($result === 'LOSS' && $found['outcome'] === 'SL'))) {
+        return ['ok' => true, 'entry' => $found];
+    }
+    tb_unlearn_outcome($learning, $found);
+    if (!isset($found['outcomeSource']) || $found['outcomeSource'] !== 'manual') {
+        $found['autoOutcome'] = isset($found['outcome']) ? $found['outcome'] : 'PENDING';
+        if (isset($found['outcomeAt'])) $found['autoOutcomeAt'] = $found['outcomeAt'];
+    }
+    $found['outcome'] = $result === 'WIN' ? 'TP1' : 'SL';
+    $found['outcomeAt'] = $now;
+    $found['outcomeSource'] = 'manual';
+    tb_learn_outcome($learning, $found, $now);
+    return ['ok' => true, 'entry' => $found];
+}
+
 /** Public summary for the UI + API (raw store included for engine parity). */
 function tb_learning_summary($store) {
     $rows = function ($rec) {
@@ -1812,8 +1880,8 @@ function tb_learning_summary($store) {
             'assets' => $rows($store['assets']),
             'regimes' => $rows($store['regimes']),
             'sessions' => $rows($store['sessions']),
-            'note' => 'The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss). Demo/simulated signals are never learned from, so fabricated outcomes cannot skew real decisions. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.',
-            'noteBn' => 'ইঞ্জিন প্রতিটি লাইভ-ডেটা সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ডেমো/সিমুলেটেড সিগন্যাল থেকে কখনো শেখে না, তাই বানানো ফলাফল আসল সিদ্ধান্তকে প্রভাবিত করতে পারে না। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। শুধুমাত্র শিক্ষামূলক।',
+            'note' => 'The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss) AND from your one-click ✅/❌ feedback, which is always learned immediately as a human-verified real result. Automatic outcomes from demo/simulated signals are never learned from. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.',
+            'noteBn' => 'ইঞ্জিন প্রতিটি লাইভ-ডেটা সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) এবং আপনার এক-ক্লিক ✅/❌ ফিডব্যাক থেকে শেখে — আপনার দেওয়া ফলাফল মানুষের যাচাই করা আসল ফলাফল হিসেবে সাথে সাথে শেখা হয়। ডেমো/সিমুলেটেড সিগন্যালের স্বয়ংক্রিয় ফলাফল থেকে কখনো শেখে না। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। শুধুমাত্র শিক্ষামূলক।',
         ],
     ];
 }

@@ -123,6 +123,29 @@ r = await req('/api/analysis/learning', { token });
 check('corrupted learning file sanitized on load', r.status === 200 && r.json.learning.store.samples === 0 && r.json.learning.store.factors['rsi:BUY'].wins === 5 && !r.json.learning.store.factors['supertrend:BUY'] && JSON.stringify(r.json.learning.store.learnedIds) === '["ok"]', JSON.stringify(r.json.learning?.store).slice(0, 200));
 await req('/api/analysis/learning/reset', { method: 'POST', token, csrf });
 
+console.log('--- one-click trade feedback ---');
+// Controlled history: one actionable simulated BUY (pending) + one NEUTRAL.
+php.writeFile('/www/market-analysis-history.json', JSON.stringify([
+  { id: 'fb-1', at: Date.now() - 3600000, assetId: 'eur-usd', symbol: 'EUR/USD', timeframe: '1h', signal: 'BUY', confidence: 'medium', engine: 'rules', dataSource: 'simulated', price: 1.08, score: 60, riskReward: 2, reasonBn: 'x', reasonEn: 'x', stopLoss: 1.07, takeProfit1: 1.1, takeProfit2: 1.11, rr1: 2, rr2: 3, regime: 'TRENDING', factorKeys: ['supertrend:BUY', 'emaStack:BUY'], sessionQuality: 'HIGH', outcome: 'PENDING' },
+  { id: 'fb-n', at: Date.now(), assetId: 'eur-usd', symbol: 'EUR/USD', timeframe: '1h', signal: 'NEUTRAL', confidence: 'low', engine: 'rules', dataSource: 'simulated', price: 1.08, score: 50, riskReward: null, reasonBn: 'x', reasonEn: 'x', factorKeys: [], sessionQuality: 'HIGH' },
+]));
+r = await req('/api/analysis/history/feedback', { method: 'POST', token, body: { id: 'fb-1', result: 'WIN' } });
+check('feedback without csrf 403', r.status === 403 && r.json.code === 'CSRF_INVALID');
+r = await req('/api/analysis/history/feedback', { method: 'POST', token, csrf, body: { id: 'fb-1', result: 'WIN' } });
+check('feedback WIN learns immediately (even simulated)', r.status === 200 && r.json.entry.outcome === 'TP1' && r.json.entry.outcomeSource === 'manual' && r.json.learning.store.samples === 1 && r.json.learning.store.factors['supertrend:BUY'].wins === 1, JSON.stringify(r.json).slice(0, 250));
+r = await req('/api/analysis/history/feedback', { method: 'POST', token, csrf, body: { id: 'fb-1', result: 'LOSS' } });
+check('feedback switch WIN->LOSS unlearns old, learns new', r.status === 200 && r.json.entry.outcome === 'SL' && r.json.learning.store.samples === 1 && r.json.learning.store.factors['supertrend:BUY'].wins === 0 && r.json.learning.store.factors['supertrend:BUY'].losses === 1, JSON.stringify(r.json.learning?.store?.factors));
+r = await req('/api/analysis/history/feedback', { method: 'POST', token, csrf, body: { id: 'fb-1', result: 'CLEAR' } });
+check('feedback CLEAR restores pending + unlearns', r.status === 200 && r.json.entry.outcome === 'PENDING' && !r.json.entry.outcomeSource && r.json.learning.store.samples === 0, JSON.stringify(r.json.entry).slice(0, 200));
+r = await req('/api/analysis/history/feedback', { method: 'POST', token, csrf, body: { id: 'nope', result: 'WIN' } });
+check('feedback unknown id 404', r.status === 404 && r.json.code === 'NOT_FOUND');
+r = await req('/api/analysis/history/feedback', { method: 'POST', token, csrf, body: { id: 'fb-n', result: 'WIN' } });
+check('feedback on NEUTRAL 400', r.status === 400 && r.json.code === 'NOT_ACTIONABLE');
+r = await req('/api/analysis/history/feedback', { method: 'POST', token, csrf, body: { id: 'fb-1', result: 'MAYBE' } });
+check('feedback bad result 400', r.status === 400 && r.json.code === 'BAD_REQUEST');
+await req('/api/analysis/history/clear', { token, csrf });
+await req('/api/analysis/learning/reset', { method: 'POST', token, csrf });
+
 r = await req('/api/analysis/history/clear', { method: 'POST', token });
 check('clear without csrf 403', r.status === 403 && r.json.code === 'CSRF_INVALID');
 r = await req('/api/analysis/history/clear', { method: 'POST', token, csrf });
@@ -623,6 +646,23 @@ $sgR2 = tb_rule_suggestion($asset, $snA, $csA, null, '1h', $lsR);
 $out['regime_cap_conf'] = $sgR2['confidence'];
 $out['regime_cap_signal'] = $sgR2['signal'];
 
+// 13) One-click feedback: manual bypass, unlearn math, apply-feedback flow
+$lsF = tb_learning_empty();
+$hF = ['id' => 'f1', 'assetId' => 'eur-usd', 'timeframe' => '1h', 'signal' => 'BUY', 'outcome' => 'TP1', 'dataSource' => 'simulated', 'factorKeys' => ['supertrend:BUY'], 'regime' => 'TRENDING', 'sessionQuality' => 'HIGH'];
+$out['fb_sim_auto_skipped'] = !tb_learn_outcome($lsF, $hF, 1000);
+$hF['outcomeSource'] = 'manual';
+$out['fb_sim_manual_learned'] = tb_learn_outcome($lsF, $hF, 1000) && $lsF['samples'] === 1;
+$out['fb_unlearn_reverses'] = tb_unlearn_outcome($lsF, $hF) && $lsF['samples'] === 0 && $lsF['factors']['supertrend:BUY']['wins'] === 0 && count($lsF['learnedIds']) === 0;
+
+$histF = [['id' => 'f2', 'assetId' => 'eur-usd', 'timeframe' => '1h', 'signal' => 'BUY', 'outcome' => 'PENDING', 'dataSource' => 'simulated', 'factorKeys' => ['supertrend:BUY'], 'regime' => 'RANGING', 'sessionQuality' => 'HIGH']];
+$lsF2 = tb_learning_empty();
+$resF = tb_apply_feedback($histF, 'f2', 'WIN', $lsF2, 2000);
+$out['fb_apply_win'] = $resF['ok'] && $histF[0]['outcome'] === 'TP1' && $histF[0]['outcomeSource'] === 'manual' && $histF[0]['autoOutcome'] === 'PENDING' && $lsF2['samples'] === 1;
+$resF = tb_apply_feedback($histF, 'f2', 'LOSS', $lsF2, 3000);
+$out['fb_apply_switch'] = $resF['ok'] && $histF[0]['outcome'] === 'SL' && $lsF2['samples'] === 1 && $lsF2['factors']['supertrend:BUY']['losses'] === 1 && $lsF2['factors']['supertrend:BUY']['wins'] === 0;
+$resF = tb_apply_feedback($histF, 'f2', 'CLEAR', $lsF2, 4000);
+$out['fb_apply_clear'] = $resF['ok'] && $histF[0]['outcome'] === 'PENDING' && !isset($histF[0]['outcomeSource']) && $lsF2['samples'] === 0;
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -661,6 +701,9 @@ echo json_encode($out);
   check('learned losses reduce factor weight (2 -> 1.5)', u.weight_base === 2 && u.weight_learned === 1.5, `${u.weight_base} -> ${u.weight_learned}`);
   check('losing pair/timeframe stands aside; weak one capped', u.asset_block_signal === 'NEUTRAL' && u.asset_cap_signal === 'BUY' && u.asset_cap_conf === 'medium', JSON.stringify({ block: u.asset_block_signal, cap: u.asset_cap_signal, conf: u.asset_cap_conf }));
   check('poor regime performance caps confidence', u.regime_cap_signal === 'BUY' && u.regime_cap_conf === 'medium', `${u.regime_cap_signal}/${u.regime_cap_conf}`);
+  check('manual feedback bypasses simulated gate; auto still skipped', u.fb_sim_auto_skipped === true && u.fb_sim_manual_learned === true, JSON.stringify({ auto: u.fb_sim_auto_skipped, manual: u.fb_sim_manual_learned }));
+  check('unlearn reverses counts, samples and ids', u.fb_unlearn_reverses === true, String(u.fb_unlearn_reverses));
+  check('apply feedback WIN -> LOSS -> CLEAR flow', u.fb_apply_win === true && u.fb_apply_switch === true && u.fb_apply_clear === true, JSON.stringify({ win: u.fb_apply_win, sw: u.fb_apply_switch, clear: u.fb_apply_clear }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }

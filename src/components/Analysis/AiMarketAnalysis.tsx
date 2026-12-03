@@ -954,6 +954,26 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     }
   };
 
+  const [feedbackBusy, setFeedbackBusy] = useState<string | null>(null);
+  const handleFeedback = async (id: string, result: 'WIN' | 'LOSS' | 'CLEAR') => {
+    setFeedbackBusy(id);
+    try {
+      const res = await authFetch('/api/analysis/history/feedback', {
+        method: 'POST',
+        body: JSON.stringify({ id, result }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.learning?.summary) setLearning(json.learning.summary);
+        await loadHistory();
+      }
+    } catch {
+      // session expiry handled by hook
+    } finally {
+      setFeedbackBusy(null);
+    }
+  };
+
   const handleResetLearning = async () => {
     const ok = window.confirm(
       isBn
@@ -984,7 +1004,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const confidenceLabel = (c: string) =>
     c === 'high' ? (isBn ? 'উচ্চ' : 'High') : c === 'medium' ? (isBn ? 'মাঝারি' : 'Medium') : isBn ? 'কম' : 'Low';
 
-  const outcomeBadge = (o?: string) => {
+  const outcomeBadge = (o?: string, manual?: boolean) => {
     if (!o) return null;
     const map: Record<string, { cls: string; label: string; labelBn: string }> = {
       TP1: { cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40', label: 'TP1 ✓', labelBn: 'TP1 ✓' },
@@ -996,8 +1016,11 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     const m = map[o];
     if (!m) return null;
     return (
-      <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 ${m.cls}`}>
-        {isBn ? m.labelBn : m.label}
+      <span
+        className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 ${m.cls}`}
+        title={manual ? (isBn ? 'আপনার দেওয়া ফলাফল (ম্যানুয়াল)' : 'Your reported result (manual)') : undefined}
+      >
+        {manual ? '✍ ' : ''}{isBn ? m.labelBn : m.label}
       </span>
     );
   };
@@ -2058,8 +2081,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           {learning.samples === 0 ? (
             <p className="mt-3 text-[10px] text-slate-400">
               {isBn
-                ? 'এখনো শেখার মতো লাইভ ফলাফল জমা হয়নি। প্রতিটি লাইভ-ডেটা BUY/SELL সিগন্যালের TP/SL ফলাফল ট্র্যাক করে ইঞ্জিন নিজে থেকে শিখবে — কোন ফ্যাক্টর কাজ করছে, কোন পেয়ার/টাইমফ্রেম বা রেজিমে পারফরম্যান্স খারাপ। ডেমো/সিমুলেটেড সিগন্যাল থেকে কখনো শেখে না। ৮+ নমুনা জমলে ওজন সমন্বয় শুরু হবে।'
-                : 'No resolved live-data outcomes to learn from yet. The engine tracks every live BUY/SELL signal to its TP/SL result and learns which factors work and which pairs/timeframes or regimes underperform. Demo/simulated signals are never learned from. Weight adjustments begin after 8+ samples.'}
+                ? 'এখনো শেখার মতো ফলাফল জমা হয়নি। ইঞ্জিন লাইভ সিগন্যালের TP/SL ফলাফল এবং আপনার এক-ক্লিক ✅/❌ ফিডব্যাক থেকে শেখে — আপনার দেওয়া ফলাফল ডেমো মোডেও সাথে সাথে শেখা হয়। ৮+ নমুনা জমলে ফ্যাক্টরের ওজন সমন্বয় শুরু হবে।'
+                : 'No learned outcomes yet. The engine learns from live-signal TP/SL results and your one-click ✅/❌ feedback — your reported result is learned immediately, even in demo mode. Factor weight adjustments begin after 8+ samples.'}
             </p>
           ) : (
             <>
@@ -2140,40 +2163,81 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             )}
           </div>
         </div>
+        <p className="mb-2 text-[10px] text-slate-400 flex items-start gap-1.5">
+          <Brain className="w-3 h-3 mt-0.5 shrink-0 text-[#a855f7]" />
+          {isBn
+            ? 'আপনার আসল ট্রেডের ফলাফল এক ক্লিকে জানান: ✅ সফল / ❌ ব্যর্থ — ইঞ্জিন সাথে সাথে শিখবে এবং পরের সাজেশন আরও ভালো হবে। ভুল ক্লিক হলে 🗑 দিয়ে মুছে দিন।'
+            : 'Report your real trade result in one click: ✅ success / ❌ failure — the engine learns immediately and improves future suggestions. Use 🗑 to undo a mistaken click.'}
+        </p>
         {filteredHistory.length === 0 ? (
           <p className="text-[11px] text-slate-500">{isBn ? 'এখনো কোনো বিশ্লেষণ নেই।' : 'No analyses yet.'}</p>
         ) : (
           <div className="flex flex-col divide-y divide-slate-800/70 max-h-72 overflow-y-auto">
             {filteredHistory.slice(0, 20).map((h) => {
               const st = signalStyles(h.signal);
+              const actionable = h.signal === 'BUY' || h.signal === 'SELL';
+              const manualWin = h.outcomeSource === 'manual' && (h.outcome === 'TP1' || h.outcome === 'TP2');
+              const manualLoss = h.outcomeSource === 'manual' && h.outcome === 'SL';
+              const busy = feedbackBusy === h.id;
               return (
-                <button
-                  key={h.id}
-                  onClick={() => {
-                    setSelectedAssetId(h.assetId);
-                    setTimeframe(h.timeframe);
-                    const el = document.getElementById('analysis-detail');
-                    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }}
-                  className="flex items-center gap-2.5 py-2 text-left hover:bg-slate-900/60 rounded px-1.5 cursor-pointer"
-                >
-                  <span className={`flex items-center gap-1 text-[9px] font-extrabold px-1.5 py-0.5 rounded border w-[74px] justify-center shrink-0 ${st.badge}`}>
-                    <st.Icon className="w-3 h-3" />
-                    {h.signal}
-                  </span>
-                  {outcomeBadge(h.outcome)}
-                  <span className="text-[11px] font-bold text-slate-200 w-20 shrink-0">{h.symbol}</span>
-                  <span className="text-[10px] font-mono text-slate-400 w-8 shrink-0">{h.timeframe}</span>
-                  <span className="text-[10px] font-mono text-slate-300 hidden sm:inline shrink-0">
-                    @ {fmt(h.price, h.price < 10 ? 4 : 2)}
-                  </span>
-                  <span className="text-[10px] text-slate-500 truncate flex-1">
-                    {isBn ? h.reasonBn : h.reasonEn}
-                  </span>
-                  <span className="text-[9px] font-mono text-slate-500 shrink-0">
-                    {new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                </button>
+                <div key={h.id} className="flex items-center gap-2 py-2 hover:bg-slate-900/60 rounded px-1.5">
+                  <button
+                    onClick={() => {
+                      setSelectedAssetId(h.assetId);
+                      setTimeframe(h.timeframe);
+                      const el = document.getElementById('analysis-detail');
+                      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+                  >
+                    <span className={`flex items-center gap-1 text-[9px] font-extrabold px-1.5 py-0.5 rounded border w-[74px] justify-center shrink-0 ${st.badge}`}>
+                      <st.Icon className="w-3 h-3" />
+                      {h.signal}
+                    </span>
+                    {outcomeBadge(h.outcome, h.outcomeSource === 'manual')}
+                    <span className="text-[11px] font-bold text-slate-200 w-20 shrink-0">{h.symbol}</span>
+                    <span className="text-[10px] font-mono text-slate-400 w-8 shrink-0">{h.timeframe}</span>
+                    <span className="text-[10px] font-mono text-slate-300 hidden sm:inline shrink-0">
+                      @ {fmt(h.price, h.price < 10 ? 4 : 2)}
+                    </span>
+                    <span className="text-[10px] text-slate-500 truncate flex-1">
+                      {isBn ? h.reasonBn : h.reasonEn}
+                    </span>
+                    <span className="text-[9px] font-mono text-slate-500 shrink-0">
+                      {new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </button>
+                  {actionable && (
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        disabled={busy}
+                        onClick={() => handleFeedback(h.id, 'WIN')}
+                        title={isBn ? 'ট্রেড সফল হয়েছে — ইঞ্জিনকে জানান (এক ক্লিকে শিখবে)' : 'Trade was successful — teach the engine (one click)'}
+                        className={`flex items-center justify-center w-6 h-6 rounded-md border text-[11px] font-extrabold transition-colors disabled:opacity-50 ${manualWin ? 'bg-[#052e16] border-emerald-500/60 text-emerald-300' : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-emerald-300 hover:border-emerald-500/50'}`}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => handleFeedback(h.id, 'LOSS')}
+                        title={isBn ? 'ট্রেড ব্যর্থ হয়েছে — ইঞ্জিনকে জানান (এক ক্লিকে শিখবে)' : 'Trade failed — teach the engine (one click)'}
+                        className={`flex items-center justify-center w-6 h-6 rounded-md border text-[11px] font-extrabold transition-colors disabled:opacity-50 ${manualLoss ? 'bg-[#4c0519] border-rose-500/60 text-rose-300' : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-rose-300 hover:border-rose-500/50'}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                      {h.outcomeSource === 'manual' && (
+                        <button
+                          disabled={busy}
+                          onClick={() => handleFeedback(h.id, 'CLEAR')}
+                          title={isBn ? 'আপনার দেওয়া ফলাফল মুছে দিন' : 'Remove your reported result'}
+                          className="flex items-center justify-center w-5 h-5 rounded-md border border-slate-700 bg-slate-800/40 text-slate-500 hover:text-slate-300 transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
