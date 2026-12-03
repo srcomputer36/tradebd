@@ -710,7 +710,6 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
   const [assets, setAssets] = useState<AnalysisAssetMeta[]>([]);
   const [aiEnabled, setAiEnabled] = useState(false);
-  const [forexLiveEnabled, setForexLiveEnabled] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState('btc-usdt');
   const [timeframe, setTimeframe] = useState<string>('1h');
   const [scanCategory, setScanCategory] = useState<'watchlist' | 'crypto' | 'forex' | 'all'>('watchlist');
@@ -822,7 +821,6 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
           const json = await res.json();
           if (Array.isArray(json.assets)) setAssets(json.assets);
           setAiEnabled(Boolean(json.aiEnabled));
-          setForexLiveEnabled(Boolean(json.forexLiveEnabled));
         }
       } catch {
         // scan/detail will surface errors
@@ -843,14 +841,15 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeframe, selectedAssetId, scanCategory]);
 
-  // Real (non-simulated) feeds: re-poll the open analysis every minute so the
-  // chart tracks the exchange without fabricating ticks. Simulated feeds are
-  // animated locally by useLiveAnalysis instead.
+  // Real (non-simulated) feeds: force-refresh the open analysis every minute so
+  // the chart tracks the exchange with fresh candles (no fabricated ticks). The
+  // server's per-decision AI explanation cache keeps this from multiplying
+  // Gemini calls. Simulated feeds are animated locally by useLiveAnalysis.
   useEffect(() => {
     if (!detail || detail.dataSource !== 'live') return;
     const timer = setInterval(() => {
       if (document.hidden) return;
-      loadDetail(selectedAssetId, timeframe, false);
+      loadDetail(selectedAssetId, timeframe, true);
     }, 60_000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1281,10 +1280,10 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               }
             >
               <span className="relative flex w-2 h-2">
-                <span className="absolute inline-flex w-full h-full rounded-full bg-emerald-400 opacity-75 animate-ping" />
-                <span className="relative inline-flex w-2 h-2 rounded-full bg-emerald-400" />
+                <span className={`absolute inline-flex w-full h-full rounded-full opacity-75 animate-ping ${detail.dataSource === 'simulated' ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                <span className={`relative inline-flex w-2 h-2 rounded-full ${detail.dataSource === 'simulated' ? 'bg-amber-400' : 'bg-emerald-400'}`} />
               </span>
-              {isBn ? 'লাইভ' : 'LIVE'}
+              {detail.dataSource === 'simulated' ? (isBn ? 'ডেমো' : 'DEMO') : (isBn ? 'লাইভ' : 'LIVE')}
               <span className="tabular-nums">{fmt(live.price, precision)}</span>
               {live.price >= live.prevPrice ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
             </span>
@@ -1324,19 +1323,17 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                     : detail.snapshot.dataQuality.freshness}
                 </span>
               )}
+              {detail.dataSource === 'live' && (
+                <span className="ml-2 text-emerald-400" title={isBn ? 'যে উৎস থেকে লাইভ বাজার ডেটা আসছে' : 'Live market data source'}>
+                  {isBn ? 'লাইভ উৎস: ' : 'live source: '}
+                  {detail.dataNote === 'binance' ? 'Binance' : detail.dataNote === 'twelvedata' ? 'Twelve Data' : 'Yahoo Finance'}
+                </span>
+              )}
               {detail.dataSource === 'simulated' && (
                 <span className="ml-2 text-amber-400">
-                  {detail.dataNote === 'forex-key-missing'
-                    ? isBn
-                      ? '(ফরেক্স লাইভ ডেটার জন্য TWELVE_DATA_API_KEY সেট করুন)'
-                      : '(set TWELVE_DATA_API_KEY for live forex)'
-                    : detail.dataNote === 'rate-limited'
-                      ? isBn
-                        ? '(লাইভ লিমিট পূর্ণ — সিমুলেটেড ডেটা, একটু পরে আবার চেষ্টা করুন)'
-                        : '(live rate limit reached — simulated data, retry shortly)'
-                      : isBn
-                        ? '(সিমুলেটেড শিক্ষামূলক ডেটা)'
-                        : '(simulated educational data)'}
+                  {isBn
+                    ? '(লাইভ ফিড পাওয়া যায়নি — সিমুলেটেড শিক্ষামূলক ডেটা, আসল বাজারদর নয়)'
+                    : '(live feed unreachable — simulated educational data, not real market prices)'}
                 </span>
               )}
             </span>
@@ -2052,14 +2049,12 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         )}
       </div>
 
-      {!forexLiveEnabled && (
-        <p className="text-[10px] text-slate-500 flex items-center gap-1.5">
-          <Activity className="w-3 h-3" />
-          {isBn
-            ? 'টিপ: ফরেক্স পেয়ারের লাইভ ডেটার জন্য সার্ভারের .env ফাইলে TWELVE_DATA_API_KEY যোগ করুন (ফ্রি টিয়ার)। ক্রিপ্টো ডেটা Binance থেকে ফ্রিতে আসে।'
-            : 'Tip: add TWELVE_DATA_API_KEY (free tier) to the server .env for live forex data. Crypto data comes free from Binance.'}
-        </p>
-      )}
+      <p className="text-[10px] text-slate-500 flex items-center gap-1.5">
+        <Activity className="w-3 h-3" />
+        {isBn
+          ? 'লাইভ ডেটা: ক্রিপ্টো — Binance; ফরেক্স ও স্বর্ণ/রূপা — Yahoo Finance (কোনো API কী ছাড়াই)। ফিড সাময়িক বন্ধ থাকলে স্পষ্টভাবে "সিমুলেটেড" লেবেল দেখানো হয়।'
+          : 'Live data: crypto from Binance; forex & gold/silver from Yahoo Finance (no API key needed). If a feed is temporarily down, data is clearly labelled "simulated".'}
+      </p>
     </div>
   );
 };

@@ -1,13 +1,16 @@
 /**
  * Tradebd — AI Market Analysis engine (server-side)
  *
- * Fetches real market candles (Binance for crypto, Twelve Data for forex),
+ * Fetches real market candles — Binance for crypto, and keyless Yahoo Finance
+ * for forex/metals (Twelve Data is an optional upgrade when a key is set) —
  * computes technical indicators, and produces structured trade suggestions
  * via Gemini AI (when GEMINI_API_KEY is set) or a deterministic rule engine.
  *
  * All API keys stay on the server. Responses are cached and rate-limited
- * to control external API cost. When live data is unreachable the engine
- * falls back to clearly-labelled simulated candles so the UI keeps working.
+ * to control external API cost. Each provider has its own short circuit
+ * breaker, so one outage never silences the others. Only when EVERY live
+ * source is unreachable does the engine fall back to clearly-labelled
+ * simulated candles, so the UI keeps working without faking market prices.
  */
 import type { Express, Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
@@ -55,45 +58,47 @@ export interface AnalysisAsset {
   category: 'crypto' | 'forex';
   binance?: string;
   twelveData?: string;
+  /** Keyless Yahoo Finance symbol (forex/metals primary, crypto fallback). */
+  yahoo?: string;
   basePrice: number;
   precision: number;
   volatility: number; // per-candle simulated volatility fraction
 }
 
 const ANALYSIS_ASSETS: AnalysisAsset[] = [
-  { id: 'btc-usdt', symbol: 'BTC/USDT', name: 'Bitcoin', nameBn: 'বিটকয়েন', category: 'crypto', binance: 'BTCUSDT', basePrice: 67450, precision: 2, volatility: 0.0045 },
-  { id: 'eth-usdt', symbol: 'ETH/USDT', name: 'Ethereum', nameBn: 'ইথেরিয়াম', category: 'crypto', binance: 'ETHUSDT', basePrice: 3480, precision: 2, volatility: 0.005 },
-  { id: 'sol-usdt', symbol: 'SOL/USDT', name: 'Solana', nameBn: 'সোলানা', category: 'crypto', binance: 'SOLUSDT', basePrice: 178.5, precision: 2, volatility: 0.007 },
-  { id: 'bnb-usdt', symbol: 'BNB/USDT', name: 'BNB', nameBn: 'বিএনবি', category: 'crypto', binance: 'BNBUSDT', basePrice: 595.2, precision: 2, volatility: 0.004 },
-  { id: 'xrp-usdt', symbol: 'XRP/USDT', name: 'XRP', nameBn: 'এক্সআরপি', category: 'crypto', binance: 'XRPUSDT', basePrice: 0.624, precision: 4, volatility: 0.006 },
-  { id: 'eur-usd', symbol: 'EUR/USD', name: 'Euro / US Dollar', nameBn: 'ইউরো / ইউএস ডলার', category: 'forex', twelveData: 'EUR/USD', basePrice: 1.0842, precision: 5, volatility: 0.0009 },
-  { id: 'gbp-usd', symbol: 'GBP/USD', name: 'Pound / US Dollar', nameBn: 'পাউন্ড / ইউএস ডলার', category: 'forex', twelveData: 'GBP/USD', basePrice: 1.2718, precision: 5, volatility: 0.0011 },
-  { id: 'usd-jpy', symbol: 'USD/JPY', name: 'US Dollar / Yen', nameBn: 'ইউএস ডলার / ইয়েন', category: 'forex', twelveData: 'USD/JPY', basePrice: 151.42, precision: 3, volatility: 0.001 },
-  { id: 'usd-chf', symbol: 'USD/CHF', name: 'US Dollar / Swiss Franc', nameBn: 'ইউএস ডলার / সুইস ফ্রাঙ্ক', category: 'forex', twelveData: 'USD/CHF', basePrice: 0.9012, precision: 5, volatility: 0.0009 },
-  { id: 'aud-usd', symbol: 'AUD/USD', name: 'Australian Dollar / US Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / ইউএস ডলার', category: 'forex', twelveData: 'AUD/USD', basePrice: 0.6584, precision: 5, volatility: 0.0012 },
-  { id: 'usd-cad', symbol: 'USD/CAD', name: 'US Dollar / Canadian Dollar', nameBn: 'ইউএস ডলার / কানাডিয়ান ডলার', category: 'forex', twelveData: 'USD/CAD', basePrice: 1.3642, precision: 5, volatility: 0.0009 },
-  { id: 'nzd-usd', symbol: 'NZD/USD', name: 'New Zealand Dollar / US Dollar', nameBn: 'নিউজিল্যান্ড ডলার / ইউএস ডলার', category: 'forex', twelveData: 'NZD/USD', basePrice: 0.6012, precision: 5, volatility: 0.0013 },
-  { id: 'eur-gbp', symbol: 'EUR/GBP', name: 'Euro / Pound', nameBn: 'ইউরো / পাউন্ড', category: 'forex', twelveData: 'EUR/GBP', basePrice: 0.8524, precision: 5, volatility: 0.0008 },
-  { id: 'eur-jpy', symbol: 'EUR/JPY', name: 'Euro / Yen', nameBn: 'ইউরো / ইয়েন', category: 'forex', twelveData: 'EUR/JPY', basePrice: 164.18, precision: 3, volatility: 0.0011 },
-  { id: 'gbp-jpy', symbol: 'GBP/JPY', name: 'Pound / Yen', nameBn: 'পাউন্ড / ইয়েন', category: 'forex', twelveData: 'GBP/JPY', basePrice: 192.54, precision: 3, volatility: 0.0013 },
-  { id: 'eur-chf', symbol: 'EUR/CHF', name: 'Euro / Swiss Franc', nameBn: 'ইউরো / সুইস ফ্রাঙ্ক', category: 'forex', twelveData: 'EUR/CHF', basePrice: 0.9768, precision: 5, volatility: 0.0007 },
-  { id: 'aud-jpy', symbol: 'AUD/JPY', name: 'Australian Dollar / Yen', nameBn: 'অস্ট্রেলিয়ান ডলার / ইয়েন', category: 'forex', twelveData: 'AUD/JPY', basePrice: 99.68, precision: 3, volatility: 0.0014 },
-  { id: 'chf-jpy', symbol: 'CHF/JPY', name: 'Swiss Franc / Yen', nameBn: 'সুইস ফ্রাঙ্ক / ইয়েন', category: 'forex', twelveData: 'CHF/JPY', basePrice: 168.02, precision: 3, volatility: 0.0011 },
-  { id: 'cad-jpy', symbol: 'CAD/JPY', name: 'Canadian Dollar / Yen', nameBn: 'কানাডিয়ান ডলার / ইয়েন', category: 'forex', twelveData: 'CAD/JPY', basePrice: 111.02, precision: 3, volatility: 0.0012 },
-  { id: 'nzd-jpy', symbol: 'NZD/JPY', name: 'New Zealand Dollar / Yen', nameBn: 'নিউজিল্যান্ড ডলার / ইয়েন', category: 'forex', twelveData: 'NZD/JPY', basePrice: 91.04, precision: 3, volatility: 0.0015 },
-  { id: 'eur-aud', symbol: 'EUR/AUD', name: 'Euro / Australian Dollar', nameBn: 'ইউরো / অস্ট্রেলিয়ান ডলার', category: 'forex', twelveData: 'EUR/AUD', basePrice: 1.6468, precision: 5, volatility: 0.0011 },
-  { id: 'eur-cad', symbol: 'EUR/CAD', name: 'Euro / Canadian Dollar', nameBn: 'ইউরো / কানাডিয়ান ডলার', category: 'forex', twelveData: 'EUR/CAD', basePrice: 1.4792, precision: 5, volatility: 0.001 },
-  { id: 'gbp-aud', symbol: 'GBP/AUD', name: 'Pound / Australian Dollar', nameBn: 'পাউন্ড / অস্ট্রেলিয়ান ডলার', category: 'forex', twelveData: 'GBP/AUD', basePrice: 1.9318, precision: 5, volatility: 0.0013 },
-  { id: 'gbp-cad', symbol: 'GBP/CAD', name: 'Pound / Canadian Dollar', nameBn: 'পাউন্ড / কানাডিয়ান ডলার', category: 'forex', twelveData: 'GBP/CAD', basePrice: 1.7324, precision: 5, volatility: 0.0012 },
-  { id: 'aud-nzd', symbol: 'AUD/NZD', name: 'Australian Dollar / New Zealand Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / নিউজিল্যান্ড ডলার', category: 'forex', twelveData: 'AUD/NZD', basePrice: 1.0952, precision: 5, volatility: 0.0009 },
-  { id: 'aud-cad', symbol: 'AUD/CAD', name: 'Australian Dollar / Canadian Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / কানাডিয়ান ডলার', category: 'forex', twelveData: 'AUD/CAD', basePrice: 0.8984, precision: 5, volatility: 0.0011 },
-  { id: 'usd-sgd', symbol: 'USD/SGD', name: 'US Dollar / Singapore Dollar', nameBn: 'ইউএস ডলার / সিঙ্গাপুর ডলার', category: 'forex', twelveData: 'USD/SGD', basePrice: 1.3428, precision: 5, volatility: 0.0006 },
-  { id: 'usd-hkd', symbol: 'USD/HKD', name: 'US Dollar / Hong Kong Dollar', nameBn: 'ইউএস ডলার / হংকং ডলার', category: 'forex', twelveData: 'USD/HKD', basePrice: 7.8124, precision: 5, volatility: 0.0002 },
-  { id: 'usd-mxn', symbol: 'USD/MXN', name: 'US Dollar / Mexican Peso', nameBn: 'ইউএস ডলার / মেক্সিকান পেসো', category: 'forex', twelveData: 'USD/MXN', basePrice: 17.124, precision: 4, volatility: 0.0018 },
-  { id: 'usd-zar', symbol: 'USD/ZAR', name: 'US Dollar / South African Rand', nameBn: 'ইউএস ডলার / দক্ষিণ আফ্রিকান র্যান্ড', category: 'forex', twelveData: 'USD/ZAR', basePrice: 18.642, precision: 4, volatility: 0.0022 },
-  { id: 'usd-try', symbol: 'USD/TRY', name: 'US Dollar / Turkish Lira', nameBn: 'ইউএস ডলার / তুর্কি লিরা', category: 'forex', twelveData: 'USD/TRY', basePrice: 32.418, precision: 4, volatility: 0.0028 },
-  { id: 'xau-usd', symbol: 'XAU/USD', name: 'Gold', nameBn: 'স্বর্ণ (গোল্ড)', category: 'forex', twelveData: 'XAU/USD', basePrice: 2385.4, precision: 2, volatility: 0.0022 },
-  { id: 'xag-usd', symbol: 'XAG/USD', name: 'Silver', nameBn: 'রূপা (সিলভার)', category: 'forex', twelveData: 'XAG/USD', basePrice: 28.142, precision: 3, volatility: 0.0032 },
+  { id: 'btc-usdt', symbol: 'BTC/USDT', name: 'Bitcoin', nameBn: 'বিটকয়েন', category: 'crypto', binance: 'BTCUSDT', yahoo: 'BTC-USD', basePrice: 67450, precision: 2, volatility: 0.0045 },
+  { id: 'eth-usdt', symbol: 'ETH/USDT', name: 'Ethereum', nameBn: 'ইথেরিয়াম', category: 'crypto', binance: 'ETHUSDT', yahoo: 'ETH-USD', basePrice: 3480, precision: 2, volatility: 0.005 },
+  { id: 'sol-usdt', symbol: 'SOL/USDT', name: 'Solana', nameBn: 'সোলানা', category: 'crypto', binance: 'SOLUSDT', yahoo: 'SOL-USD', basePrice: 178.5, precision: 2, volatility: 0.007 },
+  { id: 'bnb-usdt', symbol: 'BNB/USDT', name: 'BNB', nameBn: 'বিএনবি', category: 'crypto', binance: 'BNBUSDT', yahoo: 'BNB-USD', basePrice: 595.2, precision: 2, volatility: 0.004 },
+  { id: 'xrp-usdt', symbol: 'XRP/USDT', name: 'XRP', nameBn: 'এক্সআরপি', category: 'crypto', binance: 'XRPUSDT', yahoo: 'XRP-USD', basePrice: 0.624, precision: 4, volatility: 0.006 },
+  { id: 'eur-usd', symbol: 'EUR/USD', name: 'Euro / US Dollar', nameBn: 'ইউরো / ইউএস ডলার', category: 'forex', twelveData: 'EUR/USD', yahoo: 'EURUSD=X', basePrice: 1.0842, precision: 5, volatility: 0.0009 },
+  { id: 'gbp-usd', symbol: 'GBP/USD', name: 'Pound / US Dollar', nameBn: 'পাউন্ড / ইউএস ডলার', category: 'forex', twelveData: 'GBP/USD', yahoo: 'GBPUSD=X', basePrice: 1.2718, precision: 5, volatility: 0.0011 },
+  { id: 'usd-jpy', symbol: 'USD/JPY', name: 'US Dollar / Yen', nameBn: 'ইউএস ডলার / ইয়েন', category: 'forex', twelveData: 'USD/JPY', yahoo: 'USDJPY=X', basePrice: 151.42, precision: 3, volatility: 0.001 },
+  { id: 'usd-chf', symbol: 'USD/CHF', name: 'US Dollar / Swiss Franc', nameBn: 'ইউএস ডলার / সুইস ফ্রাঙ্ক', category: 'forex', twelveData: 'USD/CHF', yahoo: 'USDCHF=X', basePrice: 0.9012, precision: 5, volatility: 0.0009 },
+  { id: 'aud-usd', symbol: 'AUD/USD', name: 'Australian Dollar / US Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / ইউএস ডলার', category: 'forex', twelveData: 'AUD/USD', yahoo: 'AUDUSD=X', basePrice: 0.6584, precision: 5, volatility: 0.0012 },
+  { id: 'usd-cad', symbol: 'USD/CAD', name: 'US Dollar / Canadian Dollar', nameBn: 'ইউএস ডলার / কানাডিয়ান ডলার', category: 'forex', twelveData: 'USD/CAD', yahoo: 'USDCAD=X', basePrice: 1.3642, precision: 5, volatility: 0.0009 },
+  { id: 'nzd-usd', symbol: 'NZD/USD', name: 'New Zealand Dollar / US Dollar', nameBn: 'নিউজিল্যান্ড ডলার / ইউএস ডলার', category: 'forex', twelveData: 'NZD/USD', yahoo: 'NZDUSD=X', basePrice: 0.6012, precision: 5, volatility: 0.0013 },
+  { id: 'eur-gbp', symbol: 'EUR/GBP', name: 'Euro / Pound', nameBn: 'ইউরো / পাউন্ড', category: 'forex', twelveData: 'EUR/GBP', yahoo: 'EURGBP=X', basePrice: 0.8524, precision: 5, volatility: 0.0008 },
+  { id: 'eur-jpy', symbol: 'EUR/JPY', name: 'Euro / Yen', nameBn: 'ইউরো / ইয়েন', category: 'forex', twelveData: 'EUR/JPY', yahoo: 'EURJPY=X', basePrice: 164.18, precision: 3, volatility: 0.0011 },
+  { id: 'gbp-jpy', symbol: 'GBP/JPY', name: 'Pound / Yen', nameBn: 'পাউন্ড / ইয়েন', category: 'forex', twelveData: 'GBP/JPY', yahoo: 'GBPJPY=X', basePrice: 192.54, precision: 3, volatility: 0.0013 },
+  { id: 'eur-chf', symbol: 'EUR/CHF', name: 'Euro / Swiss Franc', nameBn: 'ইউরো / সুইস ফ্রাঙ্ক', category: 'forex', twelveData: 'EUR/CHF', yahoo: 'EURCHF=X', basePrice: 0.9768, precision: 5, volatility: 0.0007 },
+  { id: 'aud-jpy', symbol: 'AUD/JPY', name: 'Australian Dollar / Yen', nameBn: 'অস্ট্রেলিয়ান ডলার / ইয়েন', category: 'forex', twelveData: 'AUD/JPY', yahoo: 'AUDJPY=X', basePrice: 99.68, precision: 3, volatility: 0.0014 },
+  { id: 'chf-jpy', symbol: 'CHF/JPY', name: 'Swiss Franc / Yen', nameBn: 'সুইস ফ্রাঙ্ক / ইয়েন', category: 'forex', twelveData: 'CHF/JPY', yahoo: 'CHFJPY=X', basePrice: 168.02, precision: 3, volatility: 0.0011 },
+  { id: 'cad-jpy', symbol: 'CAD/JPY', name: 'Canadian Dollar / Yen', nameBn: 'কানাডিয়ান ডলার / ইয়েন', category: 'forex', twelveData: 'CAD/JPY', yahoo: 'CADJPY=X', basePrice: 111.02, precision: 3, volatility: 0.0012 },
+  { id: 'nzd-jpy', symbol: 'NZD/JPY', name: 'New Zealand Dollar / Yen', nameBn: 'নিউজিল্যান্ড ডলার / ইয়েন', category: 'forex', twelveData: 'NZD/JPY', yahoo: 'NZDJPY=X', basePrice: 91.04, precision: 3, volatility: 0.0015 },
+  { id: 'eur-aud', symbol: 'EUR/AUD', name: 'Euro / Australian Dollar', nameBn: 'ইউরো / অস্ট্রেলিয়ান ডলার', category: 'forex', twelveData: 'EUR/AUD', yahoo: 'EURAUD=X', basePrice: 1.6468, precision: 5, volatility: 0.0011 },
+  { id: 'eur-cad', symbol: 'EUR/CAD', name: 'Euro / Canadian Dollar', nameBn: 'ইউরো / কানাডিয়ান ডলার', category: 'forex', twelveData: 'EUR/CAD', yahoo: 'EURCAD=X', basePrice: 1.4792, precision: 5, volatility: 0.001 },
+  { id: 'gbp-aud', symbol: 'GBP/AUD', name: 'Pound / Australian Dollar', nameBn: 'পাউন্ড / অস্ট্রেলিয়ান ডলার', category: 'forex', twelveData: 'GBP/AUD', yahoo: 'GBPAUD=X', basePrice: 1.9318, precision: 5, volatility: 0.0013 },
+  { id: 'gbp-cad', symbol: 'GBP/CAD', name: 'Pound / Canadian Dollar', nameBn: 'পাউন্ড / কানাডিয়ান ডলার', category: 'forex', twelveData: 'GBP/CAD', yahoo: 'GBPCAD=X', basePrice: 1.7324, precision: 5, volatility: 0.0012 },
+  { id: 'aud-nzd', symbol: 'AUD/NZD', name: 'Australian Dollar / New Zealand Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / নিউজিল্যান্ড ডলার', category: 'forex', twelveData: 'AUD/NZD', yahoo: 'AUDNZD=X', basePrice: 1.0952, precision: 5, volatility: 0.0009 },
+  { id: 'aud-cad', symbol: 'AUD/CAD', name: 'Australian Dollar / Canadian Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / কানাডিয়ান ডলার', category: 'forex', twelveData: 'AUD/CAD', yahoo: 'AUDCAD=X', basePrice: 0.8984, precision: 5, volatility: 0.0011 },
+  { id: 'usd-sgd', symbol: 'USD/SGD', name: 'US Dollar / Singapore Dollar', nameBn: 'ইউএস ডলার / সিঙ্গাপুর ডলার', category: 'forex', twelveData: 'USD/SGD', yahoo: 'USDSGD=X', basePrice: 1.3428, precision: 5, volatility: 0.0006 },
+  { id: 'usd-hkd', symbol: 'USD/HKD', name: 'US Dollar / Hong Kong Dollar', nameBn: 'ইউএস ডলার / হংকং ডলার', category: 'forex', twelveData: 'USD/HKD', yahoo: 'USDHKD=X', basePrice: 7.8124, precision: 5, volatility: 0.0002 },
+  { id: 'usd-mxn', symbol: 'USD/MXN', name: 'US Dollar / Mexican Peso', nameBn: 'ইউএস ডলার / মেক্সিকান পেসো', category: 'forex', twelveData: 'USD/MXN', yahoo: 'USDMXN=X', basePrice: 17.124, precision: 4, volatility: 0.0018 },
+  { id: 'usd-zar', symbol: 'USD/ZAR', name: 'US Dollar / South African Rand', nameBn: 'ইউএস ডলার / দক্ষিণ আফ্রিকান র্যান্ড', category: 'forex', twelveData: 'USD/ZAR', yahoo: 'USDZAR=X', basePrice: 18.642, precision: 4, volatility: 0.0022 },
+  { id: 'usd-try', symbol: 'USD/TRY', name: 'US Dollar / Turkish Lira', nameBn: 'ইউএস ডলার / তুর্কি লিরা', category: 'forex', twelveData: 'USD/TRY', yahoo: 'USDTRY=X', basePrice: 32.418, precision: 4, volatility: 0.0028 },
+  { id: 'xau-usd', symbol: 'XAU/USD', name: 'Gold', nameBn: 'স্বর্ণ (গোল্ড)', category: 'forex', twelveData: 'XAU/USD', yahoo: 'XAUUSD=X', basePrice: 2385.4, precision: 2, volatility: 0.0022 },
+  { id: 'xag-usd', symbol: 'XAG/USD', name: 'Silver', nameBn: 'রূপা (সিলভার)', category: 'forex', twelveData: 'XAG/USD', yahoo: 'XAGUSD=X', basePrice: 28.142, precision: 3, volatility: 0.0032 },
 ];
 
 const SCAN_ASSET_IDS = ['btc-usdt', 'eth-usdt', 'sol-usdt', 'eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
@@ -120,7 +125,10 @@ const HTF_MAP: Record<string, string | null> = {
 
 const CANDLE_COUNT = 300;
 const CHART_CANDLES = 180;
-const CACHE_TTL_MS = 3 * 60_000;
+// Live-matching freshness: the analysis cache is short so the 60s client
+// re-poll always recomputes from recent candles. The AI explanation is cached
+// separately (per signal decision) so this does not multiply Gemini calls.
+const CACHE_TTL_MS = 60_000;
 const FORCE_MIN_AGE_MS = 30_000;
 
 /* ------------------------------------------------------------------ */
@@ -152,23 +160,33 @@ function round(value: number, precision: number): number {
   return Math.round(value * f) / f;
 }
 
-async function fetchWithTimeout(url: string, timeoutMs: number): Promise<globalThis.Response> {
+const MARKET_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+
+async function fetchWithTimeout(url: string, timeoutMs: number, headers?: Record<string, string>): Promise<globalThis.Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { signal: controller.signal });
+    return await fetch(url, { signal: controller.signal, headers });
   } finally {
     clearTimeout(timer);
   }
 }
 
 /* ------------------------------------------------------------------ */
-/* Market data: live fetch with circuit breaker + simulated fallback   */
+/* Market data: live fetch with per-provider breaker + simulated fallback */
 /* ------------------------------------------------------------------ */
 
-// When outbound market APIs are unreachable (e.g. sandboxed preview or host
-// firewall), stop hammering them for a while and serve simulated data.
-let liveFetchBlockedUntil = 0;
+// Per-provider circuit breakers. A failure of ONE provider (e.g. Binance)
+// only backs off that provider for 60s — it never forces the other providers
+// (Yahoo / Twelve Data) or other asset classes into simulated mode.
+const PROVIDER_BACKOFF_MS = 60_000;
+const providerBlockedUntil: Record<string, number> = { binance: 0, twelvedata: 0, yahoo: 0 };
+function providerBlocked(name: string): boolean {
+  return Date.now() < (providerBlockedUntil[name] ?? 0);
+}
+function blockProvider(name: string): void {
+  providerBlockedUntil[name] = Date.now() + PROVIDER_BACKOFF_MS;
+}
 
 /**
  * TwelveData free-tier credit budget. The free plan allows ~8 API credits per
@@ -201,41 +219,74 @@ function tdConsumeCredits(n: number): void {
  */
 async function prewarmForexCache(assets: AnalysisAsset[], tfKey: string): Promise<void> {
   const twelveKey = process.env.TWELVE_DATA_API_KEY;
-  if (!twelveKey || Date.now() < liveFetchBlockedUntil) return;
-  const tf = TIMEFRAMES[tfKey];
   const needed = assets.filter((a) => {
-    if (!a.twelveData) return false;
     const hit = candleCache.get(`${a.id}|${tfKey}`);
     return !(hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS);
   });
   if (needed.length === 0) return;
-  const budget = tdRemainingCredits();
-  if (budget <= 0) return; // everything will simulate via the single-fetch path
-  const batch = needed.slice(0, budget);
-  const symbols = batch.map((a) => a.twelveData!).join(',');
-  try {
-    const res = await fetchWithTimeout(
-      `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
-      8000
-    );
-    if (res.ok) {
-      const json: any = await res.json();
-      tdConsumeCredits(batch.length);
-      for (const a of batch) {
-        const sym = a.twelveData!;
-        // Batch response is keyed by symbol; a single-symbol request is flat.
-        const node = batch.length === 1 ? json : json?.[sym];
-        const parsed = parseTwelveData(node);
-        if (parsed) {
-          candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: 'live' }, at: Date.now() });
+
+  // Preferred: one Twelve Data batch request (only when a key is configured).
+  if (twelveKey && !providerBlocked('twelvedata')) {
+    const batch = needed.filter((a) => a.twelveData).slice(0, tdRemainingCredits());
+    if (batch.length > 0) {
+      const tf = TIMEFRAMES[tfKey];
+      const symbols = batch.map((a) => a.twelveData!).join(',');
+      try {
+        const res = await fetchWithTimeout(
+          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+          8000
+        );
+        if (res.ok) {
+          const json: any = await res.json();
+          tdConsumeCredits(batch.length);
+          let any = false;
+          for (const a of batch) {
+            const sym = a.twelveData!;
+            // Batch response is keyed by symbol; a single-symbol request is flat.
+            const node = batch.length === 1 ? json : json?.[sym];
+            const parsed = parseTwelveData(node);
+            if (parsed) {
+              candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: 'live', note: 'twelvedata' }, at: Date.now() });
+              any = true;
+            }
+          }
+          if (any) return;
         }
+      } catch {
+        // fall through to the keyless Yahoo path
       }
-      return;
+      blockProvider('twelvedata');
     }
-  } catch {
-    // fall through — single-fetch path will simulate
   }
-  liveFetchBlockedUntil = Date.now() + 60_000;
+
+  // Keyless fallback: Yahoo Finance covers every forex pair + metals without
+  // an API key, so forex scans stay LIVE even with no Twelve Data key at all.
+  await prewarmYahooCache(needed, tfKey);
+}
+
+/** Warm the candle cache from Yahoo for several assets in parallel (keyless). */
+async function prewarmYahooCache(assets: AnalysisAsset[], tfKey: string): Promise<void> {
+  if (providerBlocked('yahoo')) return;
+  const needed = assets.filter((a) => {
+    if (!a.yahoo) return false;
+    const hit = candleCache.get(`${a.id}|${tfKey}`);
+    return !(hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS);
+  });
+  if (needed.length === 0) return;
+  // Limit concurrency so a 28-pair scan does not open 28 sockets at once.
+  const CONCURRENCY = 6;
+  for (let i = 0; i < needed.length; i += CONCURRENCY) {
+    const chunk = needed.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (a) => {
+        const parsed = await fetchYahooCandles(a, tfKey);
+        if (parsed) {
+          candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: 'live', note: 'yahoo' }, at: Date.now() });
+        }
+      })
+    );
+    if (providerBlocked('yahoo')) return; // stop early once Yahoo backs off
+  }
 }
 
 interface CandleFetchResult {
@@ -552,6 +603,84 @@ function parseTwelveData(json: any): Candle[] | null {
   return candles.length >= 60 ? candles : null;
 }
 
+/**
+ * Yahoo Finance chart interval + range per timeframe. Yahoo has no native 4h
+ * interval, so 4h is aggregated from 60m candles aligned to 4h UTC boundaries.
+ * Ranges are chosen to comfortably exceed CANDLE_COUNT bars even across
+ * weekend/holiday gaps in the forex feed.
+ */
+const YAHOO_TF: Record<string, { interval: string; range: string; aggregate?: boolean }> = {
+  '5m': { interval: '5m', range: '5d' },
+  '15m': { interval: '15m', range: '1mo' },
+  '1h': { interval: '60m', range: '1mo' },
+  '4h': { interval: '60m', range: '3mo', aggregate: true },
+  '1d': { interval: '1d', range: '2y' },
+  '1w': { interval: '1wk', range: 'max' },
+};
+
+/** Roll fine-grained candles up into fixed UTC-aligned buckets (e.g. 60m → 4h). */
+function aggregateToTimeframe(candles: Candle[], tfMs: number): Candle[] {
+  const buckets = new Map<number, Candle>();
+  for (const c of candles) {
+    const bucket = Math.floor(c.time / tfMs) * tfMs;
+    const existing = buckets.get(bucket);
+    if (!existing) {
+      buckets.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
+    } else {
+      existing.high = Math.max(existing.high, c.high);
+      existing.low = Math.min(existing.low, c.low);
+      existing.close = c.close;
+      existing.volume += c.volume;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.time - b.time);
+}
+
+/** Parse a Yahoo Finance v8 chart response into candles (optionally aggregated). */
+function parseYahooChart(json: any, targetTfMs?: number): Candle[] | null {
+  const result = json?.chart?.result?.[0];
+  const ts = result?.timestamp;
+  const quote = result?.indicators?.quote?.[0];
+  if (!Array.isArray(ts) || !quote) return null;
+  const candles: Candle[] = [];
+  for (let i = 0; i < ts.length; i++) {
+    const time = Number(ts[i]) * 1000;
+    const open = Number(quote.open?.[i]);
+    const high = Number(quote.high?.[i]);
+    const low = Number(quote.low?.[i]);
+    const close = Number(quote.close?.[i]);
+    const volume = Number(quote.volume?.[i]) || 0;
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume });
+  }
+  candles.sort((a, b) => a.time - b.time);
+  let out = targetTfMs ? aggregateToTimeframe(candles, targetTfMs) : candles;
+  out = out.slice(-CANDLE_COUNT);
+  return out.length >= 60 ? out : null;
+}
+
+/** Keyless live candles from Yahoo Finance (forex/metals primary, crypto fallback). */
+async function fetchYahooCandles(asset: AnalysisAsset, tfKey: string): Promise<Candle[] | null> {
+  if (!asset.yahoo || providerBlocked('yahoo')) return null;
+  const map = YAHOO_TF[tfKey];
+  if (!map) return null;
+  const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+  for (const host of hosts) {
+    try {
+      const url = `${host}/v8/finance/chart/${encodeURIComponent(asset.yahoo)}?interval=${map.interval}&range=${map.range}&includePrePost=false`;
+      const res = await fetchWithTimeout(url, 6000, { 'User-Agent': MARKET_UA, Accept: 'application/json' });
+      if (res.ok) {
+        const parsed = parseYahooChart(await res.json(), map.aggregate ? TIMEFRAMES[tfKey].ms : undefined);
+        if (parsed) return parsed;
+      }
+    } catch {
+      // try next host
+    }
+  }
+  blockProvider('yahoo');
+  return null;
+}
+
 function simulateCandles(asset: AnalysisAsset, tfKey: string): Candle[] {
   const tf = TIMEFRAMES[tfKey];
   // Seed changes every 5 minutes so the demo market evolves but stays stable
@@ -591,7 +720,7 @@ function simulateCandles(asset: AnalysisAsset, tfKey: string): Candle[] {
 // timeframe matrix reuse the same fetch instead of hitting the API repeatedly
 // (important for the Twelve Data free-tier quota).
 const candleCache = new Map<string, { result: CandleFetchResult; at: number }>();
-const CANDLE_CACHE_TTL_MS = 60_000;
+const CANDLE_CACHE_TTL_MS = 30_000;
 
 async function fetchCandles(asset: AnalysisAsset, tfKey: string): Promise<CandleFetchResult> {
   const key = `${asset.id}|${tfKey}`;
@@ -612,12 +741,9 @@ function cachedCandlesOnly(asset: AnalysisAsset, tfKey: string): Candle[] | null
 async function fetchCandlesLive(asset: AnalysisAsset, tfKey: string): Promise<CandleFetchResult> {
   const tf = TIMEFRAMES[tfKey];
 
-  if (Date.now() < liveFetchBlockedUntil) {
-    return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'live-unreachable' };
-  }
-
   // Crypto: Binance public klines (no API key required), with mirror fallback.
-  if (asset.category === 'crypto' && asset.binance) {
+  // A Binance outage only backs off Binance — Yahoo still serves live crypto.
+  if (asset.category === 'crypto' && asset.binance && !providerBlocked('binance')) {
     const hosts = ['https://api.binance.com', 'https://data-api.binance.vision'];
     for (const host of hosts) {
       try {
@@ -627,39 +753,45 @@ async function fetchCandlesLive(asset: AnalysisAsset, tfKey: string): Promise<Ca
         );
         if (res.ok) {
           const parsed = parseBinanceKlines(await res.json());
-          if (parsed) return { candles: parsed, dataSource: 'live' };
+          if (parsed) return { candles: parsed, dataSource: 'live', note: 'binance' };
         }
       } catch {
         // try next host
       }
     }
-    liveFetchBlockedUntil = Date.now() + 10 * 60_000;
-    return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'live-unreachable' };
+    blockProvider('binance');
   }
 
-  // Forex: Twelve Data free tier (server-side key only).
+  // Forex/metals: Twelve Data first when a key is configured (native 4h + 1w).
   const twelveKey = process.env.TWELVE_DATA_API_KEY;
-  if (asset.twelveData && twelveKey) {
-    if (tdRemainingCredits() <= 0) {
-      return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'rate-limited' };
-    }
-    tdConsumeCredits(1);
-    try {
-      const res = await fetchWithTimeout(
-        `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
-        6000
-      );
-      if (res.ok) {
-        const parsed = parseTwelveData(await res.json());
-        if (parsed) return { candles: parsed, dataSource: 'live' };
+  if (asset.category === 'forex' && asset.twelveData && twelveKey && !providerBlocked('twelvedata')) {
+    if (tdRemainingCredits() > 0) {
+      tdConsumeCredits(1);
+      try {
+        const res = await fetchWithTimeout(
+          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+          6000
+        );
+        if (res.ok) {
+          const parsed = parseTwelveData(await res.json());
+          if (parsed) return { candles: parsed, dataSource: 'live', note: 'twelvedata' };
+        }
+      } catch {
+        // fall through to the keyless Yahoo path
       }
-    } catch {
-      // fall through to simulated
+      blockProvider('twelvedata');
     }
-    return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'live-unreachable' };
+    // Out of credits → Yahoo below (no more forced simulation on rate limit).
   }
 
-  return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'forex-key-missing' };
+  // Keyless Yahoo Finance: live forex, metals AND crypto fallback. This is the
+  // fix for "analysis doesn't match the live market" — forex no longer depends
+  // on a paid/keyed feed, and a single provider outage cannot silence the rest.
+  const yahoo = await fetchYahooCandles(asset, tfKey);
+  if (yahoo) return { candles: yahoo, dataSource: 'live', note: 'yahoo' };
+
+  // Every live source failed/backed off → clearly-labelled simulated fallback.
+  return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'live-unreachable' };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1573,6 +1705,35 @@ interface AiReview {
   reasonBn: string;
 }
 
+// The analysis cache is short (60s) so prices track the live market closely.
+// To keep that from multiplying Gemini calls, the AI *explanation* is cached
+// per rule-engine decision (signal + confidence) and re-validated against the
+// fresh snapshot before reuse — stale or mismatched text is never shown.
+const AI_REVIEW_TTL_MS = 10 * 60_000;
+const aiReviewCache = new Map<string, { review: AiReview; at: number }>();
+
+/** Apply a validated AI review onto the rule-engine suggestion (levels stay). */
+function applyAiReview(parsed: AiReview, fallback: TradeSuggestion): TradeSuggestion {
+  // The AI may only LOWER confidence — never raise it. Every level, the
+  // score, checklist and management plan stay 100% rule-engine output.
+  const conf: TradeSuggestion['confidence'] =
+    CONF_RANK[parsed.confidence] < CONF_RANK[fallback.confidence] ? parsed.confidence : fallback.confidence;
+  let plainBn = fallback.plainBn;
+  let plainEn = fallback.plainEn;
+  if (conf !== fallback.confidence) {
+    plainEn = plainEn.replace(`, ${fallback.confidence} confidence)`, `, ${conf} confidence)`);
+    plainBn = plainBn.replace(`আস্থা ${CONF_BN[fallback.confidence]})`, `আস্থা ${CONF_BN[conf]})`);
+  }
+  return {
+    ...fallback,
+    confidence: conf,
+    reasonEn: parsed.reasonEn.slice(0, 600),
+    reasonBn: parsed.reasonBn.slice(0, 600),
+    plainBn,
+    plainEn,
+  };
+}
+
 /**
  * The AI is an explainer, not a decision-maker: it must confirm the rule
  * engine's signal, may only LOWER confidence, and every number it mentions
@@ -1607,6 +1768,14 @@ async function geminiSuggestion(
 ): Promise<{ suggestion: TradeSuggestion; engine: 'gemini' | 'rules' }> {
   const client = getGeminiClient();
   if (!client) return { suggestion: fallback, engine: 'rules' };
+
+  // Reuse a recent explanation for the SAME rule-engine decision when it still
+  // fact-checks against the fresh snapshot (numbers must match live data).
+  const reviewKey = `${asset.id}|${tfKey}|${fallback.signal}|${fallback.confidence}`;
+  const cachedReview = aiReviewCache.get(reviewKey);
+  if (cachedReview && Date.now() - cachedReview.at < AI_REVIEW_TTL_MS && validAiReview(cachedReview.review, snap, fallback)) {
+    return { suggestion: applyAiReview(cachedReview.review, fallback), engine: 'gemini' };
+  }
 
   const p = asset.precision;
   const okCount = fallback.checks.filter((c) => c.ok).length;
@@ -1667,25 +1836,8 @@ Return ONLY JSON:
     if (text) {
       const parsed = JSON.parse(text);
       if (validAiReview(parsed, snap, fallback)) {
-        // The AI may only LOWER confidence — never raise it. Every level, the
-        // score, checklist and management plan stay 100% rule-engine output.
-        const conf: TradeSuggestion['confidence'] =
-          CONF_RANK[parsed.confidence] < CONF_RANK[fallback.confidence] ? parsed.confidence : fallback.confidence;
-        let plainBn = fallback.plainBn;
-        let plainEn = fallback.plainEn;
-        if (conf !== fallback.confidence) {
-          plainEn = plainEn.replace(`, ${fallback.confidence} confidence)`, `, ${conf} confidence)`);
-          plainBn = plainBn.replace(`আস্থা ${CONF_BN[fallback.confidence]})`, `আস্থা ${CONF_BN[conf]})`);
-        }
-        const clean: TradeSuggestion = {
-          ...fallback,
-          confidence: conf,
-          reasonEn: parsed.reasonEn.slice(0, 600),
-          reasonBn: parsed.reasonBn.slice(0, 600),
-          plainBn,
-          plainEn,
-        };
-        return { suggestion: clean, engine: 'gemini' };
+        aiReviewCache.set(reviewKey, { review: parsed, at: Date.now() });
+        return { suggestion: applyAiReview(parsed, fallback), engine: 'gemini' };
       }
     }
   } catch {
@@ -2135,7 +2287,9 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
       timeframes: Object.keys(TIMEFRAMES).filter((t) => t !== '1w'),
       scanAssets: SCAN_ASSET_IDS,
       aiEnabled: Boolean(getGeminiClient()),
-      forexLiveEnabled: Boolean(process.env.TWELVE_DATA_API_KEY),
+      // Forex/metals are live out-of-the-box via keyless Yahoo Finance;
+      // TWELVE_DATA_API_KEY is an optional quality upgrade, not a requirement.
+      forexLiveEnabled: true,
     });
   });
 
