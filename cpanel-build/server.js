@@ -2287,7 +2287,7 @@ function learnedMultiplier(store, key) {
   return Math.round(Math.max(0.6, Math.min(1.4, raw)) * 100) / 100;
 }
 function learnFromOutcome(h, store = learning, now = Date.now()) {
-  if (h.dataSource === "simulated") return false;
+  if (h.dataSource === "simulated" && h.outcomeSource !== "manual") return false;
   const win = h.outcome === "TP1" || h.outcome === "TP2";
   const loss = h.outcome === "SL";
   if (!win && !loss || store.learnedIds.includes(h.id)) return false;
@@ -2308,6 +2308,62 @@ function learnFromOutcome(h, store = learning, now = Date.now()) {
   store.learnedIds = store.learnedIds.slice(0, 500);
   return true;
 }
+function unlearnOutcome(h, store = learning) {
+  const idx = store.learnedIds.indexOf(h.id);
+  if (idx === -1) return false;
+  store.learnedIds.splice(idx, 1);
+  const win = h.outcome === "TP1" || h.outcome === "TP2";
+  const loss = h.outcome === "SL";
+  if (!win && !loss) return false;
+  const dec = (rec, key) => {
+    const s = rec[key];
+    if (!s) return;
+    if (win) s.wins = Math.max(0, s.wins - 1);
+    else s.losses = Math.max(0, s.losses - 1);
+  };
+  for (const key of h.factorKeys ?? []) {
+    if (key.split(":")[1] === h.signal) dec(store.factors, key);
+  }
+  dec(store.assets, `${h.assetId}|${h.timeframe}`);
+  if (h.regime) dec(store.regimes, h.regime);
+  if (h.sessionQuality) dec(store.sessions, h.sessionQuality);
+  store.samples = Math.max(0, store.samples - 1);
+  return true;
+}
+function applyHistoryFeedback(id, result) {
+  const h = history.find((x) => x.id === id);
+  if (!h) return { ok: false, code: "NOT_FOUND" };
+  if (h.signal !== "BUY" && h.signal !== "SELL") return { ok: false, code: "NOT_ACTIONABLE" };
+  const now = Date.now();
+  if (result === "CLEAR") {
+    if (h.outcomeSource !== "manual") return { ok: true, entry: h };
+    unlearnOutcome(h);
+    h.outcome = h.autoOutcome ?? "PENDING";
+    h.outcomeAt = h.autoOutcomeAt;
+    delete h.outcomeSource;
+    delete h.autoOutcome;
+    delete h.autoOutcomeAt;
+    learnFromOutcome(h, learning, now);
+    saveHistory();
+    saveLearning();
+    return { ok: true, entry: h };
+  }
+  if (h.outcomeSource === "manual" && (result === "WIN" && h.outcome === "TP1" || result === "LOSS" && h.outcome === "SL")) {
+    return { ok: true, entry: h };
+  }
+  unlearnOutcome(h);
+  if (h.outcomeSource !== "manual") {
+    h.autoOutcome = h.outcome ?? "PENDING";
+    h.autoOutcomeAt = h.outcomeAt;
+  }
+  h.outcome = result === "WIN" ? "TP1" : "SL";
+  h.outcomeAt = now;
+  h.outcomeSource = "manual";
+  learnFromOutcome(h, learning, now);
+  saveHistory();
+  saveLearning();
+  return { ok: true, entry: h };
+}
 function learningSummary(store = learning) {
   const rows = (rec) => Object.entries(rec).map(([key, s]) => {
     const n = s.wins + s.losses;
@@ -2323,8 +2379,8 @@ function learningSummary(store = learning) {
       assets: rows(store.assets),
       regimes: rows(store.regimes),
       sessions: rows(store.sessions),
-      note: "The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss). Demo/simulated signals are never learned from, so fabricated outcomes cannot skew real decisions. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6\u20131.4\xD7. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.",
-      noteBn: "\u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BF \u09B2\u09BE\u0987\u09AD-\u09A1\u09C7\u099F\u09BE \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2\u09C7\u09B0 \u09AA\u09CD\u09B0\u0995\u09C3\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2 (TP1/TP2 = \u099C\u09AF\u09BC, SL = \u09AA\u09B0\u09BE\u099C\u09AF\u09BC) \u09A5\u09C7\u0995\u09C7 \u09B6\u09C7\u0996\u09C7\u0964 \u09A1\u09C7\u09AE\u09CB/\u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A5\u09C7\u0995\u09C7 \u0995\u0996\u09A8\u09CB \u09B6\u09C7\u0996\u09C7 \u09A8\u09BE, \u09A4\u09BE\u0987 \u09AC\u09BE\u09A8\u09BE\u09A8\u09CB \u09AB\u09B2\u09BE\u09AB\u09B2 \u0986\u09B8\u09B2 \u09B8\u09BF\u09A6\u09CD\u09A7\u09BE\u09A8\u09CD\u09A4\u0995\u09C7 \u09AA\u09CD\u09B0\u09AD\u09BE\u09AC\u09BF\u09A4 \u0995\u09B0\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7 \u09A8\u09BE\u0964 \u09EE\u099F\u09BF\u09B0 \u0995\u09AE \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09AF\u09BE\u0995\u09CD\u099F\u09B0\u09C7\u09B0 \u0993\u099C\u09A8 \u09AC\u09A6\u09B2\u09BE\u09AF\u09BC \u09A8\u09BE; \u099B\u09CB\u099F \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09AA\u09CD\u09B0\u09B6\u09AE\u09BF\u09A4 \u098F\u09AC\u0982 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09E6.\u09EC\u2013\u09E7.\u09EA \u0997\u09C1\u09A3\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B8\u09C0\u09AE\u09BE\u09AC\u09A6\u09CD\u09A7\u0964 \u0995\u09CB\u09A8\u09CB \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BE \u09B0\u09C7\u099C\u09BF\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09AA\u09BE\u09B0\u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u0996\u09BE\u09B0\u09BE\u09AA \u09B9\u09B2\u09C7 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09AF\u09BC\u0964 \u09B6\u09C1\u09A7\u09C1\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B6\u09BF\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995\u0964"
+      note: "The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss) AND from your one-click \u2705/\u274C feedback, which is always learned immediately as a human-verified real result. Automatic outcomes from demo/simulated signals are never learned from. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6\u20131.4\xD7. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.",
+      noteBn: "\u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BF \u09B2\u09BE\u0987\u09AD-\u09A1\u09C7\u099F\u09BE \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2\u09C7\u09B0 \u09AA\u09CD\u09B0\u0995\u09C3\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2 (TP1/TP2 = \u099C\u09AF\u09BC, SL = \u09AA\u09B0\u09BE\u099C\u09AF\u09BC) \u098F\u09AC\u0982 \u0986\u09AA\u09A8\u09BE\u09B0 \u098F\u0995-\u0995\u09CD\u09B2\u09BF\u0995 \u2705/\u274C \u09AB\u09BF\u09A1\u09AC\u09CD\u09AF\u09BE\u0995 \u09A5\u09C7\u0995\u09C7 \u09B6\u09C7\u0996\u09C7 \u2014 \u0986\u09AA\u09A8\u09BE\u09B0 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09AB\u09B2\u09BE\u09AB\u09B2 \u09AE\u09BE\u09A8\u09C1\u09B7\u09C7\u09B0 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u0986\u09B8\u09B2 \u09AB\u09B2\u09BE\u09AB\u09B2 \u09B9\u09BF\u09B8\u09C7\u09AC\u09C7 \u09B8\u09BE\u09A5\u09C7 \u09B8\u09BE\u09A5\u09C7 \u09B6\u09C7\u0996\u09BE \u09B9\u09AF\u09BC\u0964 \u09A1\u09C7\u09AE\u09CB/\u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2\u09C7\u09B0 \u09B8\u09CD\u09AC\u09AF\u09BC\u0982\u0995\u09CD\u09B0\u09BF\u09AF\u09BC \u09AB\u09B2\u09BE\u09AB\u09B2 \u09A5\u09C7\u0995\u09C7 \u0995\u0996\u09A8\u09CB \u09B6\u09C7\u0996\u09C7 \u09A8\u09BE\u0964 \u09EE\u099F\u09BF\u09B0 \u0995\u09AE \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09AF\u09BE\u0995\u09CD\u099F\u09B0\u09C7\u09B0 \u0993\u099C\u09A8 \u09AC\u09A6\u09B2\u09BE\u09AF\u09BC \u09A8\u09BE; \u099B\u09CB\u099F \u09A8\u09AE\u09C1\u09A8\u09BE\u09AF\u09BC \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09AA\u09CD\u09B0\u09B6\u09AE\u09BF\u09A4 \u098F\u09AC\u0982 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09E6.\u09EC\u2013\u09E7.\u09EA \u0997\u09C1\u09A3\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B8\u09C0\u09AE\u09BE\u09AC\u09A6\u09CD\u09A7\u0964 \u0995\u09CB\u09A8\u09CB \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BE \u09B0\u09C7\u099C\u09BF\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09AA\u09BE\u09B0\u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u0996\u09BE\u09B0\u09BE\u09AA \u09B9\u09B2\u09C7 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09AF\u09BC\u0964 \u09B6\u09C1\u09A7\u09C1\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B6\u09BF\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995\u0964"
     }
   };
 }
@@ -2732,6 +2788,26 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
     history = [];
     saveHistory();
     res.json({ status: "success", message: "Analysis history cleared." });
+  });
+  app2.post("/api/analysis/history/feedback", requireAnalysisAdmin, (req, res) => {
+    const s = requireAnalysisCsrf(req, res);
+    if (!s) return;
+    const { id, result } = req.body ?? {};
+    if (typeof id !== "string" || !id || result !== "WIN" && result !== "LOSS" && result !== "CLEAR") {
+      res.status(400).json({ status: "error", code: "BAD_REQUEST", error: "Provide a signal id and result WIN, LOSS or CLEAR." });
+      return;
+    }
+    const r = applyHistoryFeedback(id, result);
+    if (!r.ok) {
+      const status = r.code === "NOT_FOUND" ? 404 : 400;
+      res.status(status).json({
+        status: "error",
+        code: r.code,
+        error: r.code === "NOT_FOUND" ? "Signal not found in history." : "Only BUY/SELL signals can receive feedback."
+      });
+      return;
+    }
+    res.json({ status: "success", entry: r.entry, learning: learningSummary() });
   });
 }
 

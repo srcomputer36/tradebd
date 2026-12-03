@@ -270,6 +270,11 @@ export interface HistoryEntry {
   regime?: MarketRegime;
   outcome?: SignalOutcome;
   outcomeAt?: number;
+  /** 'manual' = one-click user feedback (human-verified real result). */
+  outcomeSource?: 'manual';
+  /** Auto-tracked outcome preserved while manual feedback overrides it. */
+  autoOutcome?: SignalOutcome;
+  autoOutcomeAt?: number;
 }
 
 export interface ConfidenceTierStat {

@@ -1011,6 +1011,29 @@ if ($route === '/history/clear' && $method === 'POST') {
     tb_json_out(['status' => 'success', 'message' => 'Analysis history cleared.']);
 }
 
+// One-click trade feedback: mark a signal WIN/LOSS (or CLEAR) — the engine
+// learns the human-verified result immediately.
+if ($route === '/history/feedback' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    $body = tb_request_body();
+    $id = isset($body['id']) ? $body['id'] : null;
+    $result = isset($body['result']) ? $body['result'] : null;
+    if (!is_string($id) || $id === '' || !in_array($result, ['WIN', 'LOSS', 'CLEAR'], true)) {
+        tb_json_out(['status' => 'error', 'code' => 'BAD_REQUEST', 'error' => 'Provide a signal id and result WIN, LOSS or CLEAR.'], 400);
+    }
+    $history = tb_history_load($TB_HISTORY_FILE);
+    $learning = tb_learning_load($TB_LEARNING_FILE);
+    $r = tb_apply_feedback($history, $id, $result, $learning, tb_now_ms());
+    if (!$r['ok']) {
+        $status = $r['code'] === 'NOT_FOUND' ? 404 : 400;
+        tb_json_out(['status' => 'error', 'code' => $r['code'], 'error' => $r['code'] === 'NOT_FOUND' ? 'Signal not found in history.' : 'Only BUY/SELL signals can receive feedback.'], $status);
+    }
+    tb_history_save($TB_HISTORY_FILE, $history);
+    tb_learning_save($TB_LEARNING_FILE, $learning);
+    tb_json_out(['status' => 'success', 'entry' => $r['entry'], 'learning' => tb_learning_summary($learning)]);
+}
+
 /* ---------------- data: self-learning ---------------- */
 if ($route === '/learning' && $method === 'GET') {
     tb_require_admin($TB_SESSIONS_FILE);

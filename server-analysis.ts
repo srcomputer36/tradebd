@@ -2106,7 +2106,9 @@ function learnedMultiplier(store: LearningStore, key: string): number {
  *  Demo/simulated signals are NEVER learned from — fabricated outcomes must
  *  not contaminate the weights used for real live-data decisions. */
 function learnFromOutcome(h: HistoryEntry, store: LearningStore = learning, now: number = Date.now()): boolean {
-  if (h.dataSource === 'simulated') return false;
+  // Manual one-click feedback is a human-verified REAL result — always learned,
+  // even if the signal itself ran on simulated data. Auto outcomes stay live-only.
+  if (h.dataSource === 'simulated' && h.outcomeSource !== 'manual') return false;
   const win = h.outcome === 'TP1' || h.outcome === 'TP2';
   const loss = h.outcome === 'SL';
   if ((!win && !loss) || store.learnedIds.includes(h.id)) return false;
@@ -2128,6 +2130,73 @@ function learnFromOutcome(h: HistoryEntry, store: LearningStore = learning, now:
   return true;
 }
 
+/** Reverse a previously learned outcome (used when feedback changes/clears). */
+function unlearnOutcome(h: HistoryEntry, store: LearningStore = learning): boolean {
+  const idx = store.learnedIds.indexOf(h.id);
+  if (idx === -1) return false;
+  store.learnedIds.splice(idx, 1);
+  const win = h.outcome === 'TP1' || h.outcome === 'TP2';
+  const loss = h.outcome === 'SL';
+  if (!win && !loss) return false;
+  const dec = (rec: Record<string, LearningStat>, key: string) => {
+    const s = rec[key];
+    if (!s) return;
+    if (win) s.wins = Math.max(0, s.wins - 1);
+    else s.losses = Math.max(0, s.losses - 1);
+  };
+  for (const key of h.factorKeys ?? []) {
+    if (key.split(':')[1] === h.signal) dec(store.factors, key);
+  }
+  dec(store.assets, `${h.assetId}|${h.timeframe}`);
+  if (h.regime) dec(store.regimes, h.regime);
+  if (h.sessionQuality) dec(store.sessions, h.sessionQuality);
+  store.samples = Math.max(0, store.samples - 1);
+  return true;
+}
+
+/**
+ * One-click trade feedback: the user marks a signal WIN / LOSS (or CLEARs it).
+ * The engine immediately unlearns any previous outcome for that signal and
+ * learns the human-verified result — this is the strongest learning input.
+ */
+function applyHistoryFeedback(id: string, result: 'WIN' | 'LOSS' | 'CLEAR'): { ok: boolean; code?: string; entry?: HistoryEntry } {
+  const h = history.find((x) => x.id === id);
+  if (!h) return { ok: false, code: 'NOT_FOUND' };
+  if (h.signal !== 'BUY' && h.signal !== 'SELL') return { ok: false, code: 'NOT_ACTIONABLE' };
+  const now = Date.now();
+
+  if (result === 'CLEAR') {
+    if (h.outcomeSource !== 'manual') return { ok: true, entry: h };
+    unlearnOutcome(h);
+    h.outcome = h.autoOutcome ?? 'PENDING';
+    h.outcomeAt = h.autoOutcomeAt;
+    delete h.outcomeSource;
+    delete h.autoOutcome;
+    delete h.autoOutcomeAt;
+    learnFromOutcome(h, learning, now); // re-learn the restored auto outcome if decided & live
+    saveHistory();
+    saveLearning();
+    return { ok: true, entry: h };
+  }
+
+  // Idempotent: clicking the same verdict again changes nothing.
+  if (h.outcomeSource === 'manual' && ((result === 'WIN' && h.outcome === 'TP1') || (result === 'LOSS' && h.outcome === 'SL'))) {
+    return { ok: true, entry: h };
+  }
+  unlearnOutcome(h);
+  if (h.outcomeSource !== 'manual') {
+    h.autoOutcome = h.outcome ?? 'PENDING';
+    h.autoOutcomeAt = h.outcomeAt;
+  }
+  h.outcome = result === 'WIN' ? 'TP1' : 'SL';
+  h.outcomeAt = now;
+  h.outcomeSource = 'manual';
+  learnFromOutcome(h, learning, now);
+  saveHistory();
+  saveLearning();
+  return { ok: true, entry: h };
+}
+
 /** Public summary for the UI + API (raw store included for engine parity). */
 function learningSummary(store: LearningStore = learning) {
   const rows = (rec: Record<string, LearningStat>) =>
@@ -2147,8 +2216,8 @@ function learningSummary(store: LearningStore = learning) {
       assets: rows(store.assets),
       regimes: rows(store.regimes),
       sessions: rows(store.sessions),
-      note: 'The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss). Demo/simulated signals are never learned from, so fabricated outcomes cannot skew real decisions. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.',
-      noteBn: 'ইঞ্জিন প্রতিটি লাইভ-ডেটা সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) থেকে শেখে। ডেমো/সিমুলেটেড সিগন্যাল থেকে কখনো শেখে না, তাই বানানো ফলাফল আসল সিদ্ধান্তকে প্রভাবিত করতে পারে না। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। শুধুমাত্র শিক্ষামূলক।',
+      note: 'The engine learns from every resolved LIVE-data signal (TP1/TP2 = win, SL = loss) AND from your one-click ✅/❌ feedback, which is always learned immediately as a human-verified real result. Automatic outcomes from demo/simulated signals are never learned from. Factor weights move only after 8+ outcomes, are shrunk toward neutral for small samples and clamped to 0.6–1.4×. Poor recent performance on a pair/timeframe or regime caps confidence. Educational only.',
+      noteBn: 'ইঞ্জিন প্রতিটি লাইভ-ডেটা সিগন্যালের প্রকৃত ফলাফল (TP1/TP2 = জয়, SL = পরাজয়) এবং আপনার এক-ক্লিক ✅/❌ ফিডব্যাক থেকে শেখে — আপনার দেওয়া ফলাফল মানুষের যাচাই করা আসল ফলাফল হিসেবে সাথে সাথে শেখা হয়। ডেমো/সিমুলেটেড সিগন্যালের স্বয়ংক্রিয় ফলাফল থেকে কখনো শেখে না। ৮টির কম নমুনায় কোনো ফ্যাক্টরের ওজন বদলায় না; ছোট নমুনায় পরিবর্তন প্রশমিত এবং সর্বোচ্চ ০.৬–১.৪ গুণের মধ্যে সীমাবদ্ধ। কোনো পেয়ার/টাইমফ্রেম বা রেজিমে সাম্প্রতিক পারফরম্যান্স খারাপ হলে আস্থা কমানো হয়। শুধুমাত্র শিক্ষামূলক।',
     },
   };
 }
@@ -2181,6 +2250,11 @@ interface HistoryEntry {
   sessionQuality?: string;
   outcome?: SignalOutcome;
   outcomeAt?: number;
+  /** 'manual' = one-click user feedback (human-verified real result). */
+  outcomeSource?: 'manual';
+  /** Auto-tracked outcome preserved while manual feedback overrides it. */
+  autoOutcome?: SignalOutcome;
+  autoOutcomeAt?: number;
 }
 let history: HistoryEntry[] = [];
 try {
@@ -2659,5 +2733,28 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
     history = [];
     saveHistory();
     res.json({ status: 'success', message: 'Analysis history cleared.' });
+  });
+
+  // One-click trade feedback: mark a signal WIN/LOSS (or CLEAR) — the engine
+  // learns the human-verified result immediately.
+  app.post('/api/analysis/history/feedback', requireAnalysisAdmin, (req, res) => {
+    const s = requireAnalysisCsrf(req, res);
+    if (!s) return;
+    const { id, result } = (req.body ?? {}) as { id?: unknown; result?: unknown };
+    if (typeof id !== 'string' || !id || (result !== 'WIN' && result !== 'LOSS' && result !== 'CLEAR')) {
+      res.status(400).json({ status: 'error', code: 'BAD_REQUEST', error: 'Provide a signal id and result WIN, LOSS or CLEAR.' });
+      return;
+    }
+    const r = applyHistoryFeedback(id, result);
+    if (!r.ok) {
+      const status = r.code === 'NOT_FOUND' ? 404 : 400;
+      res.status(status).json({
+        status: 'error',
+        code: r.code,
+        error: r.code === 'NOT_FOUND' ? 'Signal not found in history.' : 'Only BUY/SELL signals can receive feedback.',
+      });
+      return;
+    }
+    res.json({ status: 'success', entry: r.entry, learning: learningSummary() });
   });
 }
