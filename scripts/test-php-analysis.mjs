@@ -67,7 +67,9 @@ check('setup always 409 (password configured)', r.status === 409);
 
 console.log('--- data ---');
 r = await req('/api/analysis/assets', { token });
-check('assets list', r.status === 200 && r.json.assets.length === 9 && r.json.timeframes.join(',') === '5m,15m,1h,4h,1d' && r.json.scanAssets.length === 6 && r.json.aiEnabled === false, JSON.stringify(r.json).slice(0, 150));
+check('assets list', r.status === 200 && r.json.assets.length === 33 && r.json.timeframes.join(',') === '5m,15m,1h,4h,1d' && r.json.scanAssets.length === 7 && r.json.aiEnabled === false, JSON.stringify(r.json).slice(0, 150));
+check('forex pairs expanded (28)', r.json.assets.filter(a => a.category === 'forex').length === 28, `got ${r.json.assets.filter(a => a.category === 'forex').length}`);
+check('JPY precision 3', r.json.assets.find(a => a.id === 'usd-jpy').precision === 3 && r.json.assets.find(a => a.id === 'eur-usd').precision === 5);
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
 const an = r.json?.analysis;
@@ -75,6 +77,7 @@ check('analyze 200', r.status === 200 && r.json.cached === false && !!an, JSON.s
 check('analyze shape', !!an && an.asset.id === 'btc-usdt' && an.timeframe === '1h' && an.candles.length === 180 && an.series.ema20.length === 180 && an.mtf.length === 5 && typeof an.nextCandleAt === 'number' && an.dataSource === 'simulated');
 check('suggestion shape', !!an && ['BUY', 'SELL', 'NEUTRAL'].includes(an.suggestion.signal) && Array.isArray(an.suggestion.factors) && an.suggestion.factors.length > 0 && typeof an.suggestion.score === 'number' && typeof an.suggestion.reasonBn === 'string' && typeof an.suggestion.managementBn === 'string');
 check('snapshot shape', !!an && typeof an.snapshot.price === 'number' && 'rsi' in an.snapshot && 'regime' in an.snapshot && 'session' in an.snapshot && 'fib' in an.snapshot && 'htf' in an.snapshot && Array.isArray(an.snapshot.levels));
+check('advanced indicators present', !!an && 'stochK' in an.snapshot && 'stochD' in an.snapshot && 'divergence' in an.snapshot && 'donchian' in an.snapshot && 'pivots' in an.snapshot && an.snapshot.pivots && typeof an.snapshot.pivots.p === 'number' && typeof an.snapshot.pivots.r1 === 'number' && typeof an.snapshot.pivots.s1 === 'number');
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
 check('analyze cached on 2nd call', r.status === 200 && r.json.cached === true);
@@ -88,7 +91,12 @@ r = await req('/api/analysis/analyze?asset=btc-usdt&tf=9z', { token });
 check('bad timeframe 400', r.status === 400);
 
 r = await req('/api/analysis/scan?tf=1h', { token });
-check('scan 6 items', r.status === 200 && r.json.items.length === 6 && r.json.items.every(i => i.asset && typeof i.score === 'number' && typeof i.reasonBn === 'string'), JSON.stringify(r.json).slice(0, 150));
+check('scan watchlist 7 items', r.status === 200 && r.json.items.length === 7 && r.json.items.every(i => i.asset && typeof i.score === 'number' && typeof i.reasonBn === 'string'), JSON.stringify(r.json).slice(0, 150));
+
+r = await req('/api/analysis/scan?tf=1h&category=forex', { token });
+check('scan forex 28 items', r.status === 200 && r.json.items.length === 28 && r.json.items.every(i => i.asset.category === 'forex'), `got ${r.json.items?.length}`);
+r = await req('/api/analysis/scan?tf=1h&category=crypto', { token });
+check('scan crypto 5 items', r.status === 200 && r.json.items.length === 5 && r.json.items.every(i => i.asset.category === 'crypto'), `got ${r.json.items?.length}`);
 
 r = await req('/api/analysis/history', { token });
 check('history + performance', r.status === 200 && Array.isArray(r.json.history) && r.json.history.length >= 6 && r.json.performance && typeof r.json.performance.totalSignals === 'number' && Array.isArray(r.json.performance.byConfidence));
@@ -201,6 +209,12 @@ try {
     check('RSI matches Node', close(ns.rsi, ps.rsi), `${ns.rsi} vs ${ps.rsi}`);
     check('ADX matches Node', close(ns.adx, ps.adx), `${ns.adx} vs ${ps.adx}`);
     check('ATR matches Node', close(ns.atr, ps.atr), `${ns.atr} vs ${ps.atr}`);
+    check('Stochastic %K matches Node', close(ns.stochK, ps.stochK), `${ns.stochK} vs ${ps.stochK}`);
+    check('Stochastic %D matches Node', close(ns.stochD, ps.stochD), `${ns.stochD} vs ${ps.stochD}`);
+    check('pivot P matches Node', close(ns.pivots?.p, ps.pivots?.p), `${ns.pivots?.p} vs ${ps.pivots?.p}`);
+    check('pivot R1 matches Node', close(ns.pivots?.r1, ps.pivots?.r1), `${ns.pivots?.r1} vs ${ps.pivots?.r1}`);
+    check('donchian upper matches Node', close(ns.donchian?.upper, ps.donchian?.upper), `${ns.donchian?.upper} vs ${ps.donchian?.upper}`);
+    check('divergence type matches Node', (ns.divergence?.type ?? null) === (ps.divergence?.type ?? null), `${ns.divergence?.type} vs ${ps.divergence?.type}`);
     const nsg = nodeRes2.analysis.suggestion, psg = phpRes.json.analysis.suggestion;
     check('signal matches Node', nsg.signal === psg.signal, `${nsg.signal} vs ${psg.signal}`);
     check('score matches Node', nsg.score === psg.score, `${nsg.score} vs ${psg.score}`);

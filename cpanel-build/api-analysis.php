@@ -39,6 +39,7 @@ define('TB_MAX_PW', 200);
 define('TB_COOKIE', 'tb_analysis_sess');
 define('TB_DEFAULT_PW', 'Tradebd@2026');
 define('TB_CANDLE_CACHE_TTL', 60000);
+define('TB_TD_CREDIT_BUDGET', 7);
 define('TB_ANALYSIS_CACHE_TTL', 180000);
 define('TB_FORCE_MIN_AGE', 30000);
 define('TB_CHART_CANDLES', 180);
@@ -304,10 +305,12 @@ function tb_http_post_json($url, $headers, $bodyArray, $timeoutSec) {
 function &tb_cache($cacheFile) {
     static $loaded = null;
     if ($loaded === null) {
-        $loaded = tb_store_load($cacheFile, ['candles' => [], 'analysis' => [], 'liveBlockedUntil' => 0]);
+        $loaded = tb_store_load($cacheFile, ['candles' => [], 'analysis' => [], 'liveBlockedUntil' => 0, 'tdWindowStart' => 0, 'tdCreditsUsed' => 0]);
         if (!isset($loaded['candles'])) $loaded['candles'] = [];
         if (!isset($loaded['analysis'])) $loaded['analysis'] = [];
         if (!isset($loaded['liveBlockedUntil'])) $loaded['liveBlockedUntil'] = 0;
+        if (!isset($loaded['tdWindowStart'])) $loaded['tdWindowStart'] = 0;
+        if (!isset($loaded['tdCreditsUsed'])) $loaded['tdCreditsUsed'] = 0;
     }
     return $loaded;
 }
@@ -349,6 +352,57 @@ function tb_parse_twelvedata($raw) {
     return count($candles) >= 60 ? $candles : null;
 }
 
+/* TwelveData free-tier credit budget (rolling 60s window, persisted in cache). */
+function tb_td_remaining(&$cache) {
+    $now = tb_now_ms();
+    if ($now - $cache['tdWindowStart'] >= 60000) {
+        $cache['tdWindowStart'] = $now;
+        $cache['tdCreditsUsed'] = 0;
+    }
+    return max(0, TB_TD_CREDIT_BUDGET - $cache['tdCreditsUsed']);
+}
+
+function tb_td_consume(&$cache, $n) {
+    tb_td_remaining($cache);
+    $cache['tdCreditsUsed'] += $n;
+}
+
+/* Batch-fetch forex symbols in ONE request (credit-budget aware), warming cache. */
+function tb_prewarm_forex($assets, $tfKey, $cacheFile) {
+    $twelveKey = tb_env('TWELVE_DATA_API_KEY');
+    if (!$twelveKey) return;
+    $cache = &tb_cache($cacheFile);
+    $now = tb_now_ms();
+    if ($now < $cache['liveBlockedUntil']) return;
+    $tfs = tb_timeframes();
+    $tf = $tfs[$tfKey];
+    $needed = [];
+    foreach ($assets as $a) {
+        if (!isset($a['twelveData'])) continue;
+        $key = $a['id'] . '|' . $tfKey;
+        if (isset($cache['candles'][$key]) && $now - $cache['candles'][$key]['at'] < TB_CANDLE_CACHE_TTL) continue;
+        $needed[] = $a;
+    }
+    if (count($needed) === 0) return;
+    $budget = tb_td_remaining($cache);
+    if ($budget <= 0) return;
+    $batch = array_slice($needed, 0, $budget);
+    $symbols = implode(',', array_map(function ($a) { return $a['twelveData']; }, $batch));
+    $raw = tb_http_get('https://api.twelvedata.com/time_series?symbol=' . rawurlencode($symbols) . '&interval=' . $tf['twelveData'] . '&outputsize=300&apikey=' . rawurlencode($twelveKey), 8);
+    if ($raw === null) { $cache['liveBlockedUntil'] = $now + 60000; return; }
+    $json = json_decode($raw, true);
+    if (!is_array($json)) { $cache['liveBlockedUntil'] = $now + 60000; return; }
+    tb_td_consume($cache, count($batch));
+    foreach ($batch as $a) {
+        $sym = $a['twelveData'];
+        $node = count($batch) === 1 ? $json : (isset($json[$sym]) ? $json[$sym] : null);
+        $parsed = $node !== null ? tb_parse_twelvedata(json_encode($node)) : null;
+        if ($parsed) {
+            $cache['candles'][$a['id'] . '|' . $tfKey] = ['result' => ['candles' => $parsed, 'dataSource' => 'live'], 'at' => tb_now_ms()];
+        }
+    }
+}
+
 function tb_fetch_candles($asset, $tfKey, $cacheFile) {
     $cache = &tb_cache($cacheFile);
     $key = $asset['id'] . '|' . $tfKey;
@@ -378,6 +432,12 @@ function tb_fetch_candles($asset, $tfKey, $cacheFile) {
     } else {
         $twelveKey = tb_env('TWELVE_DATA_API_KEY');
         if (isset($asset['twelveData']) && $twelveKey) {
+            if (tb_td_remaining($cache) <= 0) {
+                $result = ['candles' => tb_simulate_candles($asset, $tfKey), 'dataSource' => 'simulated', 'note' => 'rate-limited'];
+                $cache['candles'][$key] = ['result' => $result, 'at' => tb_now_ms()];
+                return $result;
+            }
+            tb_td_consume($cache, 1);
             $raw = tb_http_get('https://api.twelvedata.com/time_series?symbol=' . rawurlencode($asset['twelveData']) . '&interval=' . $tf['twelveData'] . '&outputsize=300&apikey=' . rawurlencode($twelveKey), 6);
             $parsed = $raw !== null ? tb_parse_twelvedata($raw) : null;
             $result = $parsed
@@ -725,12 +785,26 @@ if ($route === '/scan' && $method === 'GET') {
     tb_store_save($TB_GUARD_FILE, $guard);
     $tf = $resolveTf();
     try {
+        // category: watchlist (default) | crypto | forex | all
+        $category = strtolower(isset($_GET['category']) ? (string) $_GET['category'] : 'watchlist');
+        $scanAssets = [];
+        if ($category === 'crypto') {
+            foreach ($assets as $a) { if ($a['category'] === 'crypto') $scanAssets[] = $a; }
+        } elseif ($category === 'forex') {
+            foreach ($assets as $a) { if ($a['category'] === 'forex') $scanAssets[] = $a; }
+        } elseif ($category === 'all') {
+            $scanAssets = $assets;
+        } else {
+            foreach (tb_scan_asset_ids() as $id) {
+                foreach ($assets as $a) { if ($a['id'] === $id) { $scanAssets[] = $a; break; } }
+            }
+        }
+        // Batch-fetch forex symbols in one request (credit-budget aware).
+        $forexAssets = array_values(array_filter($scanAssets, function ($a) { return $a['category'] === 'forex'; }));
+        tb_prewarm_forex($forexAssets, $tf, $TB_CACHE_FILE);
         $items = [];
         $at = tb_now_ms();
-        foreach (tb_scan_asset_ids() as $id) {
-            $asset = null;
-            foreach ($assets as $a) { if ($a['id'] === $id) { $asset = $a; break; } }
-            if (!$asset) continue;
+        foreach ($scanAssets as $asset) {
             $res = tb_get_analysis($asset, $tf, false, $TB_CACHE_FILE, $TB_HISTORY_FILE);
             $an = $res['analysis'];
             $items[] = [

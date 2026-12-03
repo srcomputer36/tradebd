@@ -21,8 +21,15 @@ import {
   calculateMACD,
   calculateATR,
   calculateADX,
+  calculateStochastic,
+  detectRsiDivergence,
+  calculateDonchian,
+  calculatePivots,
   detectKeyLevels,
   type KeyLevel,
+  type DivergenceInfo,
+  type DonchianInfo,
+  type PivotPoints,
 } from './src/utils/indicators';
 import type { Candle } from './src/types/trading';
 import {
@@ -59,10 +66,34 @@ const ANALYSIS_ASSETS: AnalysisAsset[] = [
   { id: 'eur-usd', symbol: 'EUR/USD', name: 'Euro / US Dollar', nameBn: 'ইউরো / ইউএস ডলার', category: 'forex', twelveData: 'EUR/USD', basePrice: 1.0842, precision: 5, volatility: 0.0009 },
   { id: 'gbp-usd', symbol: 'GBP/USD', name: 'Pound / US Dollar', nameBn: 'পাউন্ড / ইউএস ডলার', category: 'forex', twelveData: 'GBP/USD', basePrice: 1.2718, precision: 5, volatility: 0.0011 },
   { id: 'usd-jpy', symbol: 'USD/JPY', name: 'US Dollar / Yen', nameBn: 'ইউএস ডলার / ইয়েন', category: 'forex', twelveData: 'USD/JPY', basePrice: 151.42, precision: 3, volatility: 0.001 },
+  { id: 'usd-chf', symbol: 'USD/CHF', name: 'US Dollar / Swiss Franc', nameBn: 'ইউএস ডলার / সুইস ফ্রাঙ্ক', category: 'forex', twelveData: 'USD/CHF', basePrice: 0.9012, precision: 5, volatility: 0.0009 },
+  { id: 'aud-usd', symbol: 'AUD/USD', name: 'Australian Dollar / US Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / ইউএস ডলার', category: 'forex', twelveData: 'AUD/USD', basePrice: 0.6584, precision: 5, volatility: 0.0012 },
+  { id: 'usd-cad', symbol: 'USD/CAD', name: 'US Dollar / Canadian Dollar', nameBn: 'ইউএস ডলার / কানাডিয়ান ডলার', category: 'forex', twelveData: 'USD/CAD', basePrice: 1.3642, precision: 5, volatility: 0.0009 },
+  { id: 'nzd-usd', symbol: 'NZD/USD', name: 'New Zealand Dollar / US Dollar', nameBn: 'নিউজিল্যান্ড ডলার / ইউএস ডলার', category: 'forex', twelveData: 'NZD/USD', basePrice: 0.6012, precision: 5, volatility: 0.0013 },
+  { id: 'eur-gbp', symbol: 'EUR/GBP', name: 'Euro / Pound', nameBn: 'ইউরো / পাউন্ড', category: 'forex', twelveData: 'EUR/GBP', basePrice: 0.8524, precision: 5, volatility: 0.0008 },
+  { id: 'eur-jpy', symbol: 'EUR/JPY', name: 'Euro / Yen', nameBn: 'ইউরো / ইয়েন', category: 'forex', twelveData: 'EUR/JPY', basePrice: 164.18, precision: 3, volatility: 0.0011 },
+  { id: 'gbp-jpy', symbol: 'GBP/JPY', name: 'Pound / Yen', nameBn: 'পাউন্ড / ইয়েন', category: 'forex', twelveData: 'GBP/JPY', basePrice: 192.54, precision: 3, volatility: 0.0013 },
+  { id: 'eur-chf', symbol: 'EUR/CHF', name: 'Euro / Swiss Franc', nameBn: 'ইউরো / সুইস ফ্রাঙ্ক', category: 'forex', twelveData: 'EUR/CHF', basePrice: 0.9768, precision: 5, volatility: 0.0007 },
+  { id: 'aud-jpy', symbol: 'AUD/JPY', name: 'Australian Dollar / Yen', nameBn: 'অস্ট্রেলিয়ান ডলার / ইয়েন', category: 'forex', twelveData: 'AUD/JPY', basePrice: 99.68, precision: 3, volatility: 0.0014 },
+  { id: 'chf-jpy', symbol: 'CHF/JPY', name: 'Swiss Franc / Yen', nameBn: 'সুইস ফ্রাঙ্ক / ইয়েন', category: 'forex', twelveData: 'CHF/JPY', basePrice: 168.02, precision: 3, volatility: 0.0011 },
+  { id: 'cad-jpy', symbol: 'CAD/JPY', name: 'Canadian Dollar / Yen', nameBn: 'কানাডিয়ান ডলার / ইয়েন', category: 'forex', twelveData: 'CAD/JPY', basePrice: 111.02, precision: 3, volatility: 0.0012 },
+  { id: 'nzd-jpy', symbol: 'NZD/JPY', name: 'New Zealand Dollar / Yen', nameBn: 'নিউজিল্যান্ড ডলার / ইয়েন', category: 'forex', twelveData: 'NZD/JPY', basePrice: 91.04, precision: 3, volatility: 0.0015 },
+  { id: 'eur-aud', symbol: 'EUR/AUD', name: 'Euro / Australian Dollar', nameBn: 'ইউরো / অস্ট্রেলিয়ান ডলার', category: 'forex', twelveData: 'EUR/AUD', basePrice: 1.6468, precision: 5, volatility: 0.0011 },
+  { id: 'eur-cad', symbol: 'EUR/CAD', name: 'Euro / Canadian Dollar', nameBn: 'ইউরো / কানাডিয়ান ডলার', category: 'forex', twelveData: 'EUR/CAD', basePrice: 1.4792, precision: 5, volatility: 0.001 },
+  { id: 'gbp-aud', symbol: 'GBP/AUD', name: 'Pound / Australian Dollar', nameBn: 'পাউন্ড / অস্ট্রেলিয়ান ডলার', category: 'forex', twelveData: 'GBP/AUD', basePrice: 1.9318, precision: 5, volatility: 0.0013 },
+  { id: 'gbp-cad', symbol: 'GBP/CAD', name: 'Pound / Canadian Dollar', nameBn: 'পাউন্ড / কানাডিয়ান ডলার', category: 'forex', twelveData: 'GBP/CAD', basePrice: 1.7324, precision: 5, volatility: 0.0012 },
+  { id: 'aud-nzd', symbol: 'AUD/NZD', name: 'Australian Dollar / New Zealand Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / নিউজিল্যান্ড ডলার', category: 'forex', twelveData: 'AUD/NZD', basePrice: 1.0952, precision: 5, volatility: 0.0009 },
+  { id: 'aud-cad', symbol: 'AUD/CAD', name: 'Australian Dollar / Canadian Dollar', nameBn: 'অস্ট্রেলিয়ান ডলার / কানাডিয়ান ডলার', category: 'forex', twelveData: 'AUD/CAD', basePrice: 0.8984, precision: 5, volatility: 0.0011 },
+  { id: 'usd-sgd', symbol: 'USD/SGD', name: 'US Dollar / Singapore Dollar', nameBn: 'ইউএস ডলার / সিঙ্গাপুর ডলার', category: 'forex', twelveData: 'USD/SGD', basePrice: 1.3428, precision: 5, volatility: 0.0006 },
+  { id: 'usd-hkd', symbol: 'USD/HKD', name: 'US Dollar / Hong Kong Dollar', nameBn: 'ইউএস ডলার / হংকং ডলার', category: 'forex', twelveData: 'USD/HKD', basePrice: 7.8124, precision: 5, volatility: 0.0002 },
+  { id: 'usd-mxn', symbol: 'USD/MXN', name: 'US Dollar / Mexican Peso', nameBn: 'ইউএস ডলার / মেক্সিকান পেসো', category: 'forex', twelveData: 'USD/MXN', basePrice: 17.124, precision: 4, volatility: 0.0018 },
+  { id: 'usd-zar', symbol: 'USD/ZAR', name: 'US Dollar / South African Rand', nameBn: 'ইউএস ডলার / দক্ষিণ আফ্রিকান র্যান্ড', category: 'forex', twelveData: 'USD/ZAR', basePrice: 18.642, precision: 4, volatility: 0.0022 },
+  { id: 'usd-try', symbol: 'USD/TRY', name: 'US Dollar / Turkish Lira', nameBn: 'ইউএস ডলার / তুর্কি লিরা', category: 'forex', twelveData: 'USD/TRY', basePrice: 32.418, precision: 4, volatility: 0.0028 },
   { id: 'xau-usd', symbol: 'XAU/USD', name: 'Gold', nameBn: 'স্বর্ণ (গোল্ড)', category: 'forex', twelveData: 'XAU/USD', basePrice: 2385.4, precision: 2, volatility: 0.0022 },
+  { id: 'xag-usd', symbol: 'XAG/USD', name: 'Silver', nameBn: 'রূপা (সিলভার)', category: 'forex', twelveData: 'XAG/USD', basePrice: 28.142, precision: 3, volatility: 0.0032 },
 ];
 
-const SCAN_ASSET_IDS = ['btc-usdt', 'eth-usdt', 'sol-usdt', 'eur-usd', 'gbp-usd', 'xau-usd'];
+const SCAN_ASSET_IDS = ['btc-usdt', 'eth-usdt', 'sol-usdt', 'eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
 
 const TIMEFRAMES: Record<string, { ms: number; binance: string; twelveData: string; label: string }> = {
   '5m': { ms: 5 * 60_000, binance: '5m', twelveData: '5min', label: '5 min' },
@@ -135,6 +166,74 @@ async function fetchWithTimeout(url: string, timeoutMs: number): Promise<globalT
 // When outbound market APIs are unreachable (e.g. sandboxed preview or host
 // firewall), stop hammering them for a while and serve simulated data.
 let liveFetchBlockedUntil = 0;
+
+/**
+ * TwelveData free-tier credit budget. The free plan allows ~8 API credits per
+ * minute (1 credit per symbol). We cap at 7 to leave headroom, and track usage
+ * in a rolling 60s window so scanning many forex pairs never blows the limit —
+ * pairs beyond the budget fall back to clearly-labelled simulated data.
+ */
+const TD_CREDIT_BUDGET = 7;
+let tdCreditWindowStart = 0;
+let tdCreditsUsed = 0;
+
+function tdRemainingCredits(): number {
+  const now = Date.now();
+  if (now - tdCreditWindowStart >= 60_000) {
+    tdCreditWindowStart = now;
+    tdCreditsUsed = 0;
+  }
+  return Math.max(0, TD_CREDIT_BUDGET - tdCreditsUsed);
+}
+
+function tdConsumeCredits(n: number): void {
+  tdRemainingCredits(); // reset window if stale
+  tdCreditsUsed += n;
+}
+
+/**
+ * Batch-fetch several forex symbols in ONE TwelveData request (the batch
+ * endpoint returns an object keyed by symbol). Respects the credit budget and
+ * populates the candle cache so the subsequent per-asset analysis hits cache.
+ */
+async function prewarmForexCache(assets: AnalysisAsset[], tfKey: string): Promise<void> {
+  const twelveKey = process.env.TWELVE_DATA_API_KEY;
+  if (!twelveKey || Date.now() < liveFetchBlockedUntil) return;
+  const tf = TIMEFRAMES[tfKey];
+  const needed = assets.filter((a) => {
+    if (!a.twelveData) return false;
+    const hit = candleCache.get(`${a.id}|${tfKey}`);
+    return !(hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS);
+  });
+  if (needed.length === 0) return;
+  const budget = tdRemainingCredits();
+  if (budget <= 0) return; // everything will simulate via the single-fetch path
+  const batch = needed.slice(0, budget);
+  const symbols = batch.map((a) => a.twelveData!).join(',');
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+      8000
+    );
+    if (res.ok) {
+      const json: any = await res.json();
+      tdConsumeCredits(batch.length);
+      for (const a of batch) {
+        const sym = a.twelveData!;
+        // Batch response is keyed by symbol; a single-symbol request is flat.
+        const node = batch.length === 1 ? json : json?.[sym];
+        const parsed = parseTwelveData(node);
+        if (parsed) {
+          candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: 'live' }, at: Date.now() });
+        }
+      }
+      return;
+    }
+  } catch {
+    // fall through — single-fetch path will simulate
+  }
+  liveFetchBlockedUntil = Date.now() + 60_000;
+}
 
 interface CandleFetchResult {
   candles: Candle[];
@@ -263,6 +362,10 @@ async function fetchCandlesLive(asset: AnalysisAsset, tfKey: string): Promise<Ca
   // Forex: Twelve Data free tier (server-side key only).
   const twelveKey = process.env.TWELVE_DATA_API_KEY;
   if (asset.twelveData && twelveKey) {
+    if (tdRemainingCredits() <= 0) {
+      return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'rate-limited' };
+    }
+    tdConsumeCredits(1);
     try {
       const res = await fetchWithTimeout(
         `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
@@ -385,6 +488,15 @@ interface IndicatorSnapshot {
   session: SessionInfo;
   /** Fibonacci retracement of the last dominant swing (null if no clean swing). */
   fib: FibInfo | null;
+  /** Slow Stochastic %K / %D (14,3,3). */
+  stochK: number | null;
+  stochD: number | null;
+  /** RSI divergence over recent confirmed pivots. */
+  divergence: DivergenceInfo | null;
+  /** Donchian channel (20) + latest breakout direction. */
+  donchian: DonchianInfo | null;
+  /** Classic floor-trader pivot points from the previous candle. */
+  pivots: PivotPoints | null;
 }
 
 function last<T>(arr: T[]): T | null {
@@ -540,6 +652,7 @@ function buildSnapshot(
   const bb = calculateBollingerBands(candles, 20, 2);
   const atrArr = calculateATR(candles, 14);
   const adxRes = calculateADX(candles, 14);
+  const stoch = calculateStochastic(candles, 14, 3, 3);
   const ema20 = last(calculateEMA(candles, 20));
   const ema50 = last(calculateEMA(candles, 50));
   const ema200 = last(calculateEMA(candles, 200));
@@ -597,6 +710,11 @@ function buildSnapshot(
     bbWidthPct,
     session: currentSession(),
     fib: computeFib(candles, precision),
+    stochK: last(stoch.k),
+    stochD: last(stoch.d),
+    divergence: detectRsiDivergence(candles, rsiArr),
+    donchian: calculateDonchian(candles, 20),
+    pivots: calculatePivots(candles, precision),
   };
 }
 
@@ -663,7 +781,7 @@ function managementPlan(
 }
 
 function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[]): TradeSuggestion {
-  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib } = snap;
+  const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots } = snap;
   const a = atr && atr > 0 ? atr : price * 0.004;
   const p = asset.precision;
 
@@ -745,6 +863,30 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
       if (fib.direction === 'UP') addFactor('BUY', 1, `Price is in the golden retracement zone (${near.ratio}) of the last up-swing`, `দাম শেষ ঊর্ধ্ব-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (${near.ratio})`);
       else addFactor('SELL', 1, `Price is in the golden retracement zone (${near.ratio}) of the last down-swing`, `দাম শেষ নিম্ন-সুইংয়ের গোল্ডেন রিট্রেসমেন্ট জোনে (${near.ratio})`);
     }
+  }
+
+  // Slow Stochastic mean-reversion zones.
+  if (stochK !== null && stochD !== null) {
+    if (stochK < 20 && stochD < 25) addFactor('BUY', 1, `Stochastic oversold (${stochK.toFixed(0)})`, `স্টোকাস্টিক ওভারসোল্ড (${stochK.toFixed(0)})`);
+    else if (stochK > 80 && stochD > 75) addFactor('SELL', 1, `Stochastic overbought (${stochK.toFixed(0)})`, `স্টোকাস্টিক ওভারবট (${stochK.toFixed(0)})`);
+  }
+
+  // RSI divergence — a strong reversal confluence.
+  if (divergence) {
+    if (divergence.type === 'BULLISH') addFactor('BUY', 2, 'Bullish RSI divergence (price lower low, RSI higher low)', 'বুলিশ RSI ডাইভারজেন্স (দামের লোয়ার লো, RSI-এর হায়ার লো)');
+    else addFactor('SELL', 2, 'Bearish RSI divergence (price higher high, RSI lower high)', 'বেয়ারিশ RSI ডাইভারজেন্স (দামের হায়ার হাই, RSI-এর লোয়ার হাই)');
+  }
+
+  // Donchian channel breakout (20).
+  if (donchian && donchian.breakout) {
+    if (donchian.breakout === 'UP') addFactor('BUY', 1, 'Donchian breakout above the 20-candle high', '২০-ক্যান্ডেল হাইয়ের উপরে ডনচিয়ান ব্রেকআউট');
+    else addFactor('SELL', 1, 'Donchian breakdown below the 20-candle low', '২০-ক্যান্ডেল লোয়ের নিচে ডনচিয়ান ব্রেকডাউন');
+  }
+
+  // Classic pivot-point support/resistance tests.
+  if (pivots) {
+    if (Math.abs(price - pivots.s1) <= 0.3 * a || Math.abs(price - pivots.s2) <= 0.3 * a) addFactor('BUY', 1, 'Price is testing a pivot support (S1/S2)', 'দাম পিভট সাপোর্ট (S1/S2) পরীক্ষা করছে');
+    else if (Math.abs(price - pivots.r1) <= 0.3 * a || Math.abs(price - pivots.r2) <= 0.3 * a) addFactor('SELL', 1, 'Price is testing a pivot resistance (R1/R2)', 'দাম পিভট রেজিস্ট্যান্স (R1/R2) পরীক্ষা করছে');
   }
 
   // Higher-timeframe confluence: trade with the bigger trend.
@@ -1514,7 +1656,16 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
     const tf = resolveTf(req, res);
     if (!tf) return;
     try {
-      const assets = SCAN_ASSET_IDS.map((id) => ANALYSIS_ASSETS.find((a) => a.id === id)!).filter(Boolean);
+      // category: watchlist (default) | crypto | forex | all
+      const category = String(req.query.category || 'watchlist').toLowerCase();
+      let assets: AnalysisAsset[];
+      if (category === 'crypto') assets = ANALYSIS_ASSETS.filter((a) => a.category === 'crypto');
+      else if (category === 'forex') assets = ANALYSIS_ASSETS.filter((a) => a.category === 'forex');
+      else if (category === 'all') assets = ANALYSIS_ASSETS.slice();
+      else assets = SCAN_ASSET_IDS.map((id) => ANALYSIS_ASSETS.find((a) => a.id === id)!).filter(Boolean);
+      // Batch-fetch forex symbols in one request (credit-budget aware) so the
+      // per-asset analysis below hits the cache instead of N separate calls.
+      await prewarmForexCache(assets.filter((a) => a.category === 'forex'), tf);
       const results = await Promise.all(assets.map((a) => getAnalysis(a, tf, false)));
       res.json({
         status: 'success',

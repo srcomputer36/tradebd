@@ -999,9 +999,9 @@ export const MarketIntelView: React.FC<MarketIntelViewProps> = ({
               {/* Vertical Current Time Needle */}
               <div
                 style={{ left: `${(activeBstHourFloat / 24) * 100}%` }}
-                className="absolute top-0 bottom-0 w-0.5 bg-sky-600 z-20 pointer-events-none"
+                className="absolute top-0 bottom-0 w-0.5 bg-[#0d7680] z-20 pointer-events-none"
               >
-                <div className=" -translate-x-1/2 -top-1 bg-sky-600 text-white text-[9px] font-mono font-bold px-1 rounded">
+                <div className=" -translate-x-1/2 -top-1 bg-[#0d7680] text-[#fffdf8] text-[9px] font-mono font-bold px-1 rounded">
                   {formatBstClock(activeBstHourFloat, false)}
                 </div>
               </div>

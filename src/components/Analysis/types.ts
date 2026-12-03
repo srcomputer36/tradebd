@@ -105,6 +105,35 @@ export interface IndicatorSnapshot {
   bbWidthPct: number | null;
   session: SessionInfo;
   fib: FibInfo | null;
+  stochK: number | null;
+  stochD: number | null;
+  divergence: DivergenceInfo | null;
+  donchian: DonchianInfo | null;
+  pivots: PivotPoints | null;
+}
+
+export interface DivergenceInfo {
+  type: 'BULLISH' | 'BEARISH';
+  priceA: number;
+  priceB: number;
+  rsiA: number;
+  rsiB: number;
+}
+
+export interface DonchianInfo {
+  upper: number;
+  lower: number;
+  breakout: 'UP' | 'DOWN' | null;
+}
+
+export interface PivotPoints {
+  p: number;
+  r1: number;
+  r2: number;
+  r3: number;
+  s1: number;
+  s2: number;
+  s3: number;
 }
 
 export interface AnalysisSeries {
