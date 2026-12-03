@@ -61,7 +61,7 @@ html.dark-mode .bg-white {
   background-color: #0a0a0a !important;
 }
 html.dark-mode ::selection {
-  background-color: #1d3d3c !important;
+  background-color: #042f2e !important;
   color: #f8f4ec !important;
 }
 
@@ -198,13 +198,13 @@ html.dark-mode .placeholder-slate-600::placeholder {
 html.dark-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
 html.dark-mode select:focus,
 html.dark-mode textarea:focus {
-  border-color: #2f9aa6 !important;
+  border-color: #0891b2 !important;
   box-shadow: 0 0 0 2px rgba(13, 118, 128, 0.18) !important;
 }
 
 html.dark-mode input[type="range"] {
   background-color: #2a2a2a !important;
-  accent-color: #2f9aa6 !important;
+  accent-color: #0891b2 !important;
 }
 
 /* Soft shadows for depth on black surfaces */
@@ -235,7 +235,7 @@ html.dark-mode .bg-cyan-950\/40,
 html.dark-mode .bg-cyan-950\/50,
 html.dark-mode .bg-cyan-950\/60,
 html.dark-mode .bg-cyan-950\/80 {
-  background-color: #16302f !important;
+  background-color: #083344 !important;
 }
 
 html.dark-mode .bg-cyan-500\/5,
@@ -243,13 +243,13 @@ html.dark-mode .bg-cyan-500\/10,
 html.dark-mode .bg-cyan-500\/15,
 html.dark-mode .bg-cyan-500\/20,
 html.dark-mode .bg-cyan-500\/30 {
-  background-color: #1d3d3c !important;
+  background-color: #042f2e !important;
 }
 
 html.dark-mode .hover\:bg-cyan-500\/20:hover,
 html.dark-mode .hover\:bg-cyan-500\/25:hover,
 html.dark-mode .hover\:bg-cyan-500\/30:hover {
-  background-color: #2a5250 !important;
+  background-color: #155e75 !important;
 }
 
 /* Emerald / Bullish Green Tints */
@@ -264,7 +264,7 @@ html.dark-mode .bg-emerald-950\/80,
 html.dark-mode .bg-emerald-950\/90,
 html.dark-mode .bg-emerald-900,
 html.dark-mode .hover\:bg-emerald-900:hover {
-  background-color: #16301f !important;
+  background-color: #052e16 !important;
 }
 
 html.dark-mode .bg-emerald-500\/5,
@@ -273,13 +273,13 @@ html.dark-mode .bg-emerald-500\/15,
 html.dark-mode .bg-emerald-500\/20,
 html.dark-mode .bg-emerald-500\/30,
 html.dark-mode .bg-emerald-600\/20 {
-  background-color: #1d3d28 !important;
+  background-color: #052e16 !important;
 }
 
 html.dark-mode .hover\:bg-emerald-500\/25:hover,
 html.dark-mode .hover\:bg-emerald-500\/30:hover,
 html.dark-mode .hover\:bg-emerald-600\/30:hover {
-  background-color: #2a5236 !important;
+  background-color: #166534 !important;
 }
 
 /* Amber / Gold Warning Tints */
@@ -290,14 +290,14 @@ html.dark-mode .bg-amber-950\/35,
 html.dark-mode .bg-amber-950\/80,
 html.dark-mode .bg-amber-900,
 html.dark-mode .hover\:bg-amber-900:hover {
-  background-color: #332810 !important;
+  background-color: #451a03 !important;
 }
 
 html.dark-mode .bg-amber-500\/10,
 html.dark-mode .bg-amber-500\/15,
 html.dark-mode .bg-amber-500\/20,
 html.dark-mode .bg-amber-500\/30 {
-  background-color: #3d3018 !important;
+  background-color: #451a03 !important;
 }
 
 /* Rose / Bearish Red Tints */
@@ -314,7 +314,7 @@ html.dark-mode .hover\:bg-rose-900:hover,
 html.dark-mode .hover\:bg-rose-900\/40:hover,
 html.dark-mode .hover\:bg-rose-950:hover,
 html.dark-mode .hover\:bg-rose-950\/40:hover {
-  background-color: #361a20 !important;
+  background-color: #4c0519 !important;
 }
 
 html.dark-mode .bg-rose-500\/10,
@@ -322,24 +322,24 @@ html.dark-mode .bg-rose-500\/15,
 html.dark-mode .bg-rose-500\/20,
 html.dark-mode .bg-rose-500\/30,
 html.dark-mode .bg-rose-600\/20 {
-  background-color: #402028 !important;
+  background-color: #4c0519 !important;
 }
 
 html.dark-mode .hover\:bg-rose-600\/30:hover {
-  background-color: #5c2a34 !important;
+  background-color: #9f1239 !important;
 }
 
 /* Blue & Purple Tints */
 html.dark-mode .bg-blue-500\/10,
 html.dark-mode .bg-blue-500\/15,
 html.dark-mode .bg-blue-500\/20 {
-  background-color: #16302f !important;
+  background-color: #083344 !important;
 }
 
 html.dark-mode .bg-purple-500\/10,
 html.dark-mode .bg-purple-500\/15,
 html.dark-mode .bg-purple-500\/20 {
-  background-color: #1a2636 !important;
+  background-color: #172554 !important;
 }
 
 /* --------------------------------------------------------------------------
@@ -385,7 +385,7 @@ html.dark-mode .border-cyan-500\/25,
 html.dark-mode .border-cyan-500\/30,
 html.dark-mode .border-cyan-500\/40,
 html.dark-mode .border-cyan-500\/50 {
-  border-color: #2a5250 !important;
+  border-color: #155e75 !important;
 }
 
 html.dark-mode .border-emerald-900,
@@ -408,7 +408,7 @@ html.dark-mode .border-emerald-500\/30,
 html.dark-mode .border-emerald-500\/35,
 html.dark-mode .border-emerald-500\/40,
 html.dark-mode .border-emerald-500\/50 {
-  border-color: #2a5236 !important;
+  border-color: #166534 !important;
 }
 
 html.dark-mode .border-amber-500\/20,
@@ -417,7 +417,7 @@ html.dark-mode .border-amber-500\/30,
 html.dark-mode .border-amber-500\/35,
 html.dark-mode .border-amber-500\/40,
 html.dark-mode .border-amber-500\/50 {
-  border-color: #5c4a20 !important;
+  border-color: #92400e !important;
 }
 
 html.dark-mode .border-rose-900,
@@ -437,15 +437,15 @@ html.dark-mode .border-rose-500\/25,
 html.dark-mode .border-rose-500\/30,
 html.dark-mode .border-rose-500\/40,
 html.dark-mode .border-rose-500\/50 {
-  border-color: #5c2a34 !important;
+  border-color: #9f1239 !important;
 }
 
 html.dark-mode .border-blue-500\/30 {
-  border-color: #2a5250 !important;
+  border-color: #155e75 !important;
 }
 
 html.dark-mode .border-purple-500\/30 {
-  border-color: #2a3d52 !important;
+  border-color: #172554 !important;
 }
 
 /* --------------------------------------------------------------------------
@@ -490,7 +490,7 @@ html.dark-mode .hover\:text-cyan-200:hover,
 html.dark-mode .hover\:text-cyan-300:hover,
 html.dark-mode .group:hover .group-hover\:text-cyan-300,
 html.dark-mode .group:hover .group-hover\:text-cyan-400 {
-  color: #93e1ea !important;
+  color: #06b6d4 !important;
 }
 
 html.dark-mode .text-emerald-100,
@@ -501,7 +501,7 @@ html.dark-mode .text-emerald-400\/70,
 html.dark-mode .text-emerald-500,
 html.dark-mode .hover\:text-emerald-200:hover,
 html.dark-mode .hover\:text-emerald-300:hover {
-  color: #93e1b5 !important;
+  color: #22c55e !important;
 }
 
 html.dark-mode .text-amber-100,
@@ -512,7 +512,7 @@ html.dark-mode .text-amber-400,
 html.dark-mode .text-amber-400\/70,
 html.dark-mode .text-amber-400\/80,
 html.dark-mode .hover\:text-amber-300:hover {
-  color: #f3c870 !important;
+  color: #f59e0b !important;
 }
 
 html.dark-mode .text-rose-200,
@@ -523,21 +523,21 @@ html.dark-mode .text-rose-400\/70,
 html.dark-mode .text-rose-500,
 html.dark-mode .hover\:text-rose-300:hover,
 html.dark-mode .hover\:text-rose-400:hover {
-  color: #f5a9b3 !important;
+  color: #f43f5e !important;
 }
 
 html.dark-mode .text-blue-300,
 html.dark-mode .text-blue-400 {
-  color: #93e1ea !important;
+  color: #06b6d4 !important;
 }
 
 html.dark-mode .text-purple-300,
 html.dark-mode .text-purple-400 {
-  color: #a9c1e1 !important;
+  color: #a855f7 !important;
 }
 
 html.dark-mode .text-orange-400 {
-  color: #f3c870 !important;
+  color: #f59e0b !important;
 }
 
 /* --------------------------------------------------------------------------
@@ -546,41 +546,41 @@ html.dark-mode .text-orange-400 {
 /* Solid accent buttons with deep-ink (#000000) bold labels for max contrast */
 html.dark-mode .bg-cyan-400.text-slate-950,
 html.dark-mode .bg-cyan-500.text-slate-950 {
-  background-color: #2f9aa6 !important;
-  border-color: #238692 !important;
+  background-color: #0891b2 !important;
+  border-color: #0e7490 !important;
   color: #000000 !important;
   font-weight: 700 !important;
 }
 
 html.dark-mode .bg-cyan-400.text-slate-950:hover,
 html.dark-mode .bg-cyan-500.text-slate-950:hover {
-  background-color: #6fc9d3 !important;
+  background-color: #06b6d4 !important;
 }
 
 html.dark-mode .bg-emerald-400.text-slate-950,
 html.dark-mode .bg-emerald-500.text-slate-950 {
-  background-color: #3fa06a !important;
-  border-color: #2e8b57 !important;
+  background-color: #16a34a !important;
+  border-color: #15803d !important;
   color: #000000 !important;
   font-weight: 700 !important;
 }
 
 html.dark-mode .bg-emerald-400.text-slate-950:hover,
 html.dark-mode .bg-emerald-500.text-slate-950:hover {
-  background-color: #6cc796 !important;
+  background-color: #22c55e !important;
 }
 
 html.dark-mode .bg-amber-400.text-slate-950,
 html.dark-mode .bg-amber-500.text-slate-950 {
-  background-color: #cf9a3a !important;
-  border-color: #8f5e0a !important;
+  background-color: #d97706 !important;
+  border-color: #b45309 !important;
   color: #000000 !important;
   font-weight: 700 !important;
 }
 
 html.dark-mode .bg-amber-400.text-slate-950:hover,
 html.dark-mode .bg-amber-500.text-slate-950:hover {
-  background-color: #e0b050 !important;
+  background-color: #f59e0b !important;
 }
 
 html.dark-mode .bg-slate-700.text-white {
@@ -593,9 +593,6 @@ html.dark-mode .bg-emerald-600.text-white:not(:disabled),
 html.dark-mode .bg-emerald-500.text-white:not(:disabled),
 html.dark-mode .bg-cyan-600.text-white:not(:disabled),
 html.dark-mode .bg-blue-600.text-white:not(:disabled),
-html.dark-mode .bg-purple-600.text-white:not(:disabled),
-html.dark-mode .bg-purple-500.text-white:not(:disabled),
-html.dark-mode .bg-indigo-600.text-white:not(:disabled),
 html.dark-mode .bg-cyan-400.text-slate-950 *,
 html.dark-mode .bg-cyan-500.text-slate-950 *,
 html.dark-mode .bg-emerald-400.text-slate-950 *,
@@ -615,9 +612,15 @@ html.dark-mode .bg-rose-600.text-white:not(:disabled),
 html.dark-mode .bg-rose-500.text-white:not(:disabled),
 html.dark-mode .bg-red-600.text-white:not(:disabled),
 html.dark-mode .bg-red-500.text-white:not(:disabled),
+html.dark-mode .bg-purple-600.text-white:not(:disabled),
+html.dark-mode .bg-purple-500.text-white:not(:disabled),
+html.dark-mode .bg-indigo-600.text-white:not(:disabled),
 html.dark-mode .bg-slate-700.text-white *,
 html.dark-mode .bg-rose-700.text-white:not(:disabled) *,
-html.dark-mode .bg-rose-600.text-white:not(:disabled) * {
+html.dark-mode .bg-rose-600.text-white:not(:disabled) *,
+html.dark-mode .bg-purple-600.text-white:not(:disabled) *,
+html.dark-mode .bg-purple-500.text-white:not(:disabled) *,
+html.dark-mode .bg-indigo-600.text-white:not(:disabled) * {
   color: #f8f4ec !important;
   font-weight: 700 !important;
 }
@@ -629,42 +632,42 @@ html.dark-mode .bg-rose-600.text-white:not(:disabled),
 html.dark-mode .bg-rose-500.text-white:not(:disabled),
 html.dark-mode .bg-red-600.text-white:not(:disabled),
 html.dark-mode .bg-red-500.text-white:not(:disabled) {
-  background-color: #c0405a !important;
-  border-color: #c0405a !important;
+  background-color: #e11d48 !important;
+  border-color: #e11d48 !important;
 }
 html.dark-mode .hover\:bg-rose-700:hover,
 html.dark-mode .hover\:bg-rose-600:hover,
 html.dark-mode .hover\:bg-red-600:hover {
-  background-color: #c0405a !important;
+  background-color: #e11d48 !important;
 }
 
 html.dark-mode .bg-emerald-600.text-white:not(:disabled) {
-  background-color: #3fa06a !important;
-  border-color: #2e8b57 !important;
+  background-color: #16a34a !important;
+  border-color: #15803d !important;
 }
 html.dark-mode .hover\:bg-emerald-600:hover {
-  background-color: #6cc796 !important;
+  background-color: #22c55e !important;
 }
 
 html.dark-mode .bg-cyan-600.text-white:not(:disabled),
 html.dark-mode .bg-blue-600.text-white:not(:disabled) {
-  background-color: #2f9aa6 !important;
-  border-color: #238692 !important;
+  background-color: #0891b2 !important;
+  border-color: #0e7490 !important;
 }
 html.dark-mode .hover\:bg-cyan-600:hover,
 html.dark-mode .hover\:bg-blue-600:hover {
-  background-color: #6fc9d3 !important;
+  background-color: #06b6d4 !important;
 }
 
 html.dark-mode .bg-purple-600.text-white:not(:disabled),
 html.dark-mode .bg-purple-500.text-white:not(:disabled),
 html.dark-mode .bg-indigo-600.text-white:not(:disabled) {
-  background-color: #7d9bc4 !important;
-  border-color: #6a88b0 !important;
+  background-color: #9333ea !important;
+  border-color: #7e22ce !important;
 }
 html.dark-mode .hover\:bg-purple-600:hover,
 html.dark-mode .hover\:bg-indigo-600:hover {
-  background-color: #a9c1e1 !important;
+  background-color: #a855f7 !important;
 }
 
 /* ---- Text-clarity pass: dark shades that were invisible on dark surfaces ---- */
@@ -675,18 +678,18 @@ html.dark-mode .text-slate-900 {
 html.dark-mode .text-emerald-700,
 html.dark-mode .text-emerald-800,
 html.dark-mode .text-emerald-900 {
-  color: #93e1b5 !important;
+  color: #22c55e !important;
 }
 html.dark-mode .text-rose-700 {
-  color: #f5a9b3 !important;
+  color: #f43f5e !important;
 }
 
 /* ---- Convert leftover light-island panels to dark semantic tints ---- */
 html.dark-mode .bg-emerald-50 {
-  background-color: #16301f !important;
+  background-color: #052e16 !important;
 }
 html.dark-mode .border-emerald-200 {
-  border-color: #2a5236 !important;
+  border-color: #166534 !important;
 }
 html.dark-mode .border-slate-200 {
   border-color: #2a2a2a !important;
@@ -697,8 +700,8 @@ html.dark-mode .bg-white\/80 {
 
 /* ---- Solid rose action buttons (deep ink label) ---- */
 html.dark-mode .bg-rose-400.text-slate-950 {
-  background-color: #e88290 !important;
-  border-color: #d16070 !important;
+  background-color: #f43f5e !important;
+  border-color: #e11d48 !important;
   color: #000000 !important;
   font-weight: 700 !important;
 }
@@ -709,25 +712,25 @@ html.dark-mode .bg-rose-400.text-slate-950 * {
 /* ---- Hover states for bright accent buttons keep deep-ink labels ---- */
 html.dark-mode .hover\:bg-emerald-400:hover,
 html.dark-mode .hover\:bg-emerald-300:hover {
-  background-color: #6cc796 !important;
+  background-color: #22c55e !important;
 }
 html.dark-mode .hover\:bg-cyan-300:hover,
 html.dark-mode .hover\:bg-cyan-400:hover {
-  background-color: #6fc9d3 !important;
+  background-color: #06b6d4 !important;
 }
 html.dark-mode .hover\:bg-amber-300:hover,
 html.dark-mode .hover\:bg-amber-400:hover {
-  background-color: #e0b050 !important;
+  background-color: #f59e0b !important;
 }
 html.dark-mode .hover\:bg-cyan-500:hover {
-  background-color: #6fc9d3 !important;
+  background-color: #06b6d4 !important;
 }
 html.dark-mode .hover\:bg-emerald-500:hover,
 html.dark-mode .hover\:bg-emerald-700:hover {
-  background-color: #6cc796 !important;
+  background-color: #22c55e !important;
 }
 html.dark-mode .group:hover .group-hover\:bg-emerald-400 {
-  background-color: #6cc796 !important;
+  background-color: #22c55e !important;
 }
 html.dark-mode .group:hover .group-hover\:text-slate-950 {
   color: #000000 !important;

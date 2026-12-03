@@ -18,24 +18,24 @@ const COLORS = {
   bg: '#000000',
   grid: 'rgba(240, 240, 240, 0.08)',
   axisText: '#d8d0c0',
-  up: '#3fa06a',
-  down: '#d16070',
-  ema20: '#cf9a3a',
-  ema50: '#2f9aa6',
-  ema200: '#7d9bc4',
+  up: '#16a34a',
+  down: '#e11d48',
+  ema20: '#d97706',
+  ema50: '#0891b2',
+  ema200: '#9333ea',
   bb: 'rgba(148, 163, 184, 0.5)',
   bbFill: 'rgba(148, 163, 184, 0.08)',
-  rsi: '#d2acba',
-  adx: '#cf9a3a',
-  macd: '#2f9aa6',
-  macdSignal: '#cf9a3a',
-  support: 'rgba(63, 160, 106, 0.75)',
-  resistance: 'rgba(209, 96, 112, 0.7)',
-  entry: 'rgba(47, 154, 166, 0.14)',
-  entryLine: '#2f9aa6',
-  sl: '#d16070',
-  tp: '#3fa06a',
-  fib: '#e0b050',
+  rsi: '#e879f9',
+  adx: '#d97706',
+  macd: '#0891b2',
+  macdSignal: '#d97706',
+  support: 'rgba(22, 163, 74, 0.85)',
+  resistance: 'rgba(225, 29, 72, 0.85)',
+  entry: 'rgba(8, 145, 178, 0.22)',
+  entryLine: '#0891b2',
+  sl: '#e11d48',
+  tp: '#16a34a',
+  fib: '#f59e0b',
 };
 
 function fmt(value: number, precision: number): string {
@@ -455,13 +455,13 @@ export const AnalysisChart: React.FC<AnalysisChartProps> = ({
         <canvas ref={canvasRef} className="w-full h-full block" />
       </div>
       <div className="absolute bottom-6 left-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[9px] font-mono pointer-events-none bg-white/80 rounded px-1.5 py-0.5">
-        <span style={{ color: '#f3c870' }}>EMA20</span>
-        <span style={{ color: '#93e1ea' }}>EMA50</span>
-        <span style={{ color: '#a9c1e1' }}>EMA200</span>
+        <span style={{ color: '#f59e0b' }}>EMA20</span>
+        <span style={{ color: '#06b6d4' }}>EMA50</span>
+        <span style={{ color: '#a855f7' }}>EMA200</span>
         <span className="text-slate-600">BB(20,2)</span>
         <span className="text-emerald-700">S</span>
         <span className="text-rose-700">R</span>
-        <span style={{ color: '#f3c870' }}>FIB</span>
+        <span style={{ color: '#f59e0b' }}>FIB</span>
       </div>
     </div>
   );

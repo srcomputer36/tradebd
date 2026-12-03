@@ -339,8 +339,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
           ctx.fillStyle =
             level.type === 'SUPPORT'
-              ? '#6cc796'
-              : '#e88290';
+              ? '#22c55e'
+              : '#f43f5e';
           ctx.font = 'bold 9px "JetBrains Mono", monospace';
           ctx.fillText(
             `${level.type === 'SUPPORT' ? 'Support' : 'Resist'} $${level.price.toFixed(
@@ -442,9 +442,9 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       ctx.stroke();
     };
 
-    if (indicators.showEMA20) drawEma(ema20, '#2f9aa6', 1.6); // Sky / Cyan
-    if (indicators.showEMA50) drawEma(ema50, '#cf9a3a', 1.6); // Orange
-    if (indicators.showEMA200) drawEma(ema200, '#7d9bc4', 1.9); // Purple
+    if (indicators.showEMA20) drawEma(ema20, '#0891b2', 1.6); // Sky / Cyan
+    if (indicators.showEMA50) drawEma(ema50, '#d97706', 1.6); // Orange
+    if (indicators.showEMA200) drawEma(ema200, '#9333ea', 1.9); // Purple
 
     // 5. Draw Volume bars at bottom of main chart
     if (indicators.showVolume && maxVolume > 0) {
@@ -466,8 +466,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     }
 
     // 6. Draw Candlesticks (Wicks and Bodies)
-    const bullCandleColor = '#3fa06a';
-    const bearCandleColor = '#d16070';
+    const bullCandleColor = '#16a34a';
+    const bearCandleColor = '#e11d48';
     for (let g = firstGlobalIdx; g <= lastGlobalIdx; g++) {
       const c = candles[g];
       if (!c) continue;
@@ -546,7 +546,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
       // RSI Line
       ctx.beginPath();
-      ctx.strokeStyle = '#a9c1e1';
+      ctx.strokeStyle = '#a855f7';
       ctx.lineWidth = 1.6;
       let firstRsi = true;
       for (let g = firstGlobalIdx; g <= lastGlobalIdx; g++) {
@@ -565,7 +565,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       ctx.stroke();
 
       const latestVisibleRsi = rsi[Math.min(candles.length - 1, Math.max(0, lastGlobalIdx))];
-      ctx.fillStyle = '#a9c1e1';
+      ctx.fillStyle = '#a855f7';
       ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.fillText(
         `RSI (14): ${latestVisibleRsi ? latestVisibleRsi.toFixed(1) : '--'}`,
@@ -606,8 +606,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     // Right-axis badges (Current Price & RSI 70/50/30)
     if (currentY >= 10 && currentY <= mainHeight) {
       ctx.fillStyle = isUp
-        ? '#3fa06a'
-        : '#d16070';
+        ? '#16a34a'
+        : '#e11d48';
       ctx.fillRect(chartWidth + 2, currentY - 9, rightPriceBarWidth - 4, 18);
       ctx.fillStyle = '#f8f4ec';
       ctx.font = 'bold 10px "JetBrains Mono", monospace';
@@ -662,7 +662,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         const cDiff = activeCandle.close - activeCandle.open;
         const cDiffPct = (cDiff / activeCandle.open) * 100;
         const candleColor =
-          cDiff >= 0 ? ('#2e8b57') : '#c0405a';
+          cDiff >= 0 ? ('#15803d') : '#e11d48';
 
         ctx.fillStyle = '#121212';
         ctx.fillRect(6, 6, Math.min(width - 100, 480), 22);
