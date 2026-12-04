@@ -2,13 +2,13 @@
 
 > কাজ শুরু করতে উপরের দিক থেকে টিক দিন। প্রতিটি কাজের acceptance সংশ্লিষ্ট ডকে। estimate = এজেন্ট-ঘণ্টা (টেস্টসহ)। প্রতিটি কাজে Node↔PHP প্যারিটি + হার্নেস চেক বাধ্যতামূলক।
 
-## 🔴 P0 — সততা ও গেটিং (~৬–৮ ঘণ্টা)
-- [ ] **P0.1** DEMO ডেটায় actionable সাজেশন বন্ধ — `ruleBasedSuggestion` + UI ডেমো ব্যাজ। (১ ঘ) — `04`/`07`
-- [ ] **P0.2** কস্ট মডেল `costModel` + PHP `tb_cost_model` (spread/commission/swap, প্রতি-ব্রোকার)। (২ ঘ) — `05`
-- [ ] **P0.3** কস্ট-পরবর্তী RR গেট (`rrAfterCost<1.5` → NEUTRAL/CAUTION)। (১ ঘ) — `04`
-- [ ] **P0.4** expectancy-গেট `edgeGate` + PHP `tb_edge_gate` (BLOCK/CAUTION/PASS)। (২ ঘ) — `04`
-- [ ] **P0.5** edgeStore (ব্যাকটেস্ট ফল ক্যাশ, scope-কি, TTL) + PHP মিরর। (১–২ ঘ) — `05`
-- [ ] **P0.6** হার্নেস + প্যারিটি চেক; লাইভ কোল্ড-ভেরিফাই; ZIP; PR। (১ ঘ) — `08`
+## ✅ P0 — সততা ও গেটিং (সম্পন্ন — শিপড)
+- [x] **P0.1** DEMO ডেটায় actionable সাজেশন বন্ধ — `ruleBasedSuggestion` + UI ডেমো ব্যাজ। (১ ঘ) — `04`/`07`
+- [x] **P0.2** কস্ট মডেল `costModel` + PHP `tb_cost_model` (spread/commission/swap, প্রতি-ব্রোকার)। (২ ঘ) — `05`
+- [x] **P0.3** কস্ট-পরবর্তী RR গেট (`rrAfterCost<1.5` → NEUTRAL/CAUTION)। (১ ঘ) — `04`
+- [x] **P0.4** expectancy-গেট `edgeGate` + PHP `tb_edge_gate` (BLOCK/CAUTION/PASS)। (২ ঘ) — `04`
+- [x] **P0.5** edgeStore (ব্যাকটেস্ট ফল ক্যাশ, scope-কি, TTL) + PHP মিরর। (১–২ ঘ) — `05`
+- [x] **P0.6** হার্নেস + প্যারিটি চেক; লাইভ কোল্ড-ভেরিফাই; ZIP; PR। (১ ঘ) — `08`
 
 ## 🔴 P1 — রেজিম-সুইচিং কৌশল (~৮–১০ ঘণ্টা)
 - [ ] **P1.1** কৌশল-প্রার্থী: trend-pullback / trend-breakout / range-fade ফাংশন + PHP। (৩ ঘ) — `04`

@@ -2151,6 +2151,79 @@ function tb_run_backtest($asset, $tfKey, $candles, $dataSource) {
 /* Self-learning feedback loop (1:1 with server-analysis.ts)           */
 /* ------------------------------------------------------------------ */
 
+/* ---------------- P0 quality gates: DEMO + cost + expectancy ---------------- */
+
+function tb_estimate_spread_price($asset, $price) {
+    if ($asset['category'] === 'crypto') return $price * 0.0005;
+    if ($asset['id'] === 'xau-usd') return 0.01 * 20;
+    if ($asset['id'] === 'xag-usd') return 0.001 * 20;
+    if (strpos($asset['id'], 'jpy') !== false) return 0.01 * 1.5;
+    return 0.0001 * 1.2;
+}
+
+function tb_apply_quality_gates($sug, $asset, $dataSource, $edge) {
+    $reasonsEn = []; $reasonsBn = [];
+    $costR = null; $rrAfterCost = null;
+    $actionable = $sug['signal'] !== 'NEUTRAL' && $sug['entryLow'] !== null && $sug['entryHigh'] !== null && $sug['stopLoss'] !== null && $sug['takeProfit1'] !== null;
+    $entryMid = $actionable ? ($sug['entryLow'] + $sug['entryHigh']) / 2 : null;
+    $spread = tb_estimate_spread_price($asset, $entryMid !== null ? $entryMid : 1);
+    if ($actionable && $entryMid !== null) {
+        $riskPrice = abs($entryMid - $sug['stopLoss']);
+        $rewardPrice = abs($sug['takeProfit1'] - $entryMid);
+        if ($riskPrice > 0) {
+            $costR = $spread / $riskPrice;
+            $rrAfterCost = ($rewardPrice - $spread) / ($riskPrice + $spread);
+        }
+    }
+    $edgeGate = null;
+    if ($edge) {
+        $g = $edge['trades'] < 30 ? 'INSUFFICIENT' : ($edge['expectancyR'] < 0 ? 'BLOCK' : ($edge['expectancyR'] < 0.15 ? 'CAUTION' : 'PASS'));
+        $edgeGate = ['trades' => $edge['trades'], 'expectancyR' => $edge['expectancyR'], 'gate' => $g];
+    }
+    $out = $sug; $blocked = false; $demoBlocked = false;
+    $forceNeutral = function ($en, $bn) use (&$out, &$blocked) {
+        $blocked = true;
+        $out = array_merge($out, [
+            'signal' => 'NEUTRAL', 'confidence' => 'low',
+            'entryLow' => null, 'entryHigh' => null, 'stopLoss' => null, 'takeProfit1' => null, 'takeProfit2' => null, 'riskReward' => null, 'rr2' => null,
+            'reasonEn' => $en, 'reasonBn' => $bn, 'plainEn' => $en, 'plainBn' => $bn,
+            'managementEn' => 'No position. Wait for a clearer setup; re-check after the next auto-scan.',
+            'managementBn' => 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।',
+            'factors' => array_merge([['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => $en, 'labelBn' => $bn]], $out['factors']),
+        ]);
+    };
+    if ($dataSource === 'simulated' && $sug['signal'] !== 'NEUTRAL') {
+        $demoBlocked = true;
+        $forceNeutral(
+            'Demo data: live market feed unreachable, so no real trade suggestion is given. This preview is educational only.',
+            'ডেমো ডেটা: লাইভ মার্কেট ফিড পাওয়া যায়নি, তাই প্রকৃত ট্রেড সাজেশন দেওয়া হচ্ছে না। এই প্রিভিউ শুধু শিক্ষামূলক।'
+        );
+        $reasonsEn[] = 'Demo data — trade suggestion suppressed'; $reasonsBn[] = 'ডেমো ডেটা — ট্রেড সাজেশন বন্ধ';
+    } elseif ($actionable && $rrAfterCost !== null && $rrAfterCost < 1.5) {
+        $forceNeutral(
+            'After spread cost the reward:risk is only ' . tb_fixed($rrAfterCost, 2) . ' (< 1.5) — not worth the risk. Standing aside.',
+            'স্প্রেড খরচের পর রিওয়ার্ড:রিস্ক মাত্র ' . tb_fixed($rrAfterCost, 2) . ' (< ১.৫) — ঝুঁকির তুলনায় লাভজনক নয়। এখন ট্রেড নয়।'
+        );
+        $reasonsEn[] = 'Cost-adjusted RR < 1.5'; $reasonsBn[] = 'কস্ট-পরবর্তী RR < ১.৫';
+    } elseif ($actionable && $edgeGate && $edgeGate['gate'] === 'BLOCK') {
+        $forceNeutral(
+            'Historical edge is negative (' . tb_fixed($edgeGate['expectancyR'], 2) . 'R over ' . $edgeGate['trades'] . ' trades) — this pair/timeframe has not been profitable. Standing aside.',
+            'ঐতিহাসিক এজ নেতিবাচক (' . $edgeGate['trades'] . ' ট্রেডে ' . tb_fixed($edgeGate['expectancyR'], 2) . 'R) — এই পেয়ার/টাইমফ্রেম লাভজনক ছিল না। এখন ট্রেড নয়।'
+        );
+        $reasonsEn[] = 'Negative historical edge'; $reasonsBn[] = 'নেতিবাচক ঐতিহাসিক এজ';
+    } elseif ($actionable && $edgeGate && $edgeGate['gate'] === 'CAUTION' && $out['confidence'] === 'high') {
+        $out['confidence'] = 'medium';
+        $reasonsEn[] = 'Weak historical edge — confidence capped'; $reasonsBn[] = 'দুর্বল ঐতিহাসিক এজ — আস্থা কমানো হলো';
+    }
+    $quality = [
+        'demoBlocked' => $demoBlocked,
+        'cost' => ['spreadPrice' => tb_num($spread, 6), 'costR' => $costR !== null ? tb_num($costR, 3) : null, 'rrAfterCost' => $rrAfterCost !== null ? tb_num($rrAfterCost, 2) : null],
+        'edge' => $edgeGate, 'blocked' => $blocked, 'reasonsEn' => $reasonsEn, 'reasonsBn' => $reasonsBn,
+    ];
+    return ['suggestion' => $out, 'quality' => $quality];
+}
+
+
 function tb_learning_empty() {
     return ['version' => 1, 'updatedAt' => 0, 'samples' => 0, 'learnedIds' => [], 'factors' => [], 'assets' => [], 'regimes' => [], 'sessions' => []];
 }

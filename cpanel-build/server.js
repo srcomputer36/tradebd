@@ -2559,6 +2559,106 @@ function runBacktest(asset, tfKey, candles, dataSource) {
 }
 var backtestCache = /* @__PURE__ */ new Map();
 var BACKTEST_TTL_MS = 6 * 60 * 6e4;
+function estimateSpreadPrice(asset, price) {
+  if (asset.category === "crypto") return price * 5e-4;
+  if (asset.id === "xau-usd") return 0.01 * 20;
+  if (asset.id === "xag-usd") return 1e-3 * 20;
+  if (asset.id.includes("jpy")) return 0.01 * 1.5;
+  return 1e-4 * 1.2;
+}
+var EDGE_MIN_SAMPLES = 30;
+var edgeCache = /* @__PURE__ */ new Map();
+function getEdge(asset, tfKey, candles, dataSource) {
+  const key = `${asset.id}|${tfKey}`;
+  const hit = edgeCache.get(key);
+  if (hit && Date.now() - hit.at < BACKTEST_TTL_MS) return hit.edge;
+  const edge = runBacktest(asset, tfKey, candles, dataSource);
+  edgeCache.set(key, { edge, at: Date.now() });
+  return edge;
+}
+function applyQualityGates(sug, asset, dataSource, edge) {
+  const reasonsEn = [];
+  const reasonsBn = [];
+  let costR = null;
+  let rrAfterCost = null;
+  const actionable = sug.signal !== "NEUTRAL" && sug.entryLow != null && sug.entryHigh != null && sug.stopLoss != null && sug.takeProfit1 != null;
+  const entryMid = actionable ? (sug.entryLow + sug.entryHigh) / 2 : null;
+  const spread = estimateSpreadPrice(asset, entryMid ?? 1);
+  if (actionable && entryMid != null) {
+    const riskPrice = Math.abs(entryMid - sug.stopLoss);
+    const rewardPrice = Math.abs(sug.takeProfit1 - entryMid);
+    if (riskPrice > 0) {
+      costR = spread / riskPrice;
+      rrAfterCost = (rewardPrice - spread) / (riskPrice + spread);
+    }
+  }
+  let edgeGate = null;
+  if (edge) {
+    const g = edge.trades < EDGE_MIN_SAMPLES ? "INSUFFICIENT" : edge.expectancyR < 0 ? "BLOCK" : edge.expectancyR < 0.15 ? "CAUTION" : "PASS";
+    edgeGate = { trades: edge.trades, expectancyR: edge.expectancyR, gate: g };
+  }
+  let out = sug;
+  let blocked = false;
+  let demoBlocked = false;
+  const forceNeutral = (en, bn) => {
+    blocked = true;
+    out = {
+      ...out,
+      signal: "NEUTRAL",
+      confidence: "low",
+      entryLow: null,
+      entryHigh: null,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      riskReward: null,
+      rr2: null,
+      reasonEn: en,
+      reasonBn: bn,
+      plainEn: en,
+      plainBn: bn,
+      managementEn: "No position. Wait for a clearer setup; re-check after the next auto-scan.",
+      managementBn: "\u0995\u09CB\u09A8\u09CB \u09AA\u099C\u09BF\u09B6\u09A8 \u09A8\u09AF\u09BC\u0964 \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u09B8\u09C7\u099F\u0986\u09AA\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8; \u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 \u0985\u099F\u09CB-\u09B8\u09CD\u0995\u09CD\u09AF\u09BE\u09A8\u09C7 \u0986\u09AC\u09BE\u09B0 \u09A6\u09C7\u0996\u09C1\u09A8\u0964",
+      factors: [{ side: "NEUTRAL", weight: 0, labelEn: en, labelBn: bn }, ...out.factors]
+    };
+  };
+  if (dataSource === "simulated" && sug.signal !== "NEUTRAL") {
+    demoBlocked = true;
+    forceNeutral(
+      "Demo data: live market feed unreachable, so no real trade suggestion is given. This preview is educational only.",
+      "\u09A1\u09C7\u09AE\u09CB \u09A1\u09C7\u099F\u09BE: \u09B2\u09BE\u0987\u09AD \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09AB\u09BF\u09A1 \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF, \u09A4\u09BE\u0987 \u09AA\u09CD\u09B0\u0995\u09C3\u09A4 \u099F\u09CD\u09B0\u09C7\u09A1 \u09B8\u09BE\u099C\u09C7\u09B6\u09A8 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964 \u098F\u0987 \u09AA\u09CD\u09B0\u09BF\u09AD\u09BF\u0989 \u09B6\u09C1\u09A7\u09C1 \u09B6\u09BF\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995\u0964"
+    );
+    reasonsEn.push("Demo data \u2014 trade suggestion suppressed");
+    reasonsBn.push("\u09A1\u09C7\u09AE\u09CB \u09A1\u09C7\u099F\u09BE \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u09B8\u09BE\u099C\u09C7\u09B6\u09A8 \u09AC\u09A8\u09CD\u09A7");
+  } else if (actionable && rrAfterCost != null && rrAfterCost < 1.5) {
+    forceNeutral(
+      `After spread cost the reward:risk is only ${rrAfterCost.toFixed(2)} (< 1.5) \u2014 not worth the risk. Standing aside.`,
+      `\u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u0996\u09B0\u099A\u09C7\u09B0 \u09AA\u09B0 \u09B0\u09BF\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1:\u09B0\u09BF\u09B8\u09CD\u0995 \u09AE\u09BE\u09A4\u09CD\u09B0 ${rrAfterCost.toFixed(2)} (< \u09E7.\u09EB) \u2014 \u099D\u09C1\u0981\u0995\u09BF\u09B0 \u09A4\u09C1\u09B2\u09A8\u09BE\u09AF\u09BC \u09B2\u09BE\u09AD\u099C\u09A8\u0995 \u09A8\u09AF\u09BC\u0964 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964`
+    );
+    reasonsEn.push("Cost-adjusted RR < 1.5");
+    reasonsBn.push("\u0995\u09B8\u09CD\u099F-\u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 RR < \u09E7.\u09EB");
+  } else if (actionable && edgeGate && edgeGate.gate === "BLOCK") {
+    forceNeutral(
+      `Historical edge is negative (${edgeGate.expectancyR.toFixed(2)}R over ${edgeGate.trades} trades) \u2014 this pair/timeframe has not been profitable. Standing aside.`,
+      `\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 \u098F\u099C \u09A8\u09C7\u09A4\u09BF\u09AC\u09BE\u099A\u0995 (${edgeGate.trades} \u099F\u09CD\u09B0\u09C7\u09A1\u09C7 ${edgeGate.expectancyR.toFixed(2)}R) \u2014 \u098F\u0987 \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09B2\u09BE\u09AD\u099C\u09A8\u0995 \u099B\u09BF\u09B2 \u09A8\u09BE\u0964 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964`
+    );
+    reasonsEn.push("Negative historical edge");
+    reasonsBn.push("\u09A8\u09C7\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 \u098F\u099C");
+  } else if (actionable && edgeGate && edgeGate.gate === "CAUTION" && out.confidence === "high") {
+    out = { ...out, confidence: "medium" };
+    reasonsEn.push("Weak historical edge \u2014 confidence capped");
+    reasonsBn.push("\u09A6\u09C1\u09B0\u09CD\u09AC\u09B2 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 \u098F\u099C \u2014 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB");
+  }
+  const quality = {
+    demoBlocked,
+    cost: { spreadPrice: Number(spread.toFixed(6)), costR: costR != null ? Number(costR.toFixed(3)) : null, rrAfterCost: rrAfterCost != null ? Number(rrAfterCost.toFixed(2)) : null },
+    edge: edgeGate,
+    blocked,
+    reasonsEn,
+    reasonsBn
+  };
+  return { suggestion: out, quality };
+}
 var analysisCache = /* @__PURE__ */ new Map();
 var inflight = /* @__PURE__ */ new Map();
 var historyFile = path2.resolve(__dirname2, "market-analysis-history.json");
@@ -2960,6 +3060,8 @@ async function runAnalysis(asset, tfKey, mode) {
       labelBn: "\u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 (Gemini / OpenRouter / Groq) \u09B8\u09C7\u099F\u0986\u09AA \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C7\u099B\u09C7 \u2014 \u09B2\u09C7\u09AD\u09C7\u09B2 \u0993 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09A5\u09C7\u0995\u09C7"
     });
   }
+  const edge = getEdge(asset, tfKey, allCandles, dataSource);
+  const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
   const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
   const nextCandleAt = allCandles[allCandles.length - 1].time + tfMs;
   const chartCandles = allCandles.slice(-CHART_CANDLES);
@@ -2979,7 +3081,8 @@ async function runAnalysis(asset, tfKey, mode) {
     dataNote: note,
     engine,
     snapshot,
-    suggestion,
+    suggestion: gated,
+    quality,
     candles: chartCandles,
     series: {
       ema20,
