@@ -717,7 +717,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
         'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
         'fundamental' => $ctx['fundamental'],
         'sentiment' => $ctx['sentiment'],
-        'exness' => ['info' => tb_exness_info($asset, $tfKey, $snapshot['price'], $cacheFile), 'session' => $ctx['exness']],
+        'mt5' => ['info' => tb_mt5_info($asset, $tfKey, $snapshot['price'], $cacheFile, tb_mt5_default_settings()), 'session' => $ctx['mt5']],
     ];
     if (isset($fetch['note'])) $analysis['dataNote'] = $fetch['note'];
 
@@ -910,22 +910,28 @@ if ($route === '/assets' && $method === 'GET') {
 }
 
 /* ---------------- data: analyze ---------------- */
-// Exness instrument spec + session + optional risk-based lot calculation.
-if ($route === '/exness/spec' && $method === 'GET') {
+// MT5 instrument spec + session + optional risk-based lot calculation.
+// Optional broker settings: suffix, offset (auto|number), contract (gold oz), maxLot.
+if ($route === '/mt5/spec' && $method === 'GET') {
     tb_require_admin($TB_SESSIONS_FILE);
     $asset = $resolveAsset();
     $tfKey = $resolveTf();
     $num = function ($v) { $n = is_numeric($v) ? (float) $v : NAN; return (is_finite($n) && $n > 0) ? $n : null; };
+    $settings = tb_mt5_default_settings();
+    if (isset($_GET['suffix']) && is_string($_GET['suffix'])) $settings['suffix'] = substr($_GET['suffix'], 0, 12);
+    if (isset($_GET['offset']) && $_GET['offset'] !== 'auto') { $o = (float) $_GET['offset']; if (is_finite($o) && $o >= -12 && $o <= 14) $settings['serverOffset'] = $o; }
+    $gc = $num(isset($_GET['contract']) ? $_GET['contract'] : null); if ($gc !== null) $settings['goldContract'] = $gc;
+    $ml = $num(isset($_GET['maxLot']) ? $_GET['maxLot'] : null); if ($ml !== null) $settings['maxLot'] = $ml;
     $price = $num(isset($_GET['price']) ? $_GET['price'] : null);
     if ($price === null) $price = $asset['basePrice'];
-    $info = tb_exness_info($asset, $tfKey, $price, $TB_CACHE_FILE);
-    $session = tb_exness_session($asset, tb_now_ms());
+    $info = tb_mt5_info($asset, $tfKey, $price, $TB_CACHE_FILE, $settings);
+    $session = tb_mt5_session($asset, tb_now_ms(), $settings);
     $balance = $num(isset($_GET['balance']) ? $_GET['balance'] : null);
     $risk = $num(isset($_GET['risk']) ? $_GET['risk'] : null);
     $entry = $num(isset($_GET['entry']) ? $_GET['entry'] : null);
     $sl = $num(isset($_GET['sl']) ? $_GET['sl'] : null);
-    $lot = ($balance !== null && $risk !== null && $entry !== null && $sl !== null) ? tb_exness_lot($balance, $risk, $entry, $sl, $info) : null;
-    tb_json_out(['status' => 'success', 'spec' => ['assetId' => $asset['id'], 'info' => $info, 'session' => $session, 'lot' => $lot]]);
+    $lot = ($balance !== null && $risk !== null && $entry !== null && $sl !== null) ? tb_mt5_lot($balance, $risk, $entry, $sl, $info) : null;
+    tb_json_out(['status' => 'success', 'spec' => ['assetId' => $asset['id'], 'settings' => $settings, 'info' => $info, 'session' => $session, 'lot' => $lot]]);
 }
 
 if ($route === '/analyze' && $method === 'GET') {
