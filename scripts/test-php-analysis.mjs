@@ -82,6 +82,7 @@ check('supertrend + vwap present', !!an && an.snapshot.supertrend && ['UP', 'DOW
 check('dataQuality present + fresh simulated feed', !!an && an.snapshot.dataQuality && ['FRESH', 'DELAYED', 'STALE'].includes(an.snapshot.dataQuality.freshness) && an.snapshot.dataQuality.freshness === 'FRESH' && typeof an.snapshot.dataQuality.lastCandleAt === 'number' && typeof an.snapshot.dataQuality.ageMinutes === 'number' && typeof an.snapshot.dataQuality.gaps === 'number' && typeof an.snapshot.dataQuality.spike === 'boolean' && typeof an.snapshot.dataQuality.marketClosed === 'boolean', JSON.stringify(an?.snapshot?.dataQuality));
 check('fundamental + sentiment pillars present', !!an && an.fundamental && an.fundamental.newsBlackout && typeof an.fundamental.newsBlackout.active === 'boolean' && 'currencyStrength' in an.fundamental && an.sentiment && 'fearGreed' in an.sentiment && 'risk' in an.sentiment, JSON.stringify({ f: an?.fundamental, s: an?.sentiment }));
 check('setup checklist + plain summary', !!an && Array.isArray(an.suggestion.checks) && an.suggestion.checks.length === 6 && an.suggestion.checks.every(c => typeof c.ok === 'boolean' && typeof c.labelBn === 'string') && typeof an.suggestion.plainBn === 'string' && an.suggestion.plainBn.length > 10 && typeof an.suggestion.plainEn === 'string');
+check('AI panel present (rules-only when no keys)', !!an && an.aiPanel && an.aiPanel.consensus === 'NONE' && Array.isArray(an.aiPanel.votes) && an.aiPanel.votes.length === 0 && ['rules', 'gemini', 'ai'].includes(an.engine), JSON.stringify(an?.aiPanel));
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
 check('analyze cached on 2nd call', r.status === 200 && r.json.cached === true);
@@ -93,6 +94,14 @@ r = await req('/api/analysis/analyze?asset=nope&tf=1h', { token });
 check('unknown asset 400', r.status === 400);
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=9z', { token });
 check('bad timeframe 400', r.status === 400);
+
+r = await req('/api/analysis/backtest?asset=btc-usdt&tf=1h', { token });
+const bt = r.json?.backtest;
+check('backtest route shape', r.status === 200 && !!bt && bt.assetId === 'btc-usdt' && bt.timeframe === '1h' && typeof bt.trades === 'number' && typeof bt.winRate === 'number' && bt.winRate >= 0 && bt.winRate <= 1 && typeof bt.expectancyR === 'number' && bt.bySide && bt.bySide.BUY && bt.bySide.SELL && ['live', 'simulated'].includes(bt.dataSource), JSON.stringify(r.json).slice(0, 200));
+r = await req('/api/analysis/backtest?asset=btc-usdt&tf=1h', { token });
+check('backtest cached on 2nd call', r.status === 200 && r.json.cached === true);
+r = await req('/api/analysis/backtest?asset=nope&tf=1h', { token });
+check('backtest unknown asset 400', r.status === 400);
 
 r = await req('/api/analysis/scan?tf=1h', { token });
 check('scan watchlist 7 items', r.status === 200 && r.json.items.length === 7 && r.json.items.every(i => i.asset && typeof i.score === 'number' && typeof i.reasonBn === 'string'), JSON.stringify(r.json).slice(0, 150));
@@ -817,6 +826,41 @@ $sgRoll = tb_rule_suggestion($asset, $snRoll, $csS, $ctxRoll, '1h', tb_learning_
 $rollFactor = false; foreach ($sgRoll['factors'] as $f) { if (strpos($f['labelEn'], 'Rollover window') !== false) $rollFactor = true; }
 $out['mt5_roll_cap'] = $sgRoll['signal'] === 'BUY' && $sgRoll['confidence'] !== 'high' && $rollFactor;
 
+// 20) Free AI consensus panel + walk-forward backtest
+$fbBuy = ['signal' => 'BUY', 'confidence' => 'medium', 'plainEn' => 'Entry (, medium confidence)', 'plainBn' => 'এন্ট্রি (আস্থা মাঝারি)', 'factors' => [], 'entryLow' => 1, 'entryHigh' => 2, 'stopLoss' => 0.5, 'takeProfit1' => 3, 'takeProfit2' => 4, 'riskReward' => 2, 'rr2' => 3];
+$mkVote = function ($sig, $conf) { return ['provider' => 'gemini', 'model' => 'm', 'signal' => $sig, 'confidence' => $conf, 'reasonEn' => 'Reason text here.', 'reasonBn' => 'কারণ এখানে।']; };
+$veto = tb_ai_consensus_apply([$mkVote('SELL', 'low'), $mkVote('SELL', 'low'), $mkVote('BUY', 'medium')], $fbBuy, 4);
+$out['ai_veto_signal'] = $veto['suggestion']['signal'];
+$out['ai_veto_consensus'] = $veto['panel']['consensus'];
+$out['ai_veto_conf'] = $veto['suggestion']['confidence'];
+$out['ai_veto_levels_null'] = $veto['suggestion']['stopLoss'] === null;
+$raise = tb_ai_consensus_apply([$mkVote('BUY', 'high'), $mkVote('BUY', 'high')], $fbBuy, 5);
+$out['ai_raise_conf'] = $raise['suggestion']['confidence'];
+$out['ai_raise_applied'] = $raise['panel']['applied'];
+$out['ai_raise_consensus'] = $raise['panel']['consensus'];
+$fbBuyHigh = array_merge($fbBuy, ['confidence' => 'high', 'plainEn' => 'Entry (, high confidence)', 'plainBn' => 'এন্ট্রি (আস্থা উচ্চ)']);
+$lower = tb_ai_consensus_apply([$mkVote('BUY', 'low'), $mkVote('BUY', 'high')], $fbBuyHigh, 5);
+$out['ai_lower_conf'] = $lower['suggestion']['confidence'];
+$mixed = tb_ai_consensus_apply([$mkVote('BUY', 'medium'), $mkVote('SELL', 'low')], $fbBuy, 4);
+$out['ai_mixed_consensus'] = $mixed['panel']['consensus'];
+$out['ai_mixed_signal'] = $mixed['suggestion']['signal'];
+$none = tb_ai_consensus_apply([], $fbBuy, 4);
+$out['ai_none_consensus'] = $none['panel']['consensus'];
+$fbNeutral = array_merge($fbBuy, ['signal' => 'NEUTRAL', 'confidence' => 'low']);
+$neu = tb_ai_consensus_apply([$mkVote('BUY', 'high'), $mkVote('BUY', 'high')], $fbNeutral, 5);
+$out['ai_neutral_stays'] = $neu['suggestion']['signal'] === 'NEUTRAL' && $neu['suggestion']['confidence'] === 'low';
+// walk-forward backtest on a synthetic oscillating uptrend (deterministic)
+$btSeries = [];
+for ($k = 0; $k < 400; $k++) { $base = 100 + $k * 0.3 + 3 * sin($k / 4); $btSeries[] = ['time' => 1700000000000 + $k * 3600000, 'open' => $base, 'high' => $base + 1.5, 'low' => $base - 1.5, 'close' => $base + 0.5 * sin($k / 2), 'volume' => 100]; }
+$bt = tb_run_backtest($btc, '1h', $btSeries, 'simulated');
+$out['bt_bars'] = $bt['bars'];
+$out['bt_trades'] = $bt['trades'];
+$out['bt_winrate'] = $bt['winRate'];
+$out['bt_expectancy'] = $bt['expectancyR'];
+$out['bt_winrate_range'] = $bt['winRate'] >= 0 && $bt['winRate'] <= 1;
+$out['bt_sides'] = isset($bt['bySide']['BUY'], $bt['bySide']['SELL']);
+$out['bt_source'] = $bt['dataSource'];
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -873,6 +917,12 @@ echo json_encode($out);
   check('MT5 sessions: crypto 24/7, weekend closed, gold daily break, forex rollover, weekday open', u.mt5_crypto_open === 'OPEN' && u.mt5_weekend_closed === 'CLOSED' && u.mt5_gold_break === 'DAILY_BREAK' && u.mt5_forex_rollover === 'ROLLOVER' && u.mt5_weekday_open === 'OPEN', JSON.stringify({ gold: u.mt5_gold_break, fx: u.mt5_forex_rollover, wknd: u.mt5_weekend_closed }));
   check('MT5 lot math: gold 0.01, EUR 0.02, USD/JPY 0.01 (quote->USD)', u.mt5_lot_gold === 0.01 && u.mt5_lot_gold_usdperlot === 1000 && u.mt5_lot_eur === 0.02 && u.mt5_lot_jpy === 0.01 && Math.abs(u.mt5_jpy_quoterate - 0.006667) < 0.000001, JSON.stringify({ gold: u.mt5_lot_gold, eur: u.mt5_lot_eur, jpy: u.mt5_lot_jpy }));
   check('Broker guards: daily break -> NEUTRAL, rollover caps confidence', u.ex_break_neutral === true && u.mt5_roll_cap === true, JSON.stringify({ brk: u.ex_break_neutral, roll: u.mt5_roll_cap }));
+  check('AI panel veto: majority disagree -> NEUTRAL + low + levels cleared', u.ai_veto_signal === 'NEUTRAL' && u.ai_veto_consensus === 'VETO' && u.ai_veto_conf === 'low' && u.ai_veto_levels_null === true, JSON.stringify({ s: u.ai_veto_signal, c: u.ai_veto_consensus, conf: u.ai_veto_conf }));
+  check('AI panel unanimous strong + 5/6 checks raises one notch', u.ai_raise_conf === 'high' && u.ai_raise_applied === true && u.ai_raise_consensus === 'AGREE', JSON.stringify({ conf: u.ai_raise_conf, applied: u.ai_raise_applied }));
+  check('AI panel lowers confidence to weakest agreeing model', u.ai_lower_conf === 'low', u.ai_lower_conf);
+  check('AI panel mixed (1 agree / 1 against) keeps signal, MIXED', u.ai_mixed_consensus === 'MIXED' && u.ai_mixed_signal === 'BUY', JSON.stringify({ c: u.ai_mixed_consensus, s: u.ai_mixed_signal }));
+  check('AI panel no providers -> NONE; NEUTRAL never upgraded', u.ai_none_consensus === 'NONE' && u.ai_neutral_stays === true, JSON.stringify({ none: u.ai_none_consensus, neu: u.ai_neutral_stays }));
+  check('walk-forward backtest: deterministic shape + bounded win-rate', u.bt_bars === 400 && u.bt_winrate_range === true && u.bt_sides === true && u.bt_source === 'simulated' && typeof u.bt_expectancy === 'number', JSON.stringify({ bars: u.bt_bars, trades: u.bt_trades, wr: u.bt_winrate, exp: u.bt_expectancy }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }

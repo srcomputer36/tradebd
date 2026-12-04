@@ -250,6 +250,23 @@ export interface BrokerSettings {
 
 export const DEFAULT_BROKER_SETTINGS: BrokerSettings = { broker: 'exness', exnessAccount: 'standard', suffix: '', serverOffset: 'auto', goldContract: 100, maxLot: 100 };
 
+export interface AiVote {
+  provider: string;
+  model: string;
+  signal: 'BUY' | 'SELL' | 'NEUTRAL';
+  confidence: 'low' | 'medium' | 'high';
+  reasonEn: string;
+  reasonBn: string;
+}
+
+export interface AiPanel {
+  votes: AiVote[];
+  consensus: 'AGREE' | 'VETO' | 'MIXED' | 'NONE';
+  applied: boolean;
+  noteEn: string;
+  noteBn: string;
+}
+
 export interface FullAnalysis {
   id: string;
   at: number;
@@ -257,7 +274,8 @@ export interface FullAnalysis {
   timeframe: string;
   dataSource: 'live' | 'simulated';
   dataNote?: string;
-  engine: 'gemini' | 'rules';
+  engine: 'gemini' | 'rules' | 'ai';
+  aiPanel?: AiPanel;
   snapshot: IndicatorSnapshot;
   suggestion: TradeSuggestion;
   candles: Candle[];
@@ -267,6 +285,26 @@ export interface FullAnalysis {
   fundamental: FundamentalInfo;
   sentiment: SentimentInfo;
   broker?: { info: BrokerInfo; session: BrokerSessionState };
+}
+
+export interface BacktestSide { trades: number; wins: number; sumR: number; }
+export interface BacktestResult {
+  assetId: string;
+  timeframe: string;
+  bars: number;
+  from: number;
+  to: number;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  expectancyR: number;
+  profitFactor: number | null;
+  maxDrawdownR: number;
+  bySide: { BUY: BacktestSide; SELL: BacktestSide };
+  dataSource: 'live' | 'simulated';
+  noteEn: string;
+  noteBn: string;
 }
 
 export interface ScanItem {
@@ -284,7 +322,7 @@ export interface ScanItem {
   reasonBn: string;
   reasonEn: string;
   dataSource: 'live' | 'simulated';
-  engine: 'gemini' | 'rules';
+  engine: 'gemini' | 'rules' | 'ai';
 }
 
 export type SignalOutcome = 'PENDING' | 'TP1' | 'TP2' | 'SL' | 'EXPIRED';

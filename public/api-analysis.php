@@ -644,21 +644,23 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     $ctx = tb_build_context($asset, $tfKey, tb_now_ms(), $events, $fng, $cacheFile, $mode);
     $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
     $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx, $tfKey, $learning, tb_current_loss_streak($history));
-    $geminiKey = tb_env('GEMINI_API_KEY');
     $cache = &tb_cache($cacheFile);
-    $reviewKey = $asset['id'] . '|' . $tfKey . '|' . $fallback['signal'] . '|' . $fallback['confidence'];
-    $cachedReview = isset($cache['aiReviews'][$reviewKey]) ? $cache['aiReviews'][$reviewKey] : null;
-    $refined = tb_gemini_refine($asset, $tfKey, $snapshot, $allCandles, $fallback, $geminiKey ? $geminiKey : null, 'tb_http_post_json', $cachedReview);
-    if (!empty($refined['review'])) {
-        $cache['aiReviews'][$reviewKey] = ['review' => $refined['review'], 'at' => tb_now_ms()];
+    $okCount = count(array_filter($fallback['checks'], function ($c) { return $c['ok']; }));
+    $panelKey = $asset['id'] . '|' . $tfKey . '|' . $fallback['signal'] . '|' . $fallback['confidence'] . '|' . $okCount;
+    $cachedPanel = isset($cache['aiPanels'][$panelKey]) ? $cache['aiPanels'][$panelKey] : null;
+    $refined = tb_run_ai_panel($asset, $tfKey, $snapshot, $allCandles, $fallback, 'tb_http_post_json', $cachedPanel);
+    if (!empty($refined['cache'])) {
+        if (!isset($cache['aiPanels']) || !is_array($cache['aiPanels'])) $cache['aiPanels'] = [];
+        $cache['aiPanels'][$panelKey] = ['panel' => $refined['cache'], 'at' => tb_now_ms()];
     }
     $suggestion = $refined['suggestion'];
     $engine = $refined['engine'];
-    if ($engine === 'gemini') {
+    $aiPanel = $refined['panel'];
+    if ($engine === 'ai') {
         array_unshift($suggestion['factors'], [
             'side' => 'NEUTRAL', 'weight' => 0,
-            'labelEn' => 'Explanation written by Gemini AI and fact-checked against the engine data — all levels & the score come from the rule engine',
-            'labelBn' => 'ব্যাখ্যা Gemini AI-এর লেখা ও ইঞ্জিনের ডেটার সাথে মিলিয়ে যাচাই করা — সব লেভেল ও স্কোর রুল ইঞ্জিন থেকে',
+            'labelEn' => 'Free AI panel (Gemini / OpenRouter / Groq) reviewed the setup — levels & score stay from the rule engine',
+            'labelBn' => 'ফ্রি AI প্যানেল (Gemini / OpenRouter / Groq) সেটআপ যাচাই করেছে — লেভেল ও স্কোর রুল ইঞ্জিন থেকে',
         ]);
     }
 
@@ -713,6 +715,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
             'plusDI' => $tail($adxRes['plusDI']),
             'minusDI' => $tail($adxRes['minusDI']),
         ],
+        'aiPanel' => $aiPanel,
         'mtf' => $mtf,
         'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
         'fundamental' => $ctx['fundamental'],
@@ -902,7 +905,8 @@ if ($route === '/assets' && $method === 'GET') {
         'assets' => $list,
         'timeframes' => ['5m', '15m', '1h', '4h', '1d'],
         'scanAssets' => tb_scan_asset_ids(),
-        'aiEnabled' => (bool) tb_env('GEMINI_API_KEY'),
+        'aiEnabled' => count(tb_ai_providers()) > 0,
+        'aiProviders' => array_map(function ($p) { return $p['id']; }, tb_ai_providers()),
         // Forex/metals are live out-of-the-box via keyless Yahoo Finance;
         // TWELVE_DATA_API_KEY is an optional quality upgrade, not a requirement.
         'forexLiveEnabled' => true,
@@ -934,6 +938,25 @@ if ($route === '/broker/spec' && $method === 'GET') {
     $sl = $num(isset($_GET['sl']) ? $_GET['sl'] : null);
     $lot = ($balance !== null && $risk !== null && $entry !== null && $sl !== null) ? tb_broker_lot($balance, $risk, $entry, $sl, $info) : null;
     tb_json_out(['status' => 'success', 'spec' => ['assetId' => $asset['id'], 'settings' => $settings, 'info' => $info, 'session' => $session, 'lot' => $lot]]);
+}
+
+if ($route === '/backtest' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $asset = $resolveAsset();
+    $tfKey = $resolveTf();
+    $bars = min(1000, max(260, (int) (isset($_GET['bars']) ? $_GET['bars'] : 500)));
+    $key = $asset['id'] . '|' . $tfKey . '|' . $bars;
+    $cache = &tb_cache($TB_CACHE_FILE);
+    if (isset($cache['backtest'][$key]) && tb_now_ms() - $cache['backtest'][$key]['at'] < 21600000) {
+        tb_json_out(['status' => 'success', 'cached' => true, 'backtest' => $cache['backtest'][$key]['result']]);
+    }
+    $fetch = tb_fetch_candles($asset, $tfKey, $TB_CACHE_FILE);
+    $use = array_slice($fetch['candles'], -$bars);
+    $result = tb_run_backtest($asset, $tfKey, $use, $fetch['dataSource']);
+    if (!isset($cache['backtest']) || !is_array($cache['backtest'])) $cache['backtest'] = [];
+    $cache['backtest'][$key] = ['result' => $result, 'at' => tb_now_ms()];
+    tb_cache_save($TB_CACHE_FILE);
+    tb_json_out(['status' => 'success', 'cached' => false, 'backtest' => $result]);
 }
 
 if ($route === '/analyze' && $method === 'GET') {
@@ -1011,7 +1034,8 @@ if ($route === '/scan' && $method === 'GET') {
             'status' => 'success',
             'timeframe' => $tf,
             'at' => $at,
-            'aiEnabled' => (bool) tb_env('GEMINI_API_KEY'),
+            'aiEnabled' => count(tb_ai_providers()) > 0,
+        'aiProviders' => array_map(function ($p) { return $p['id']; }, tb_ai_providers()),
             'items' => $items,
         ]);
     } catch (Throwable $e) {
