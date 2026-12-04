@@ -57,8 +57,10 @@ import {
   type FibInfo,
   type MarketRegime,
   type TradeSuggestion,
-  type Mt5Settings,
-  DEFAULT_MT5_SETTINGS,
+  type BrokerSettings,
+  type BrokerMode,
+  type ExnessAccount,
+  DEFAULT_BROKER_SETTINGS,
 } from './types';
 
 const AUTO_SCAN_SECONDS = 300; // 5 minutes
@@ -625,7 +627,7 @@ const ChangePasswordModal: React.FC<{ auth: AnalysisAuth; onClose: () => void }>
 /* Position size calculator (risk-based)                               */
 /* ------------------------------------------------------------------ */
 
-const PositionCalculator: React.FC<{ analysis: FullAnalysis; settings: Mt5Settings }> = ({ analysis, settings }) => {
+const PositionCalculator: React.FC<{ analysis: FullAnalysis; settings: BrokerSettings }> = ({ analysis, settings }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const sug = analysis.suggestion;
@@ -662,24 +664,28 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis; settings: Mt5Settin
   const notional = units * entryMid;
   const p = analysis.asset.precision;
 
-  // MT5 risk-based lot size (contract size × quote→USD × stop distance).
-  const mt5Info = analysis.mt5?.info ?? null;
-  const mt5Symbol = mt5Info ? mt5Info.baseSymbol + settings.suffix : '';
-  const mt5Contract = analysis.asset.id === 'xau-usd' && settings.goldContract > 0 ? settings.goldContract : (mt5Info?.contractSize ?? 0);
-  const mt5MaxLot = settings.maxLot > 0 ? settings.maxLot : (mt5Info?.maxLot ?? 100);
-  const mt5CrossApprox =
+  // Broker risk-based lot size (contract size × quote→USD × stop distance).
+  const bInfo = analysis.broker?.info ?? null;
+  const isExness = settings.broker === 'exness';
+  const bSymbol = bInfo ? bInfo.baseSymbol + (isExness ? (settings.exnessAccount === 'standard' ? 'm' : settings.exnessAccount === 'cent' ? 'c' : '') : settings.suffix) : '';
+  const bContract = analysis.asset.category === 'crypto' ? 1 : analysis.asset.id === 'xau-usd' ? (isExness ? 100 : (settings.goldContract > 0 ? settings.goldContract : 100)) : analysis.asset.id === 'xag-usd' ? 5000 : 100000;
+  const bMaxLot = isExness ? 200 : (settings.maxLot > 0 ? settings.maxLot : 100);
+  const bMaxLotNight = isExness ? (analysis.asset.id === 'xau-usd' || analysis.asset.id === 'xag-usd' ? 20 : 60) : null;
+  const bCrossApprox =
     analysis.asset.category !== 'crypto' &&
     !analysis.asset.id.endsWith('-usd') &&
     !analysis.asset.id.startsWith('usd-');
-  let mt5Lots: number | null = null;
-  let mt5UsdPerLot = 0;
-  let mt5CappedMax = false;
-  if (mt5Info && mt5Info.quoteToUsd != null && distance > 0) {
-    mt5UsdPerLot = distance * mt5Contract * mt5Info.quoteToUsd;
-    if (mt5UsdPerLot > 0) {
-      mt5Lots = Number((Math.floor(riskAmount / mt5UsdPerLot / mt5Info.lotStep + 1e-9) * mt5Info.lotStep).toFixed(2));
-      mt5CappedMax = mt5Lots > mt5MaxLot;
-      if (mt5Lots < mt5Info.minLot) mt5Lots = 0;
+  let bLots: number | null = null;
+  let bUsdPerLot = 0;
+  let bCappedMax = false;
+  let bCappedNight = false;
+  if (bInfo && bInfo.quoteToUsd != null && distance > 0) {
+    bUsdPerLot = distance * bContract * bInfo.quoteToUsd;
+    if (bUsdPerLot > 0) {
+      bLots = Number((Math.floor(riskAmount / bUsdPerLot / bInfo.lotStep + 1e-9) * bInfo.lotStep).toFixed(2));
+      bCappedMax = bLots > bMaxLot;
+      bCappedNight = bMaxLotNight != null && bLots > bMaxLotNight;
+      if (bLots < bInfo.minLot) bLots = 0;
     }
   }
 
@@ -728,36 +734,50 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis; settings: Mt5Settin
         </div>
       </div>
 
-      {mt5Info && (
+      {bInfo && (
         <div className="mt-2.5 rounded-lg border border-[#155e75] bg-[#082f3a] px-3 py-2.5">
           <div className="text-[10px] font-extrabold text-[#06b6d4] flex items-center gap-1 mb-1">
             <Ruler className="w-3 h-3" />
-            {isBn ? `MT5 লট সাইজ — ${mt5Symbol}` : `MT5 lot size — ${mt5Symbol}`}
+            {isBn ? `${isExness ? 'Exness' : 'MT5'} লট সাইজ — ${bSymbol}` : `${isExness ? 'Exness' : 'MT5'} lot size — ${bSymbol}`}
           </div>
-          {mt5Lots != null ? (
+          {bLots != null ? (
             <>
               <div className="flex items-baseline gap-2">
-                <span className="text-xl font-mono font-extrabold text-slate-100">{mt5Lots.toFixed(2)}</span>
+                <span className="text-xl font-mono font-extrabold text-slate-100">{bLots.toFixed(2)}</span>
                 <span className="text-[10px] font-bold text-slate-400">lot</span>
                 <span className="ml-auto text-[9px] font-mono text-slate-400">
-                  {isBn ? '১ lot-এ ঝুঁকি' : 'risk / 1 lot'}: ${mt5UsdPerLot.toFixed(2)}
+                  {isBn ? '১ lot-এ ঝুঁকি' : 'risk / 1 lot'}: ${bUsdPerLot.toFixed(2)}
                 </span>
               </div>
-              {mt5Lots === 0 && (
+              {bLots === 0 && (
                 <p className="mt-1 text-[9px] font-bold text-amber-300">
                   {isBn
                     ? 'এই রিস্কে ন্যূনতম 0.01 lot-ও বেশি হয়ে যায় — ব্যালেন্স/রিস্ক বাড়ান অথবা স্টপ-লস কাছে আনুন। জোর করে বড় lot নেবেন না।'
                     : 'Even the minimum 0.01 lot exceeds this risk — raise balance/risk or tighten the stop. Do not force a bigger lot.'}
                 </p>
               )}
-              {mt5CappedMax && (
+              {bCappedNight && (
                 <p className="mt-1 text-[9px] font-bold text-amber-300">
                   {isBn
-                    ? `আপনার ব্রোকারের সর্বোচ্চ অর্ডার ${mt5MaxLot} lot — অর্ডার ছোট করুন বা একাধিক অর্ডারে ভাগ করুন।`
-                    : `Your broker caps orders at ${mt5MaxLot} lots — reduce the order or split it into several.`}
+                    ? `Exness রাতে (21:00–06:59 UTC) সর্বোচ্চ ${bMaxLotNight} lot — অর্ডার ছোট করুন বা দিনের সময়ে ট্রেড করুন।`
+                    : `Exness night window (21:00–06:59 UTC) caps orders at ${bMaxLotNight} lots — split the order or trade in the day window.`}
                 </p>
               )}
-              {mt5CrossApprox && (
+              {bCappedMax && (
+                <p className="mt-1 text-[9px] font-bold text-amber-300">
+                  {isBn
+                    ? `সর্বোচ্চ অর্ডার ${bMaxLot} lot — অর্ডার ছোট করুন বা একাধিক অর্ডারে ভাগ করুন।`
+                    : `Orders are capped at ${bMaxLot} lots — reduce the order or split it into several.`}
+                </p>
+              )}
+              {isExness && settings.exnessAccount === 'cent' && (
+                <p className="mt-1 text-[9px] text-slate-400">
+                  {isBn
+                    ? 'সেন্ট অ্যাকাউন্ট: MT5 ব্যালেন্স সেন্টে (USC) দেখায় — উপরে USD ব্যালেন্স দিন (সেন্ট ÷ ১০০)। এখানে lot-ই মূল হিসাব।'
+                    : 'Cent account: MT5 shows the balance in cents (USC) — enter the USD balance above (cents ÷ 100). The lot figure is what matters.'}
+                </p>
+              )}
+              {bCrossApprox && (
                 <p className="mt-1 text-[9px] text-slate-500">
                   {isBn ? 'ক্রস পেয়ার — quote→USD রেট আনুমানিক; অর্ডারের আগে MT5-এ মার্জিন/লট যাচাই করুন।' : 'Cross pair — quote→USD rate is approximate; verify margin/lot in MT5 before ordering.'}
                 </p>
@@ -769,8 +789,8 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis; settings: Mt5Settin
             </p>
           )}
           <div className="mt-1.5 text-[8px] font-mono text-slate-500">
-            {isBn ? '১ lot' : '1 lot'} = {mt5Contract.toLocaleString()} {analysis.asset.category === 'crypto' ? (isBn ? 'কয়েন' : 'coin') : analysis.asset.id === 'xau-usd' || analysis.asset.id === 'xag-usd' ? (isBn ? 'ট্রয় আউন্স' : 'troy oz') : (isBn ? 'ইউনিট (বেস)' : 'units (base)')}
-            {' · '}pip {mt5Info.pipSize}{mt5Info.pipValueUsd != null ? ` ≈ $${mt5Info.pipValueUsd}/lot` : ''} · min {mt5Info.minLot}
+            {isBn ? '১ lot' : '1 lot'} = {bContract.toLocaleString()} {analysis.asset.category === 'crypto' ? (isBn ? 'কয়েন' : 'coin') : analysis.asset.id === 'xau-usd' || analysis.asset.id === 'xag-usd' ? (isBn ? 'ট্রয় আউন্স' : 'troy oz') : (isBn ? 'ইউনিট (বেস)' : 'units (base)')}
+            {' · '}pip {bInfo.pipSize}{bInfo.pipValueUsd != null ? ` ≈ $${bInfo.pipValueUsd}/lot` : ''} · min {bInfo.minLot}
           </div>
         </div>
       )}
@@ -815,22 +835,22 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [performance, setPerformance] = useState<PerformanceStats | null>(null);
   const [learning, setLearning] = useState<LearningSummary | null>(null);
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'BUY' | 'SELL' | 'NEUTRAL'>('ALL');
-  const [mt5Settings, setMt5Settings] = useState<Mt5Settings>(() => {
+  const [brokerSettings, setBrokerSettings] = useState<BrokerSettings>(() => {
     try {
-      const v = localStorage.getItem('tb_mt5_settings');
-      if (v) return { ...DEFAULT_MT5_SETTINGS, ...(JSON.parse(v) as Partial<Mt5Settings>) };
+      const v = localStorage.getItem('tb_broker_settings');
+      if (v) return { ...DEFAULT_BROKER_SETTINGS, ...(JSON.parse(v) as Partial<BrokerSettings>) };
     } catch {
       // ignore
     }
-    return { ...DEFAULT_MT5_SETTINGS };
+    return { ...DEFAULT_BROKER_SETTINGS };
   });
   useEffect(() => {
     try {
-      localStorage.setItem('tb_mt5_settings', JSON.stringify(mt5Settings));
+      localStorage.setItem('tb_broker_settings', JSON.stringify(brokerSettings));
     } catch {
       // ignore
     }
-  }, [mt5Settings]);
+  }, [brokerSettings]);
   const [showChangePw, setShowChangePw] = useState(false);
   const [sessionLeft, setSessionLeft] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -902,7 +922,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       setDetailError(null);
       try {
         const res = await authFetch(
-          `/api/analysis/analyze?asset=${encodeURIComponent(assetId)}&tf=${encodeURIComponent(tf)}${force ? '&force=1' : ''}`
+          `/api/analysis/analyze?asset=${encodeURIComponent(assetId)}&tf=${encodeURIComponent(tf)}&broker=${brokerSettings.broker}${force ? '&force=1' : ''}`
         );
         const json = await res.json();
         if (seq !== requestSeq.current) return; // stale response
@@ -920,7 +940,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         if (seq === requestSeq.current) setDetailLoading(false);
       }
     },
-    [isBn, loadHistory, authFetch]
+    [isBn, loadHistory, authFetch, brokerSettings.broker]
   );
 
   // Initial metadata load
@@ -950,7 +970,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     }, AUTO_SCAN_SECONDS * 1000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeframe, selectedAssetId, scanCategory]);
+  }, [timeframe, selectedAssetId, scanCategory, brokerSettings.broker]);
 
   // Real (non-simulated) feeds: force-refresh the open analysis every minute so
   // the chart tracks the exchange with fresh candles (no fabricated ticks). The
@@ -1758,91 +1778,115 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 </div>
               )}
 
-              {/* MT5 broker panel — symbol, session state, broker settings */}
-              {detail.mt5 && (() => {
-                const mt5Off = mt5Settings.serverOffset === 'auto' ? detail.mt5.session.serverOffsetHours : mt5Settings.serverOffset;
-                const mt5Sym = detail.mt5.info.baseSymbol + mt5Settings.suffix;
-                const mt5Contract = detail.asset.id === 'xau-usd' && mt5Settings.goldContract > 0 ? mt5Settings.goldContract : detail.mt5.info.contractSize;
-                const mt5ServerTime = new Date(now + mt5Off * 3600000).toISOString().slice(11, 16);
-                const setMt5 = (patch: Partial<Mt5Settings>) => setMt5Settings((prev) => ({ ...prev, ...patch }));
+              {/* Dual broker panel — Exness / MT5 toggle, symbol, session, settings */}
+              {detail.broker && (() => {
+                const isExness = brokerSettings.broker === 'exness';
+                const usSummer = (() => { const d = new Date(now); const y = d.getUTCFullYear(); const nth = (m: number, n: number) => { const f = new Date(Date.UTC(y, m, 1)); const o = (7 - f.getUTCDay()) % 7; return Date.UTC(y, m, 1 + o + (n - 1) * 7); }; return now >= nth(2, 2) && now < nth(10, 1); })();
+                const bOff = isExness ? 0 : (brokerSettings.serverOffset === 'auto' ? (usSummer ? 3 : 2) : brokerSettings.serverOffset);
+                const bSym = detail.broker.info.baseSymbol + (isExness ? (brokerSettings.exnessAccount === 'standard' ? 'm' : brokerSettings.exnessAccount === 'cent' ? 'c' : '') : brokerSettings.suffix);
+                const bContract = detail.asset.category === 'crypto' ? 1 : detail.asset.id === 'xau-usd' ? (isExness ? 100 : (brokerSettings.goldContract > 0 ? brokerSettings.goldContract : 100)) : detail.asset.id === 'xag-usd' ? 5000 : 100000;
+                const bMaxLot = isExness ? 200 : (brokerSettings.maxLot > 0 ? brokerSettings.maxLot : 100);
+                const bMaxNight = isExness ? (detail.asset.id === 'xau-usd' || detail.asset.id === 'xag-usd' ? 20 : 60) : null;
+                const bServerTime = new Date(now + bOff * 3600000).toISOString().slice(11, 16);
+                const setB = (patch: Partial<BrokerSettings>) => setBrokerSettings((prev) => ({ ...prev, ...patch }));
+                const sess = detail.broker.session;
                 return (
                 <div className="rounded-lg border border-[#155e75] bg-[#082f3a] px-3 py-2.5">
                   <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[10px] font-extrabold text-[#06b6d4] flex items-center gap-1">
-                      <Ruler className="w-3 h-3" /> MT5
-                    </span>
+                    <div className="flex items-center gap-1">
+                      <Ruler className="w-3 h-3 text-[#06b6d4]" />
+                      <button onClick={() => setB({ broker: 'exness' })} className={`text-[9px] font-extrabold px-2 py-0.5 rounded border cursor-pointer ${isExness ? 'bg-[#155e75] border-cyan-400 text-cyan-100' : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'}`}>Exness</button>
+                      <button onClick={() => setB({ broker: 'mt5' })} className={`text-[9px] font-extrabold px-2 py-0.5 rounded border cursor-pointer ${!isExness ? 'bg-[#155e75] border-cyan-400 text-cyan-100' : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'}`}>{isBn ? 'MT5 (অন্য)' : 'MT5 (other)'}</button>
+                    </div>
                     <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border ${
-                      detail.mt5.session.state === 'OPEN' ? 'bg-[#052e16] border-emerald-500/50 text-emerald-300'
-                      : detail.mt5.session.state === 'ROLLOVER' ? 'bg-[#451a03] border-amber-500/50 text-amber-300'
+                      sess.state === 'OPEN' ? 'bg-[#052e16] border-emerald-500/50 text-emerald-300'
+                      : sess.state === 'ROLLOVER' ? 'bg-[#451a03] border-amber-500/50 text-amber-300'
                       : 'bg-[#4c0519] border-rose-500/50 text-rose-300'
                     }`}>
-                      {detail.mt5.session.state === 'OPEN' ? (isBn ? 'খোলা' : 'OPEN')
-                        : detail.mt5.session.state === 'ROLLOVER' ? (isBn ? 'রোলওভার' : 'ROLLOVER')
-                        : detail.mt5.session.state === 'DAILY_BREAK' ? (isBn ? 'দৈনিক বিরতি' : 'DAILY BREAK')
+                      {sess.state === 'OPEN' ? (isBn ? 'খোলা' : 'OPEN')
+                        : sess.state === 'ROLLOVER' ? (isBn ? 'রোলওভার' : 'ROLLOVER')
+                        : sess.state === 'DAILY_BREAK' ? (isBn ? 'দৈনিক বিরতি' : 'DAILY BREAK')
                         : (isBn ? 'বন্ধ' : 'CLOSED')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-mono text-xs font-extrabold text-slate-100">{mt5Sym}</span>
+                    <span className="font-mono text-xs font-extrabold text-slate-100">{bSym}</span>
                     <button
-                      onClick={() => navigator.clipboard?.writeText(mt5Sym).catch(() => {})}
+                      onClick={() => navigator.clipboard?.writeText(bSym).catch(() => {})}
                       title={isBn ? 'সিম্বল কপি করুন' : 'Copy symbol'}
                       className="p-1 rounded text-slate-500 hover:text-cyan-300 cursor-pointer"
                     >
                       <Copy className="w-3 h-3" />
                     </button>
-                    <span className="ml-auto text-[9px] font-mono text-slate-400">{isBn ? 'সার্ভার' : 'server'} {mt5ServerTime} (GMT{mt5Off >= 0 ? '+' : ''}{mt5Off})</span>
+                    <span className="ml-auto text-[9px] font-mono text-slate-400">{isBn ? 'সার্ভার' : 'server'} {bServerTime} (GMT{bOff >= 0 ? '+' : ''}{bOff})</span>
                   </div>
-                  <div className="mt-2 grid grid-cols-2 gap-1.5">
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[8px] font-bold text-slate-500">{isBn ? 'সিম্বল সাফিক্স' : 'Symbol suffix'}</span>
-                      <input
-                        value={mt5Settings.suffix}
-                        onChange={(e) => setMt5({ suffix: e.target.value.slice(0, 12) })}
-                        placeholder={isBn ? 'যেমন m / .a / খালি' : 'e.g. m / .a / empty'}
-                        className="min-h-[26px] rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[8px] font-bold text-slate-500">{isBn ? 'সার্ভার অফসেট (GMT)' : 'Server offset (GMT)'}</span>
-                      <div className="flex items-center gap-1">
+                  {isExness ? (
+                    <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[8px] font-bold text-slate-500">{isBn ? 'অ্যাকাউন্ট টাইপ' : 'Account type'}</span>
+                      <select
+                        aria-label={isBn ? 'Exness অ্যাকাউন্ট টাইপ' : 'Exness account type'}
+                        value={brokerSettings.exnessAccount}
+                        onChange={(e) => setB({ exnessAccount: e.target.value as ExnessAccount })}
+                        className="min-h-[26px] bg-slate-900 border border-slate-700 rounded-md px-2 py-0.5 text-[10px] font-bold text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+                      >
+                        <option value="standard">Standard (m)</option>
+                        <option value="cent">Standard Cent (c)</option>
+                        <option value="pro">Pro / Raw / Zero</option>
+                      </select>
+                      <span className="text-[8px] text-slate-500">{isBn ? 'সার্ভার UTC+0 · গোল্ড ১০০ আউন্স' : 'server UTC+0 · gold 100 oz'}</span>
+                    </div>
+                  ) : (
+                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[8px] font-bold text-slate-500">{isBn ? 'সিম্বল সাফিক্স' : 'Symbol suffix'}</span>
                         <input
-                          type="number" min={-12} max={14}
-                          disabled={mt5Settings.serverOffset === 'auto'}
-                          value={mt5Settings.serverOffset === 'auto' ? mt5Off : mt5Settings.serverOffset}
-                          onChange={(e) => setMt5({ serverOffset: Number(e.target.value) })}
-                          className="min-h-[26px] w-14 rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500 disabled:opacity-50"
+                          value={brokerSettings.suffix}
+                          onChange={(e) => setB({ suffix: e.target.value.slice(0, 12) })}
+                          placeholder={isBn ? 'যেমন m / .a / খালি' : 'e.g. m / .a / empty'}
+                          className="min-h-[26px] rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
                         />
-                        <label className="flex items-center gap-1 text-[8px] text-slate-400 cursor-pointer">
-                          <input type="checkbox" checked={mt5Settings.serverOffset === 'auto'} onChange={(e) => setMt5({ serverOffset: e.target.checked ? 'auto' : mt5Off })} className="accent-cyan-500" /> Auto
-                        </label>
-                      </div>
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[8px] font-bold text-slate-500">{isBn ? 'গোল্ড কন্ট্রাক্ট (আউন্স/lot)' : 'Gold contract (oz/lot)'}</span>
-                      <input
-                        type="number" min={1}
-                        value={mt5Settings.goldContract}
-                        onChange={(e) => setMt5({ goldContract: Math.max(1, Number(e.target.value)) })}
-                        className="min-h-[26px] rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span className="text-[8px] font-bold text-slate-500">{isBn ? 'সর্বোচ্চ lot' : 'Max lot'}</span>
-                      <input
-                        type="number" min={0.01} step={0.01}
-                        value={mt5Settings.maxLot}
-                        onChange={(e) => setMt5({ maxLot: Math.max(0.01, Number(e.target.value)) })}
-                        className="min-h-[26px] rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
-                      />
-                    </label>
-                  </div>
-                  <p className="mt-1.5 text-[9px] leading-relaxed text-slate-400">{isBn ? detail.mt5.session.noteBn : detail.mt5.session.noteEn}</p>
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[8px] font-bold text-slate-500">{isBn ? 'সার্ভার অফসেট (GMT)' : 'Server offset (GMT)'}</span>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number" min={-12} max={14}
+                            disabled={brokerSettings.serverOffset === 'auto'}
+                            value={brokerSettings.serverOffset === 'auto' ? bOff : brokerSettings.serverOffset}
+                            onChange={(e) => setB({ serverOffset: Number(e.target.value) })}
+                            className="min-h-[26px] w-14 rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500 disabled:opacity-50"
+                          />
+                          <label className="flex items-center gap-1 text-[8px] text-slate-400 cursor-pointer">
+                            <input type="checkbox" checked={brokerSettings.serverOffset === 'auto'} onChange={(e) => setB({ serverOffset: e.target.checked ? 'auto' : bOff })} className="accent-cyan-500" /> Auto
+                          </label>
+                        </div>
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[8px] font-bold text-slate-500">{isBn ? 'গোল্ড কন্ট্রাক্ট (আউন্স/lot)' : 'Gold contract (oz/lot)'}</span>
+                        <input
+                          type="number" min={1}
+                          value={brokerSettings.goldContract}
+                          onChange={(e) => setB({ goldContract: Math.max(1, Number(e.target.value)) })}
+                          className="min-h-[26px] rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[8px] font-bold text-slate-500">{isBn ? 'সর্বোচ্চ lot' : 'Max lot'}</span>
+                        <input
+                          type="number" min={0.01} step={0.01}
+                          value={brokerSettings.maxLot}
+                          onChange={(e) => setB({ maxLot: Math.max(0.01, Number(e.target.value)) })}
+                          className="min-h-[26px] rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  <p className="mt-1.5 text-[9px] leading-relaxed text-slate-400">{isBn ? sess.noteBn : sess.noteEn}</p>
                   <div className="mt-1 text-[8px] font-mono text-slate-500">
-                    {isBn ? '১ lot' : '1 lot'} = {mt5Contract.toLocaleString()} · min {detail.mt5.info.minLot} · {isBn ? 'সর্বোচ্চ' : 'max'} {mt5Settings.maxLot}
-                    {detail.mt5.session.summer ? (isBn ? ' · গ্রীষ্মকালীন সময়সূচি' : ' · summer schedule') : (isBn ? ' · শীতকালীন সময়সূচি' : ' · winter schedule')}
+                    {isBn ? '১ lot' : '1 lot'} = {bContract.toLocaleString()} · min {detail.broker.info.minLot} · {isBn ? 'সর্বোচ্চ' : 'max'} {bMaxLot}{bMaxNight != null ? ` / ${isBn ? 'রাতে' : 'night'} ${bMaxNight}` : ''}
+                    {sess.summer ? (isBn ? ' · গ্রীষ্মকালীন সময়সূচি' : ' · summer schedule') : (isBn ? ' · শীতকালীন সময়সূচি' : ' · winter schedule')}
                   </div>
-                  <p className="mt-1 text-[8px] text-slate-500">{isBn ? 'আপনার ব্রোকারের MT5 স্পেসিফিকেশন অনুযায়ী সাফিক্স/কন্ট্রাক্ট/অফসেট মিলিয়ে নিন।' : 'Match suffix/contract/offset to your broker’s MT5 specification.'}</p>
+                  <p className="mt-1 text-[8px] text-slate-500">{isExness ? (isBn ? 'Exness প্রিসেট: সিম্বল m/c/pro, সার্ভার UTC+0, গোল্ড ১০০ আউন্স, দিনে ২০০ / রাতে ২০ (মেটাল) lot।' : 'Exness preset: m/c/pro symbols, UTC+0 server, gold 100 oz, 200 day / 20 night (metals) lots.') : (isBn ? 'আপনার ব্রোকারের MT5 স্পেসিফিকেশন অনুযায়ী সাফিক্স/কন্ট্রাক্ট/অফসেট মিলিয়ে নিন।' : 'Match suffix/contract/offset to your broker’s MT5 specification.')}</p>
                 </div>
                 );
               })()}
@@ -2280,7 +2324,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         )}
 
         {/* Position calculator */}
-        {detail && <PositionCalculator analysis={detail} settings={mt5Settings} />}
+        {detail && <PositionCalculator analysis={detail} settings={brokerSettings} />}
 
         {/* Plain-language indicator guide */}
         {detail && <IndicatorGlossary isBn={isBn} />}

@@ -617,7 +617,7 @@ function tb_get_fear_greed($cacheFile) {
     return isset($cache['fng']) ? ['value' => $cache['fng']['value'], 'label' => $cache['fng']['label']] : null;
 }
 
-function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile) {
+function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile, $mode = 'exness') {
     $tfs = tb_timeframes();
     $htfMap = tb_htf_map();
     $fetch = tb_fetch_candles($asset, $tfKey, $cacheFile);
@@ -641,7 +641,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     $dataQuality = tb_assess_data_quality($allCandles, $tfMs, $asset['category'], tb_now_ms());
     $events = tb_get_economic_calendar($cacheFile);
     $fng = $asset['category'] === 'crypto' ? tb_get_fear_greed($cacheFile) : null;
-    $ctx = tb_build_context($asset, $tfKey, tb_now_ms(), $events, $fng, $cacheFile);
+    $ctx = tb_build_context($asset, $tfKey, tb_now_ms(), $events, $fng, $cacheFile, $mode);
     $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
     $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx, $tfKey, $learning, tb_current_loss_streak($history));
     $geminiKey = tb_env('GEMINI_API_KEY');
@@ -717,7 +717,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
         'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
         'fundamental' => $ctx['fundamental'],
         'sentiment' => $ctx['sentiment'],
-        'mt5' => ['info' => tb_mt5_info($asset, $tfKey, $snapshot['price'], $cacheFile, tb_mt5_default_settings()), 'session' => $ctx['mt5']],
+        'broker' => ['info' => tb_broker_info($asset, $tfKey, $snapshot['price'], $cacheFile, array_merge(tb_broker_default_settings(), ['broker' => $mode])), 'session' => $ctx['broker']],
     ];
     if (isset($fetch['note'])) $analysis['dataNote'] = $fetch['note'];
 
@@ -726,9 +726,9 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     return $analysis;
 }
 
-function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile, $learningFile) {
+function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile, $learningFile, $mode = 'exness') {
     $cache = &tb_cache($cacheFile);
-    $key = $asset['id'] . '|' . $tfKey;
+    $key = $asset['id'] . '|' . $tfKey . '|' . $mode;
     $now = tb_now_ms();
     if (isset($cache['analysis'][$key])) {
         $hit = $cache['analysis'][$key];
@@ -737,7 +737,7 @@ function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile, $lear
             return ['analysis' => $hit['analysis'], 'cached' => true];
         }
     }
-    $analysis = tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile);
+    $analysis = tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile, $mode);
     $cache = &tb_cache($cacheFile);
     $cache['analysis'][$key] = ['analysis' => $analysis, 'at' => tb_now_ms()];
     tb_cache_save($cacheFile);
@@ -912,25 +912,27 @@ if ($route === '/assets' && $method === 'GET') {
 /* ---------------- data: analyze ---------------- */
 // MT5 instrument spec + session + optional risk-based lot calculation.
 // Optional broker settings: suffix, offset (auto|number), contract (gold oz), maxLot.
-if ($route === '/mt5/spec' && $method === 'GET') {
+if ($route === '/broker/spec' && $method === 'GET') {
     tb_require_admin($TB_SESSIONS_FILE);
     $asset = $resolveAsset();
     $tfKey = $resolveTf();
     $num = function ($v) { $n = is_numeric($v) ? (float) $v : NAN; return (is_finite($n) && $n > 0) ? $n : null; };
-    $settings = tb_mt5_default_settings();
+    $settings = tb_broker_default_settings();
+    if (isset($_GET['broker']) && $_GET['broker'] === 'mt5') $settings['broker'] = 'mt5';
+    if (isset($_GET['account']) && ($_GET['account'] === 'cent' || $_GET['account'] === 'pro')) $settings['exnessAccount'] = $_GET['account'];
     if (isset($_GET['suffix']) && is_string($_GET['suffix'])) $settings['suffix'] = substr($_GET['suffix'], 0, 12);
     if (isset($_GET['offset']) && $_GET['offset'] !== 'auto') { $o = (float) $_GET['offset']; if (is_finite($o) && $o >= -12 && $o <= 14) $settings['serverOffset'] = $o; }
     $gc = $num(isset($_GET['contract']) ? $_GET['contract'] : null); if ($gc !== null) $settings['goldContract'] = $gc;
     $ml = $num(isset($_GET['maxLot']) ? $_GET['maxLot'] : null); if ($ml !== null) $settings['maxLot'] = $ml;
     $price = $num(isset($_GET['price']) ? $_GET['price'] : null);
     if ($price === null) $price = $asset['basePrice'];
-    $info = tb_mt5_info($asset, $tfKey, $price, $TB_CACHE_FILE, $settings);
-    $session = tb_mt5_session($asset, tb_now_ms(), $settings);
+    $info = tb_broker_info($asset, $tfKey, $price, $TB_CACHE_FILE, $settings);
+    $session = tb_broker_session($asset, tb_now_ms(), $settings);
     $balance = $num(isset($_GET['balance']) ? $_GET['balance'] : null);
     $risk = $num(isset($_GET['risk']) ? $_GET['risk'] : null);
     $entry = $num(isset($_GET['entry']) ? $_GET['entry'] : null);
     $sl = $num(isset($_GET['sl']) ? $_GET['sl'] : null);
-    $lot = ($balance !== null && $risk !== null && $entry !== null && $sl !== null) ? tb_mt5_lot($balance, $risk, $entry, $sl, $info) : null;
+    $lot = ($balance !== null && $risk !== null && $entry !== null && $sl !== null) ? tb_broker_lot($balance, $risk, $entry, $sl, $info) : null;
     tb_json_out(['status' => 'success', 'spec' => ['assetId' => $asset['id'], 'settings' => $settings, 'info' => $info, 'session' => $session, 'lot' => $lot]]);
 }
 
@@ -945,8 +947,9 @@ if ($route === '/analyze' && $method === 'GET') {
     $asset = $resolveAsset();
     $tf = $resolveTf();
     $force = isset($_GET['force']) && $_GET['force'] === '1';
+    $mode = (isset($_GET['broker']) && $_GET['broker'] === 'mt5') ? 'mt5' : 'exness';
     try {
-        $res = tb_get_analysis($asset, $tf, $force, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE);
+        $res = tb_get_analysis($asset, $tf, $force, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE, $mode);
         tb_json_out(['status' => 'success', 'cached' => $res['cached'], 'analysis' => $res['analysis']]);
     } catch (Throwable $e) {
         tb_json_out(['status' => 'error', 'error' => 'Analysis failed. Please try again.'], 500);
@@ -984,7 +987,7 @@ if ($route === '/scan' && $method === 'GET') {
         $items = [];
         $at = tb_now_ms();
         foreach ($scanAssets as $asset) {
-            $res = tb_get_analysis($asset, $tf, false, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE);
+            $res = tb_get_analysis($asset, $tf, false, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE, 'exness');
             $an = $res['analysis'];
             $items[] = [
                 'asset' => ['id' => $an['asset']['id'], 'symbol' => $an['asset']['symbol'], 'name' => $an['asset']['name'], 'nameBn' => $an['asset']['nameBn'], 'category' => $an['asset']['category'], 'precision' => $an['asset']['precision']],
