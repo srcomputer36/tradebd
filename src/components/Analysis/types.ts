@@ -209,31 +209,39 @@ export interface AnalysisSeries {
   minusDI: (number | null)[];
 }
 
-/** Exness instrument specification (symbols, contract, lot math inputs). */
-export interface ExnessInfo {
-  symbolStandard: string;
-  symbolCent: string | null;
-  symbolPro: string;
+/** MT5 instrument specification (symbol, contract, lot math inputs). */
+export interface Mt5Info {
+  symbol: string;
+  baseSymbol: string;
+  suffix: string;
   contractSize: number;
   pipSize: number;
   minLot: number;
   lotStep: number;
   pipValueUsd: number | null;
   quoteToUsd: number | null;
-  maxLotDay: number;
-  maxLotNight: number;
-  centNote: boolean;
+  maxLot: number;
+  serverOffsetHours: number;
 }
 
-/** Exness trading-session state for the instrument (server = UTC+0). */
-export interface ExnessSessionState {
+/** MT5 trading-session state (anchored to the New York close). */
+export interface Mt5SessionState {
   state: 'OPEN' | 'ROLLOVER' | 'DAILY_BREAK' | 'CLOSED';
   summer: boolean;
+  serverOffsetHours: number;
   noteEn: string;
   noteBn: string;
 }
 
-export type ExnessAccount = 'standard' | 'cent' | 'pro';
+/** User-configurable MT5 broker settings (persisted in localStorage). */
+export interface Mt5Settings {
+  suffix: string;
+  serverOffset: 'auto' | number;
+  goldContract: number;
+  maxLot: number;
+}
+
+export const DEFAULT_MT5_SETTINGS: Mt5Settings = { suffix: '', serverOffset: 'auto', goldContract: 100, maxLot: 100 };
 
 export interface FullAnalysis {
   id: string;
@@ -251,7 +259,7 @@ export interface FullAnalysis {
   nextCandleAt: number;
   fundamental: FundamentalInfo;
   sentiment: SentimentInfo;
-  exness?: { info: ExnessInfo; session: ExnessSessionState };
+  mt5?: { info: Mt5Info; session: Mt5SessionState };
 }
 
 export interface ScanItem {
