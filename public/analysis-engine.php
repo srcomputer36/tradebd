@@ -692,13 +692,13 @@ function tb_compute_currency_strength($pairs) {
 }
 
 /** Build the fundamental + sentiment context for an asset from cached data. */
-/* ---------------- MT5 broker layer ---------------- */
+/* ---------------- Dual broker layer (Exness + MT5) ---------------- */
 
-function tb_mt5_default_settings() {
-    return ['suffix' => '', 'serverOffset' => 'auto', 'goldContract' => 100, 'maxLot' => 100];
+function tb_broker_default_settings() {
+    return ['broker' => 'exness', 'exnessAccount' => 'standard', 'suffix' => '', 'serverOffset' => 'auto', 'goldContract' => 100, 'maxLot' => 100];
 }
 
-function tb_mt5_base_symbol($asset) {
+function tb_broker_base_symbol($asset) {
     if ($asset['category'] === 'crypto') {
         $parts = explode('-', $asset['id']);
         return strtoupper($parts[0]) . 'USD';
@@ -706,14 +706,7 @@ function tb_mt5_base_symbol($asset) {
     return strtoupper(str_replace('-', '', $asset['id']));
 }
 
-function tb_mt5_contract($asset, $settings) {
-    if ($asset['category'] === 'crypto') return ['contractSize' => 1, 'pipSize' => 0.01];
-    if ($asset['id'] === 'xau-usd') return ['contractSize' => $settings['goldContract'] > 0 ? $settings['goldContract'] : 100, 'pipSize' => 0.01];
-    if ($asset['id'] === 'xag-usd') return ['contractSize' => 5000, 'pipSize' => 0.01];
-    return ['contractSize' => 100000, 'pipSize' => $asset['precision'] >= 4 ? 0.0001 : 0.01];
-}
-
-function tb_mt5_quote_to_usd($asset, $tfKey, $price, $cacheFile) {
+function tb_broker_quote_to_usd($asset, $tfKey, $price, $cacheFile) {
     if ($asset['category'] === 'crypto') return 1;
     $parts = array_map('strtoupper', explode('-', $asset['id']));
     $base = $parts[0]; $quote = $parts[1];
@@ -738,32 +731,53 @@ function tb_mt5_quote_to_usd($asset, $tfKey, $price, $cacheFile) {
     return null;
 }
 
-function tb_mt5_server_offset($settings, $nowMs) {
-    if (is_int($settings['serverOffset']) || is_float($settings['serverOffset'])) return $settings['serverOffset'];
-    return tb_mt5_is_summer($nowMs) ? 3 : 2;
+function tb_exness_contract($asset) {
+    if ($asset['category'] === 'crypto') return ['contractSize' => 1, 'pipSize' => 0.01, 'maxLotDay' => 200, 'maxLotNight' => 60];
+    if ($asset['id'] === 'xau-usd') return ['contractSize' => 100, 'pipSize' => 0.01, 'maxLotDay' => 200, 'maxLotNight' => 20];
+    if ($asset['id'] === 'xag-usd') return ['contractSize' => 5000, 'pipSize' => 0.01, 'maxLotDay' => 200, 'maxLotNight' => 20];
+    return ['contractSize' => 100000, 'pipSize' => $asset['precision'] >= 4 ? 0.0001 : 0.01, 'maxLotDay' => 200, 'maxLotNight' => 60];
 }
 
-function tb_mt5_info($asset, $tfKey, $price, $cacheFile, $settings, $nowMs = null) {
+function tb_mt5_contract($asset, $settings) {
+    if ($asset['category'] === 'crypto') return ['contractSize' => 1, 'pipSize' => 0.01];
+    if ($asset['id'] === 'xau-usd') return ['contractSize' => $settings['goldContract'] > 0 ? $settings['goldContract'] : 100, 'pipSize' => 0.01];
+    if ($asset['id'] === 'xag-usd') return ['contractSize' => 5000, 'pipSize' => 0.01];
+    return ['contractSize' => 100000, 'pipSize' => $asset['precision'] >= 4 ? 0.0001 : 0.01];
+}
+
+function tb_broker_server_offset($settings, $nowMs) {
+    if ($settings['broker'] === 'exness') return 0;
+    if (is_int($settings['serverOffset']) || is_float($settings['serverOffset'])) return $settings['serverOffset'];
+    return tb_broker_is_summer($nowMs) ? 3 : 2;
+}
+
+function tb_broker_info($asset, $tfKey, $price, $cacheFile, $settings, $nowMs = null) {
     if ($nowMs === null) $nowMs = tb_now_ms();
+    $q = tb_broker_quote_to_usd($asset, $tfKey, $price, $cacheFile);
+    $base = tb_broker_base_symbol($asset);
+    $quote = $q !== null ? tb_num($q, 6) : null;
+    if ($settings['broker'] === 'exness') {
+        $spec = tb_exness_contract($asset);
+        $suffix = $settings['exnessAccount'] === 'standard' ? 'm' : ($settings['exnessAccount'] === 'cent' ? 'c' : '');
+        return [
+            'broker' => 'exness', 'symbol' => $base . $suffix, 'baseSymbol' => $base,
+            'contractSize' => $spec['contractSize'], 'pipSize' => $spec['pipSize'], 'minLot' => 0.01, 'lotStep' => 0.01,
+            'pipValueUsd' => $q !== null ? tb_num($spec['pipSize'] * $spec['contractSize'] * $q, 4) : null, 'quoteToUsd' => $quote,
+            'maxLot' => $spec['maxLotDay'], 'maxLotNight' => $spec['maxLotNight'], 'serverOffsetHours' => 0,
+            'centAccount' => $settings['exnessAccount'] === 'cent',
+        ];
+    }
     $spec = tb_mt5_contract($asset, $settings);
-    $q = tb_mt5_quote_to_usd($asset, $tfKey, $price, $cacheFile);
-    $base = tb_mt5_base_symbol($asset);
     return [
-        'symbol' => $base . $settings['suffix'],
-        'baseSymbol' => $base,
-        'suffix' => $settings['suffix'],
-        'contractSize' => $spec['contractSize'],
-        'pipSize' => $spec['pipSize'],
-        'minLot' => 0.01,
-        'lotStep' => 0.01,
-        'pipValueUsd' => $q !== null ? tb_num($spec['pipSize'] * $spec['contractSize'] * $q, 4) : null,
-        'quoteToUsd' => $q !== null ? tb_num($q, 6) : null,
-        'maxLot' => $settings['maxLot'] > 0 ? $settings['maxLot'] : 100,
-        'serverOffsetHours' => tb_mt5_server_offset($settings, $nowMs),
+        'broker' => 'mt5', 'symbol' => $base . $settings['suffix'], 'baseSymbol' => $base,
+        'contractSize' => $spec['contractSize'], 'pipSize' => $spec['pipSize'], 'minLot' => 0.01, 'lotStep' => 0.01,
+        'pipValueUsd' => $q !== null ? tb_num($spec['pipSize'] * $spec['contractSize'] * $q, 4) : null, 'quoteToUsd' => $quote,
+        'maxLot' => $settings['maxLot'] > 0 ? $settings['maxLot'] : 100, 'maxLotNight' => null,
+        'serverOffsetHours' => tb_broker_server_offset($settings, $nowMs), 'centAccount' => false,
     ];
 }
 
-function tb_mt5_lot($balanceUsd, $riskPct, $entry, $stopLoss, $info) {
+function tb_broker_lot($balanceUsd, $riskPct, $entry, $stopLoss, $info) {
     if (!($balanceUsd > 0) || !($riskPct > 0) || !($entry > 0) || !($stopLoss > 0) || $info['quoteToUsd'] === null) return null;
     $dist = abs($entry - $stopLoss);
     if ($dist <= 0) return null;
@@ -774,11 +788,12 @@ function tb_mt5_lot($balanceUsd, $riskPct, $entry, $stopLoss, $info) {
     $lots = floor(($riskUsd / $usdPerLot) / $info['lotStep'] + 1e-9) * $info['lotStep'];
     $lots = tb_num($lots, 2);
     $cappedByMax = $lots > $info['maxLot'];
+    $cappedByNight = $info['maxLotNight'] !== null && $lots > $info['maxLotNight'];
     if ($lots < $info['minLot']) $lots = 0;
-    return ['lots' => $lots, 'riskUsd' => tb_num($riskUsd, 2), 'usdPerLot' => tb_num($usdPerLot, 2), 'cappedByMax' => $cappedByMax];
+    return ['lots' => $lots, 'riskUsd' => tb_num($riskUsd, 2), 'usdPerLot' => tb_num($usdPerLot, 2), 'cappedByNight' => $cappedByNight, 'cappedByMax' => $cappedByMax];
 }
 
-function tb_mt5_is_summer($nowMs) {
+function tb_broker_is_summer($nowMs) {
     $y = (int) gmdate('Y', (int) floor($nowMs / 1000));
     $nthSunday = function ($month, $n) use ($y) {
         $first = gmmktime(0, 0, 0, $month, 1, $y);
@@ -790,9 +805,40 @@ function tb_mt5_is_summer($nowMs) {
     return $nowMs >= $start && $nowMs < $end;
 }
 
+function tb_exness_session($asset, $now) {
+    $summer = tb_broker_is_summer($now);
+    if ($asset['category'] === 'crypto') {
+        return ['state' => 'OPEN', 'summer' => $summer, 'serverOffsetHours' => 0, 'noteEn' => 'Exness crypto CFDs trade 24/7.', 'noteBn' => 'Exness ক্রিপ্টো CFD ২৪/৭ খোলা থাকে।'];
+    }
+    $ts = (int) floor($now / 1000);
+    $day = (int) gmdate('w', $ts);
+    $mins = (int) gmdate('G', $ts) * 60 + (int) gmdate('i', $ts);
+    $isMetal = $asset['id'] === 'xau-usd' || $asset['id'] === 'xag-usd';
+    $friClose = $summer ? 1259 : 1319;
+    $sunOpen = $summer ? 1265 : 1325;
+    $metalFriClose = $summer ? 1258 : 1318;
+    $metalSunOpen = $summer ? 1321 : 1381;
+    $weeklyClosed = $day === 6 || ($day === 5 && $mins >= ($isMetal ? $metalFriClose : $friClose)) || ($day === 0 && $mins < ($isMetal ? $metalSunOpen : $sunOpen));
+    if ($weeklyClosed) {
+        return ['state' => 'CLOSED', 'summer' => $summer, 'serverOffsetHours' => 0, 'noteEn' => 'Exness market closed for the weekend — no new trades until Sunday reopen (UTC).', 'noteBn' => 'Exness মার্কেট সাপ্তাহিক ছুটিতে বন্ধ — রবিবার রিওপেন (UTC) পর্যন্ত নতুন ট্রেড নয়।'];
+    }
+    if ($isMetal) {
+        $breakStart = $summer ? 1258 : 1318;
+        $breakEnd = $summer ? 1321 : 1381;
+        if ($mins >= $breakStart && $mins < $breakEnd) {
+            return ['state' => 'DAILY_BREAK', 'summer' => $summer, 'serverOffsetHours' => 0, 'noteEn' => 'Gold/silver daily break on Exness — trading paused ~1 hour; wait for reopen.', 'noteBn' => 'Exness-এ সোনা/রূপার দৈনিক বিরতি — প্রায় ১ ঘণ্টা ট্রেড বন্ধ; রিওপেনের জন্য অপেক্ষা করুন।'];
+        }
+    }
+    $rollStart = $summer ? 1260 : 1320;
+    if ($mins >= $rollStart && $mins < $rollStart + 60) {
+        return ['state' => 'ROLLOVER', 'summer' => $summer, 'serverOffsetHours' => 0, 'noteEn' => 'Exness rollover window — spreads widen and liquidity thins; avoid new entries.', 'noteBn' => 'Exness রোলওভার উইন্ডো — স্প্রেড বাড়ে ও লিকুইডিটি কমে; নতুন এন্ট্রি এড়িয়ে চলুন।'];
+    }
+    return ['state' => 'OPEN', 'summer' => $summer, 'serverOffsetHours' => 0, 'noteEn' => 'Exness market open.', 'noteBn' => 'Exness মার্কেট খোলা।'];
+}
+
 function tb_mt5_session($asset, $now, $settings) {
-    $summer = tb_mt5_is_summer($now);
-    $off = tb_mt5_server_offset($settings, $now);
+    $summer = tb_broker_is_summer($now);
+    $off = tb_broker_server_offset($settings, $now);
     if ($asset['category'] === 'crypto') {
         return ['state' => 'OPEN', 'summer' => $summer, 'serverOffsetHours' => $off, 'noteEn' => 'Most MT5 crypto CFDs trade 24/7 (confirm with your broker).', 'noteBn' => 'বেশিরভাগ MT5 ক্রিপ্টো CFD ২৪/৭ খোলা থাকে (আপনার ব্রোকারে মিলিয়ে নিন)।'];
     }
@@ -800,7 +846,6 @@ function tb_mt5_session($asset, $now, $settings) {
     $day = (int) gmdate('w', $ts);
     $mins = (int) gmdate('G', $ts) * 60 + (int) gmdate('i', $ts);
     $isMetal = $asset['id'] === 'xau-usd' || $asset['id'] === 'xag-usd';
-    // NY 17:00 close = 21:00 UTC summer / 22:00 winter. Gold opens 18:00 NY (1h later than forex).
     $friClose = $summer ? 1260 : 1320;
     $sunOpen = $isMetal ? ($summer ? 1320 : 1380) : ($summer ? 1260 : 1320);
     $weeklyClosed = $day === 6 || ($day === 5 && $mins >= $friClose) || ($day === 0 && $mins < $sunOpen);
@@ -808,7 +853,7 @@ function tb_mt5_session($asset, $now, $settings) {
         return ['state' => 'CLOSED', 'summer' => $summer, 'serverOffsetHours' => $off, 'noteEn' => 'Market closed for the weekend — no new trades until the Sunday reopen (New York time).', 'noteBn' => 'মার্কেট সাপ্তাহিক ছুটিতে বন্ধ — রবিবার রিওপেন (নিউইয়র্ক সময়) পর্যন্ত নতুন ট্রেড নয়।'];
     }
     if ($isMetal) {
-        $breakStart = $summer ? 1260 : 1320; // 17:00–18:00 New York
+        $breakStart = $summer ? 1260 : 1320;
         if ($mins >= $breakStart && $mins < $breakStart + 60) {
             return ['state' => 'DAILY_BREAK', 'summer' => $summer, 'serverOffsetHours' => $off, 'noteEn' => 'Gold/silver daily break (~17:00–18:00 New York) — trading paused ~1 hour; wait for reopen.', 'noteBn' => 'সোনা/রূপার দৈনিক বিরতি (~১৭:০০–১৮:০০ নিউইয়র্ক) — প্রায় ১ ঘণ্টা ট্রেড বন্ধ; রিওপেনের জন্য অপেক্ষা করুন।'];
         }
@@ -820,7 +865,11 @@ function tb_mt5_session($asset, $now, $settings) {
     return ['state' => 'OPEN', 'summer' => $summer, 'serverOffsetHours' => $off, 'noteEn' => 'Market open.', 'noteBn' => 'মার্কেট খোলা।'];
 }
 
-function tb_build_context($asset, $tfKey, $now, $events, $fng, $cacheFile) {
+function tb_broker_session($asset, $now, $settings) {
+    return $settings['broker'] === 'exness' ? tb_exness_session($asset, $now) : tb_mt5_session($asset, $now, $settings);
+}
+
+function tb_build_context($asset, $tfKey, $now, $events, $fng, $cacheFile, $mode = 'exness') {
     $currencies = tb_asset_currencies($asset);
     $nb = tb_news_blackout($currencies, $now, $events);
     $strength = null;
@@ -863,7 +912,7 @@ function tb_build_context($asset, $tfKey, $now, $events, $fng, $cacheFile) {
     return [
         'fundamental' => ['newsBlackout' => $nb, 'currencyStrength' => $strength],
         'sentiment' => ['fearGreed' => $asset['category'] === 'crypto' ? $fng : null, 'risk' => $risk],
-        'mt5' => tb_mt5_session($asset, $now, tb_mt5_default_settings()),
+        'broker' => tb_broker_session($asset, $now, array_merge(tb_broker_default_settings(), ['broker' => $mode])),
     ];
 }
 
@@ -1473,18 +1522,18 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null,
         array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'High-impact news window — standing aside until volatility settles', 'labelBn' => 'বড় খবরের উইন্ডো — অস্থিরতা কমলে তবেই ট্রেড, এখন বিরত থাকা হচ্ছে']);
     }
 
-    // MT5 broker-session guard: daily break (metals), weekend closure, rollover.
-    $mt5Break = false;
-    $mt5Sess = isset($ctx['mt5']) ? $ctx['mt5'] : null;
-    if ($mt5Sess && $signal !== 'NEUTRAL') {
-        if ($mt5Sess['state'] === 'CLOSED' || $mt5Sess['state'] === 'DAILY_BREAK') {
+    // Broker-session guard (Exness / MT5): daily break (metals), weekend closure, rollover.
+    $brokerBreak = false;
+    $brokerSess = isset($ctx['broker']) ? $ctx['broker'] : null;
+    if ($brokerSess && $signal !== 'NEUTRAL') {
+        if ($brokerSess['state'] === 'CLOSED' || $brokerSess['state'] === 'DAILY_BREAK') {
             $signal = 'NEUTRAL';
             $confidence = 'low';
-            $mt5Break = true;
-            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => $mt5Sess['state'] === 'DAILY_BREAK' ? 'MT5 daily break — trading paused for this instrument' : 'MT5 weekend closure — market closed', 'labelBn' => $mt5Sess['state'] === 'DAILY_BREAK' ? 'MT5 দৈনিক বিরতি — এই ইনস্ট্রুমেন্টে ট্রেড এখন বন্ধ' : 'MT5 সাপ্তাহিক ছুটি — মার্কেট বন্ধ']);
-        } elseif ($mt5Sess['state'] === 'ROLLOVER') {
+            $brokerBreak = true;
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => $brokerSess['state'] === 'DAILY_BREAK' ? 'Daily break — trading paused for this instrument' : 'Weekend closure — market closed', 'labelBn' => $brokerSess['state'] === 'DAILY_BREAK' ? 'দৈনিক বিরতি — এই ইনস্ট্রুমেন্টে ট্রেড এখন বন্ধ' : 'সাপ্তাহিক ছুটি — মার্কেট বন্ধ']);
+        } elseif ($brokerSess['state'] === 'ROLLOVER') {
             if ($confidence === 'high') $confidence = 'medium';
-            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'MT5 rollover — spreads widen around the New York close; confidence reduced', 'labelBn' => 'MT5 রোলওভার — নিউইয়র্ক ক্লোজের কাছে স্প্রেড বাড়ে; আস্থা কমানো হলো']);
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Rollover window — spreads widen and liquidity thins; confidence reduced', 'labelBn' => 'রোলওভার উইন্ডো — স্প্রেড বাড়ে ও লিকুইডিটি কমে; আস্থা কমানো হলো']);
         }
     }
 
@@ -1622,8 +1671,8 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null,
     } elseif ($riskBrake) {
         $plainBn = 'টানা ' . $lossStreak . 'টি ট্রেড লস হয়েছে — এখন নতুন ট্রেড না করে বিরতি নিন। মূলধন বাঁচানোই এখন সবচেয়ে জরুরি; প্রতিশোধমূলক ট্রেড ক্ষতি আরও বাড়ায়। কয়েকটি ভালো সেটআপে ছোট পজিশনে ফিরে আসুন।';
         $plainEn = $lossStreak . ' trades in a row have lost — pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.';
-    } elseif ($mt5Break) {
-        if ($mt5Sess && $mt5Sess['state'] === 'DAILY_BREAK') {
+    } elseif ($brokerBreak) {
+        if ($brokerSess && $brokerSess['state'] === 'DAILY_BREAK') {
             $plainBn = $asset['symbol'] . '-এ এখন দৈনিক বিরতি চলছে (প্রায় ১ ঘণ্টা, ~১৭:০০–১৮:০০ নিউইয়র্ক) — এই সময়ে অর্ডার নেওয়া হ না। বিরতি শেষে মার্কেট খুললে তাজা দামে সিগন্যাল দেখুন।';
             $plainEn = $asset['symbol'] . ' is in the daily break (~1 hour, ~17:00–18:00 New York) — orders are not accepted now. Check the signal on fresh prices after the market reopens.';
         } else {

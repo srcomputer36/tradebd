@@ -146,18 +146,20 @@ check('feedback bad result 400', r.status === 400 && r.json.code === 'BAD_REQUES
 await req('/api/analysis/history/clear', { token, csrf });
 await req('/api/analysis/learning/reset', { method: 'POST', token, csrf });
 
-console.log('--- MT5 spec route ---');
-r = await req('/api/analysis/mt5/spec?asset=xau-usd&tf=1h');
-check('mt5 spec without auth blocked', r.status === 401 || r.status === 403, String(r.status));
-r = await req('/api/analysis/mt5/spec?asset=xau-usd&tf=1h&price=2400&balance=1000&risk=1&entry=2400&sl=2390', { token });
-check('mt5 spec: gold symbol + contract + session', r.status === 200 && r.json.spec.info.symbol === 'XAUUSD' && r.json.spec.info.contractSize === 100 && !!r.json.spec.session.state, JSON.stringify(r.json.spec?.info).slice(0, 200));
-check('mt5 spec: lot calc 0.01 for $10 risk / $1000 per lot', r.status === 200 && r.json.spec.lot && r.json.spec.lot.lots === 0.01 && r.json.spec.lot.usdPerLot === 1000, JSON.stringify(r.json.spec?.lot));
-r = await req('/api/analysis/mt5/spec?asset=xau-usd&tf=1h&suffix=m&contract=10&maxLot=5', { token });
-check('mt5 spec: broker settings applied (suffix/contract/maxLot)', r.status === 200 && r.json.spec.info.symbol === 'XAUUSDm' && r.json.spec.info.contractSize === 10 && r.json.spec.info.maxLot === 5, JSON.stringify(r.json.spec?.info).slice(0, 200));
-r = await req('/api/analysis/mt5/spec?asset=eur-usd&tf=1h&price=1.10', { token });
-check('mt5 spec: EUR quote->USD = 1, pip value $10/lot', r.status === 200 && r.json.spec.info.quoteToUsd === 1 && r.json.spec.info.pipValueUsd === 10, JSON.stringify(r.json.spec?.info).slice(0, 200));
-r = await req('/api/analysis/mt5/spec?asset=nope&tf=1h', { token });
-check('mt5 spec: unknown asset 400', r.status === 400);
+console.log('--- Broker spec route (Exness + MT5) ---');
+r = await req('/api/analysis/broker/spec?asset=xau-usd&tf=1h');
+check('broker spec without auth blocked', r.status === 401 || r.status === 403, String(r.status));
+r = await req('/api/analysis/broker/spec?asset=xau-usd&tf=1h&price=2400&balance=1000&risk=1&entry=2400&sl=2390', { token });
+check('broker spec: Exness default gold XAUUSDm + 100oz + session', r.status === 200 && r.json.spec.info.symbol === 'XAUUSDm' && r.json.spec.info.contractSize === 100 && !!r.json.spec.session.state, JSON.stringify(r.json.spec?.info).slice(0, 200));
+check('broker spec: Exness lot 0.01 for $10 risk / $1000 per lot', r.status === 200 && r.json.spec.lot && r.json.spec.lot.lots === 0.01 && r.json.spec.lot.usdPerLot === 1000, JSON.stringify(r.json.spec?.lot));
+r = await req('/api/analysis/broker/spec?asset=xau-usd&tf=1h&account=cent', { token });
+check('broker spec: Exness cent account -> XAUUSDc + centAccount', r.status === 200 && r.json.spec.info.symbol === 'XAUUSDc' && r.json.spec.info.centAccount === true, JSON.stringify(r.json.spec?.info).slice(0, 200));
+r = await req('/api/analysis/broker/spec?asset=xau-usd&tf=1h&broker=mt5&suffix=.pro&contract=10&maxLot=5', { token });
+check('broker spec: MT5 mode settings applied (suffix/contract/maxLot)', r.status === 200 && r.json.spec.info.symbol === 'XAUUSD.pro' && r.json.spec.info.contractSize === 10 && r.json.spec.info.maxLot === 5 && r.json.spec.info.maxLotNight === null, JSON.stringify(r.json.spec?.info).slice(0, 200));
+r = await req('/api/analysis/broker/spec?asset=eur-usd&tf=1h&price=1.10', { token });
+check('broker spec: EUR quote->USD = 1, pip value $10/lot', r.status === 200 && r.json.spec.info.quoteToUsd === 1 && r.json.spec.info.pipValueUsd === 10, JSON.stringify(r.json.spec?.info).slice(0, 200));
+r = await req('/api/analysis/broker/spec?asset=nope&tf=1h', { token });
+check('broker spec: unknown asset 400', r.status === 400);
 
 r = await req('/api/analysis/history/clear', { method: 'POST', token });
 check('clear without csrf 403', r.status === 403 && r.json.code === 'CSRF_INVALID');
@@ -746,55 +748,73 @@ $sgPS = tb_rule_suggestion($btc, $snapPS, $pcS);
 $patS = false; foreach ($sgPS['factors'] as $f) { if ($f['side'] === 'SELL' && strpos($f['labelEn'], 'Candlestick pattern') !== false) $patS = true; }
 $out['pattern_bear_factor'] = $patS;
 
-// 19) MT5 broker layer: symbols, contracts, sessions, lot math, guards, settings
+// 19) Dual broker layer (Exness + MT5): symbols, contracts, sessions, lot math, guards
 $assetXau = null; $assetXag = null;
 foreach ($assets as $a) { if ($a['id'] === 'xau-usd') $assetXau = $a; if ($a['id'] === 'xag-usd') $assetXag = $a; }
-$def = tb_mt5_default_settings();
-$out['mt5_sym_xau'] = tb_mt5_base_symbol($assetXau) . $def['suffix'];
-$sfx = $def; $sfx['suffix'] = 'm';
-$out['mt5_sym_xau_m'] = tb_mt5_base_symbol($assetXau) . $sfx['suffix'];
-$out['mt5_sym_btc'] = tb_mt5_base_symbol($btc);
-$out['mt5_sym_eur'] = tb_mt5_base_symbol($asset);
-$out['mt5_contract_xau'] = tb_mt5_contract($assetXau, $def)['contractSize'];
-$out['mt5_contract_xag'] = tb_mt5_contract($assetXag, $def)['contractSize'];
-$out['mt5_contract_btc'] = tb_mt5_contract($btc, $def)['contractSize'];
-$out['mt5_contract_eur'] = tb_mt5_contract($asset, $def)['contractSize'];
-$gc10 = $def; $gc10['goldContract'] = 10;
-$out['mt5_contract_xau_10'] = tb_mt5_contract($assetXau, $gc10)['contractSize'];
+$exStd = tb_broker_default_settings();
+$exCent = array_merge($exStd, ['exnessAccount' => 'cent']);
+$exPro = array_merge($exStd, ['exnessAccount' => 'pro']);
+$mt5 = array_merge($exStd, ['broker' => 'mt5']);
 $summerMs = strtotime('2026-07-15 10:00:00 UTC') * 1000;
 $winterMs = strtotime('2026-12-09 10:00:00 UTC') * 1000;
-$out['mt5_summer_true'] = tb_mt5_is_summer($summerMs);
-$out['mt5_summer_false'] = !tb_mt5_is_summer($winterMs);
-$out['mt5_offset_summer'] = tb_mt5_server_offset($def, $summerMs);
-$out['mt5_offset_winter'] = tb_mt5_server_offset($def, $winterMs);
-$out['mt5_crypto_open'] = tb_mt5_session($btc, $winterMs, $def)['state'];
 $satMs = strtotime('2026-12-05 12:00:00 UTC') * 1000;
-$out['mt5_weekend_closed'] = tb_mt5_session($asset, $satMs, $def)['state'];
-$breakMs = strtotime('2026-12-09 22:30:00 UTC') * 1000; // winter weekday 22:30 UTC = NY 17:30
-$out['mt5_gold_break'] = tb_mt5_session($assetXau, $breakMs, $def)['state'];
-$out['mt5_forex_rollover'] = tb_mt5_session($asset, $breakMs, $def)['state'];
-$out['mt5_weekday_open'] = tb_mt5_session($asset, $winterMs, $def)['state'];
-// lot math: gold $1000 balance, 1% risk=$10, entry 2400 sl 2390 (dist 10) -> usdPerLot 1000 -> 0.01 lot
-$infoXau = tb_mt5_info($assetXau, '1h', 2400, null, $def, $winterMs);
-$lotXau = tb_mt5_lot(1000, 1, 2400, 2390, $infoXau);
-$out['mt5_lot_gold'] = $lotXau['lots'];
-$out['mt5_lot_gold_usdperlot'] = $lotXau['usdPerLot'];
-$infoEur = tb_mt5_info($asset, '1h', 1.10, null, $def, $winterMs);
-$lotEur = tb_mt5_lot(1000, 1, 1.10, 1.095, $infoEur);
-$out['mt5_lot_eur'] = $lotEur['lots'];
+$breakMs = strtotime('2026-12-09 22:30:00 UTC') * 1000; // winter weekday 22:30 UTC
+// --- Exness ---
+$out['ex_sym_std'] = tb_broker_info($assetXau, '1h', 2400, null, $exStd, $winterMs)['symbol'];
+$out['ex_sym_cent'] = tb_broker_info($assetXau, '1h', 2400, null, $exCent, $winterMs)['symbol'];
+$out['ex_cent_flag'] = tb_broker_info($assetXau, '1h', 2400, null, $exCent, $winterMs)['centAccount'];
+$out['ex_sym_pro'] = tb_broker_info($assetXau, '1h', 2400, null, $exPro, $winterMs)['symbol'];
+$exInfoXau = tb_broker_info($assetXau, '1h', 2400, null, $exStd, $winterMs);
+$out['ex_contract_xau'] = $exInfoXau['contractSize'];
+$out['ex_maxlot'] = $exInfoXau['maxLot'];
+$out['ex_maxlot_night'] = $exInfoXau['maxLotNight'];
+$out['ex_offset'] = $exInfoXau['serverOffsetHours'];
+$out['ex_gold_break'] = tb_broker_session($assetXau, $breakMs, $exStd)['state'];
+$out['ex_forex_rollover'] = tb_broker_session($asset, $breakMs, $exStd)['state'];
+$out['ex_crypto_open'] = tb_broker_session($btc, $winterMs, $exStd)['state'];
+$exLot = tb_broker_lot(1000, 1, 2400, 2390, $exInfoXau);
+$out['ex_lot_gold'] = $exLot['lots'];
+$out['ex_lot_usdperlot'] = $exLot['usdPerLot'];
+$exLotBig = tb_broker_lot(3000000, 1, 2400, 2390, $exInfoXau);
+$out['ex_lots_big'] = $exLotBig['lots'];
+$out['ex_night_cap'] = $exLotBig['cappedByNight'];
+// --- MT5 ---
+$out['mt5_sym'] = tb_broker_info($assetXau, '1h', 2400, null, $mt5, $winterMs)['symbol'];
+$mt5sfx = array_merge($mt5, ['suffix' => 'm']);
+$out['mt5_sym_m'] = tb_broker_info($assetXau, '1h', 2400, null, $mt5sfx, $winterMs)['symbol'];
+$out['mt5_contract_xau'] = tb_mt5_contract($assetXau, $mt5)['contractSize'];
+$mt5gc = array_merge($mt5, ['goldContract' => 10]);
+$out['mt5_contract_xau_10'] = tb_mt5_contract($assetXau, $mt5gc)['contractSize'];
+$out['mt5_contract_xag'] = tb_mt5_contract($assetXag, $mt5)['contractSize'];
+$out['mt5_contract_btc'] = tb_mt5_contract($btc, $mt5)['contractSize'];
+$out['mt5_contract_eur'] = tb_mt5_contract($asset, $mt5)['contractSize'];
+$out['mt5_summer_true'] = tb_broker_is_summer($summerMs);
+$out['mt5_summer_false'] = !tb_broker_is_summer($winterMs);
+$out['mt5_offset_summer'] = tb_broker_server_offset($mt5, $summerMs);
+$out['mt5_offset_winter'] = tb_broker_server_offset($mt5, $winterMs);
+$out['mt5_crypto_open'] = tb_broker_session($btc, $winterMs, $mt5)['state'];
+$out['mt5_weekend_closed'] = tb_broker_session($asset, $satMs, $mt5)['state'];
+$out['mt5_gold_break'] = tb_broker_session($assetXau, $breakMs, $mt5)['state'];
+$out['mt5_forex_rollover'] = tb_broker_session($asset, $breakMs, $mt5)['state'];
+$out['mt5_weekday_open'] = tb_broker_session($asset, $winterMs, $mt5)['state'];
+$mt5InfoXau = tb_broker_info($assetXau, '1h', 2400, null, $mt5, $winterMs);
+$mt5LotXau = tb_broker_lot(1000, 1, 2400, 2390, $mt5InfoXau);
+$out['mt5_lot_gold'] = $mt5LotXau['lots'];
+$out['mt5_lot_gold_usdperlot'] = $mt5LotXau['usdPerLot'];
+$mt5InfoEur = tb_broker_info($asset, '1h', 1.10, null, $mt5, $winterMs);
+$out['mt5_lot_eur'] = tb_broker_lot(1000, 1, 1.10, 1.095, $mt5InfoEur)['lots'];
 $assetUsdJpy = null; foreach ($assets as $a) { if ($a['id'] === 'usd-jpy') $assetUsdJpy = $a; }
-$infoJpy = tb_mt5_info($assetUsdJpy, '1h', 150, null, $def, $winterMs);
-$lotJpy = tb_mt5_lot(1000, 1, 150, 149, $infoJpy);
-$out['mt5_lot_jpy'] = $lotJpy['lots'];
-$out['mt5_jpy_quoterate'] = $infoJpy['quoteToUsd'];
-// guards: daily break forces NEUTRAL; rollover caps confidence
-$ctxBreak = ['fundamental' => ['newsBlackout' => ['active' => false], 'currencyStrength' => null], 'sentiment' => ['fearGreed' => null, 'risk' => null], 'mt5' => tb_mt5_session($assetXau, $breakMs, $def)];
+$mt5InfoJpy = tb_broker_info($assetUsdJpy, '1h', 150, null, $mt5, $winterMs);
+$out['mt5_lot_jpy'] = tb_broker_lot(1000, 1, 150, 149, $mt5InfoJpy)['lots'];
+$out['mt5_jpy_quoterate'] = $mt5InfoJpy['quoteToUsd'];
+// --- guards ---
+$ctxBreak = ['fundamental' => ['newsBlackout' => ['active' => false], 'currencyStrength' => null], 'sentiment' => ['fearGreed' => null, 'risk' => null], 'broker' => tb_broker_session($assetXau, $breakMs, $exStd)];
 $sgBreak = tb_rule_suggestion($assetXau, $snS, $csS, $ctxBreak, '1h', tb_learning_empty(), 0);
-$out['mt5_break_neutral'] = $sgBreak['signal'] === 'NEUTRAL' && $sgBreak['confidence'] === 'low';
-$ctxRoll = ['fundamental' => ['newsBlackout' => ['active' => false], 'currencyStrength' => null], 'sentiment' => ['fearGreed' => null, 'risk' => null], 'mt5' => tb_mt5_session($asset, $breakMs, $def)];
+$out['ex_break_neutral'] = $sgBreak['signal'] === 'NEUTRAL' && $sgBreak['confidence'] === 'low';
+$ctxRoll = ['fundamental' => ['newsBlackout' => ['active' => false], 'currencyStrength' => null], 'sentiment' => ['fearGreed' => null, 'risk' => null], 'broker' => tb_broker_session($asset, $breakMs, $mt5)];
 $snRoll = $snS; $snRoll['session']['quality'] = 'HIGH';
 $sgRoll = tb_rule_suggestion($asset, $snRoll, $csS, $ctxRoll, '1h', tb_learning_empty(), 0);
-$rollFactor = false; foreach ($sgRoll['factors'] as $f) { if (strpos($f['labelEn'], 'MT5 rollover') !== false) $rollFactor = true; }
+$rollFactor = false; foreach ($sgRoll['factors'] as $f) { if (strpos($f['labelEn'], 'Rollover window') !== false) $rollFactor = true; }
 $out['mt5_roll_cap'] = $sgRoll['signal'] === 'BUY' && $sgRoll['confidence'] !== 'high' && $rollFactor;
 
 echo json_encode($out);
@@ -844,12 +864,15 @@ echo json_encode($out);
   check('current loss streak counts consecutive losses (skips pending)', u.loss_streak === 2, String(u.loss_streak));
   check('candlestick pattern: bullish engulfing detected -> BUY factor', u.pattern_bull_id === 'bullish-engulfing' && u.pattern_bull_factor === true, JSON.stringify({ id: u.pattern_bull_id, factor: u.pattern_bull_factor }));
   check('candlestick pattern: bearish engulfing detected -> SELL factor', u.pattern_bear_id === 'bearish-engulfing' && u.pattern_bear_factor === true, JSON.stringify({ id: u.pattern_bear_id, factor: u.pattern_bear_factor }));
-  check('MT5 symbols: XAUUSD plain, XAUUSDm suffix, BTCUSD, EURUSD', u.mt5_sym_xau === 'XAUUSD' && u.mt5_sym_xau_m === 'XAUUSDm' && u.mt5_sym_btc === 'BTCUSD' && u.mt5_sym_eur === 'EURUSD', JSON.stringify({ xau: u.mt5_sym_xau, xau_m: u.mt5_sym_xau_m, btc: u.mt5_sym_btc, eur: u.mt5_sym_eur }));
-  check('MT5 contracts: gold 100oz (override 10), silver 5000oz, crypto 1, forex 100000', u.mt5_contract_xau === 100 && u.mt5_contract_xau_10 === 10 && u.mt5_contract_xag === 5000 && u.mt5_contract_btc === 1 && u.mt5_contract_eur === 100000, JSON.stringify({ xau: u.mt5_contract_xau, xau10: u.mt5_contract_xau_10, xag: u.mt5_contract_xag, btc: u.mt5_contract_btc, eur: u.mt5_contract_eur }));
-  check('MT5 DST + auto server offset (summer GMT+3 / winter GMT+2)', u.mt5_summer_true === true && u.mt5_summer_false === true && u.mt5_offset_summer === 3 && u.mt5_offset_winter === 2, JSON.stringify({ summer: u.mt5_summer_true, winter: u.mt5_summer_false, offS: u.mt5_offset_summer, offW: u.mt5_offset_winter }));
-  check('MT5 sessions: crypto 24/7, weekend closed, gold daily break, forex rollover, weekday open', u.mt5_crypto_open === 'OPEN' && u.mt5_weekend_closed === 'CLOSED' && u.mt5_gold_break === 'DAILY_BREAK' && u.mt5_forex_rollover === 'ROLLOVER' && u.mt5_weekday_open === 'OPEN', JSON.stringify({ crypto: u.mt5_crypto_open, wknd: u.mt5_weekend_closed, gold: u.mt5_gold_break, fx: u.mt5_forex_rollover, open: u.mt5_weekday_open }));
-  check('MT5 lot math: gold 0.01, EUR 0.02, USD/JPY 0.01 (quote->USD)', u.mt5_lot_gold === 0.01 && u.mt5_lot_gold_usdperlot === 1000 && u.mt5_lot_eur === 0.02 && u.mt5_lot_jpy === 0.01 && Math.abs(u.mt5_jpy_quoterate - 0.006667) < 0.000001, JSON.stringify({ gold: u.mt5_lot_gold, eur: u.mt5_lot_eur, jpy: u.mt5_lot_jpy, q: u.mt5_jpy_quoterate }));
-  check('MT5 guards: daily break -> NEUTRAL, rollover caps confidence', u.mt5_break_neutral === true && u.mt5_roll_cap === true, JSON.stringify({ brk: u.mt5_break_neutral, roll: u.mt5_roll_cap }));
+  check('Exness symbols: Standard m / Cent c / Pro plain + cent flag', u.ex_sym_std === 'XAUUSDm' && u.ex_sym_cent === 'XAUUSDc' && u.ex_cent_flag === true && u.ex_sym_pro === 'XAUUSD', JSON.stringify({ std: u.ex_sym_std, cent: u.ex_sym_cent, pro: u.ex_sym_pro }));
+  check('Exness spec: gold 100oz, max 200 day / 20 night, server UTC+0', u.ex_contract_xau === 100 && u.ex_maxlot === 200 && u.ex_maxlot_night === 20 && u.ex_offset === 0, JSON.stringify({ c: u.ex_contract_xau, max: u.ex_maxlot, night: u.ex_maxlot_night, off: u.ex_offset }));
+  check('Exness sessions: gold daily break, forex rollover, crypto 24/7', u.ex_gold_break === 'DAILY_BREAK' && u.ex_forex_rollover === 'ROLLOVER' && u.ex_crypto_open === 'OPEN', JSON.stringify({ gold: u.ex_gold_break, fx: u.ex_forex_rollover, crypto: u.ex_crypto_open }));
+  check('Exness lot math + night cap: 0.01 base, 30 lots capped at night', u.ex_lot_gold === 0.01 && u.ex_lot_usdperlot === 1000 && u.ex_lots_big === 30 && u.ex_night_cap === true, JSON.stringify({ lot: u.ex_lot_gold, big: u.ex_lots_big, cap: u.ex_night_cap }));
+  check('MT5 symbols + contracts: plain/suffix, gold 100 (override 10), silver 5000, crypto 1, forex 100000', u.mt5_sym === 'XAUUSD' && u.mt5_sym_m === 'XAUUSDm' && u.mt5_contract_xau === 100 && u.mt5_contract_xau_10 === 10 && u.mt5_contract_xag === 5000 && u.mt5_contract_btc === 1 && u.mt5_contract_eur === 100000, JSON.stringify({ sym: u.mt5_sym, xau: u.mt5_contract_xau, xau10: u.mt5_contract_xau_10 }));
+  check('MT5 DST + auto server offset (summer GMT+3 / winter GMT+2)', u.mt5_summer_true === true && u.mt5_summer_false === true && u.mt5_offset_summer === 3 && u.mt5_offset_winter === 2, JSON.stringify({ offS: u.mt5_offset_summer, offW: u.mt5_offset_winter }));
+  check('MT5 sessions: crypto 24/7, weekend closed, gold daily break, forex rollover, weekday open', u.mt5_crypto_open === 'OPEN' && u.mt5_weekend_closed === 'CLOSED' && u.mt5_gold_break === 'DAILY_BREAK' && u.mt5_forex_rollover === 'ROLLOVER' && u.mt5_weekday_open === 'OPEN', JSON.stringify({ gold: u.mt5_gold_break, fx: u.mt5_forex_rollover, wknd: u.mt5_weekend_closed }));
+  check('MT5 lot math: gold 0.01, EUR 0.02, USD/JPY 0.01 (quote->USD)', u.mt5_lot_gold === 0.01 && u.mt5_lot_gold_usdperlot === 1000 && u.mt5_lot_eur === 0.02 && u.mt5_lot_jpy === 0.01 && Math.abs(u.mt5_jpy_quoterate - 0.006667) < 0.000001, JSON.stringify({ gold: u.mt5_lot_gold, eur: u.mt5_lot_eur, jpy: u.mt5_lot_jpy }));
+  check('Broker guards: daily break -> NEUTRAL, rollover caps confidence', u.ex_break_neutral === true && u.mt5_roll_cap === true, JSON.stringify({ brk: u.ex_break_neutral, roll: u.mt5_roll_cap }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }

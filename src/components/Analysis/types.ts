@@ -209,11 +209,14 @@ export interface AnalysisSeries {
   minusDI: (number | null)[];
 }
 
-/** MT5 instrument specification (symbol, contract, lot math inputs). */
-export interface Mt5Info {
+export type BrokerMode = 'exness' | 'mt5';
+export type ExnessAccount = 'standard' | 'cent' | 'pro';
+
+/** Broker instrument specification (symbol, contract, lot math inputs). */
+export interface BrokerInfo {
+  broker: BrokerMode;
   symbol: string;
   baseSymbol: string;
-  suffix: string;
   contractSize: number;
   pipSize: number;
   minLot: number;
@@ -221,11 +224,13 @@ export interface Mt5Info {
   pipValueUsd: number | null;
   quoteToUsd: number | null;
   maxLot: number;
+  maxLotNight: number | null;
   serverOffsetHours: number;
+  centAccount: boolean;
 }
 
-/** MT5 trading-session state (anchored to the New York close). */
-export interface Mt5SessionState {
+/** Broker trading-session state. */
+export interface BrokerSessionState {
   state: 'OPEN' | 'ROLLOVER' | 'DAILY_BREAK' | 'CLOSED';
   summer: boolean;
   serverOffsetHours: number;
@@ -233,15 +238,17 @@ export interface Mt5SessionState {
   noteBn: string;
 }
 
-/** User-configurable MT5 broker settings (persisted in localStorage). */
-export interface Mt5Settings {
+/** User-configurable broker settings (persisted in localStorage). */
+export interface BrokerSettings {
+  broker: BrokerMode;
+  exnessAccount: ExnessAccount;
   suffix: string;
   serverOffset: 'auto' | number;
   goldContract: number;
   maxLot: number;
 }
 
-export const DEFAULT_MT5_SETTINGS: Mt5Settings = { suffix: '', serverOffset: 'auto', goldContract: 100, maxLot: 100 };
+export const DEFAULT_BROKER_SETTINGS: BrokerSettings = { broker: 'exness', exnessAccount: 'standard', suffix: '', serverOffset: 'auto', goldContract: 100, maxLot: 100 };
 
 export interface FullAnalysis {
   id: string;
@@ -259,7 +266,7 @@ export interface FullAnalysis {
   nextCandleAt: number;
   fundamental: FundamentalInfo;
   sentiment: SentimentInfo;
-  mt5?: { info: Mt5Info; session: Mt5SessionState };
+  broker?: { info: BrokerInfo; session: BrokerSessionState };
 }
 
 export interface ScanItem {

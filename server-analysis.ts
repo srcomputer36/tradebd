@@ -387,7 +387,7 @@ interface SentimentInfo {
 interface AnalysisContext {
   fundamental: FundamentalInfo;
   sentiment: SentimentInfo;
-  mt5: Mt5SessionState;
+  broker: BrokerSessionState;
 }
 
 const KNOWN_CCY = ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'];
@@ -494,29 +494,35 @@ function computeCurrencyStrength(pairs: { id: string; candles: Candle[] | null }
 
 /** Build the fundamental + sentiment context for an asset from cached data. */
 /* ------------------------------------------------------------------ */
-/* MT5 broker layer — broker-agnostic symbols, sessions, lot math      */
+/* Dual broker layer — Exness + generic MT5 (selectable)               */
 /* ------------------------------------------------------------------ */
 
-/** User-configurable MT5 broker settings (persisted client-side in localStorage). */
-export interface Mt5Settings {
-  /** Broker symbol suffix, e.g. '' | 'm' | '.a' | '#'. Default '' (plain XAUUSD). */
+export type BrokerMode = 'exness' | 'mt5';
+export type ExnessAccount = 'standard' | 'cent' | 'pro';
+
+/** User-configurable broker settings (persisted client-side in localStorage). */
+export interface BrokerSettings {
+  /** Which broker profile to use. */
+  broker: BrokerMode;
+  /** Exness account type → symbol suffix (standard m / cent c / pro plain). */
+  exnessAccount: ExnessAccount;
+  /** Generic MT5 symbol suffix, e.g. '' | 'm' | '.a' | '#'. */
   suffix: string;
-  /** Broker server UTC offset in hours; 'auto' = EET (GMT+2 winter / GMT+3 US summer). */
+  /** Generic MT5 server UTC offset; 'auto' = EET (GMT+2 winter / GMT+3 US summer). Exness is always UTC+0. */
   serverOffset: 'auto' | number;
-  /** Ounces per 1.00 lot of gold (XAUUSD). Most MT5 brokers 100; a few use 10. */
+  /** Generic MT5 gold ounces per 1.00 lot (Exness is fixed at 100). */
   goldContract: number;
-  /** Max order volume in lots (your broker's limit). */
+  /** Generic MT5 max order volume in lots (Exness uses its own day/night caps). */
   maxLot: number;
 }
 
-export const DEFAULT_MT5_SETTINGS: Mt5Settings = { suffix: '', serverOffset: 'auto', goldContract: 100, maxLot: 100 };
+export const DEFAULT_BROKER_SETTINGS: BrokerSettings = { broker: 'exness', exnessAccount: 'standard', suffix: '', serverOffset: 'auto', goldContract: 100, maxLot: 100 };
 
-export interface Mt5Info {
-  /** MT5 symbol = base + broker suffix (what you type in Market Watch). */
+export interface BrokerInfo {
+  broker: BrokerMode;
+  /** MT symbol you type in Market Watch (base + broker suffix). */
   symbol: string;
-  /** Base symbol without the broker suffix. */
   baseSymbol: string;
-  suffix: string;
   /** Units per 1.00 lot (forex 100k base ccy, gold 100 oz, silver 5000 oz, crypto 1 coin). */
   contractSize: number;
   pipSize: number;
@@ -525,24 +531,20 @@ export interface Mt5Info {
   /** USD value of 1 pip per 1.00 lot at the given price (null when quote→USD unknown). */
   pipValueUsd: number | null;
   quoteToUsd: number | null;
-  /** Max order volume (lots) — broker limit from settings. */
+  /** Max order volume (lots): Exness day cap, or the generic MT5 broker limit. */
   maxLot: number;
-  /** Resolved broker server UTC offset (hours). */
+  /** Exness night-window cap (null for generic MT5). */
+  maxLotNight: number | null;
+  /** Resolved broker server UTC offset (Exness = 0). */
   serverOffsetHours: number;
+  /** Exness Standard Cent account (balance shown in USC). */
+  centAccount: boolean;
 }
 
-/** Base MT5 symbol for an asset. Crypto maps USDT pairs to BTCUSD-style CFDs. */
-function mt5BaseSymbol(asset: AnalysisAsset): string {
+/** Base MT symbol for an asset. Crypto maps USDT pairs to BTCUSD-style CFDs. */
+function brokerBaseSymbol(asset: AnalysisAsset): string {
   if (asset.category === 'crypto') return asset.id.split('-')[0].toUpperCase() + 'USD'; // btc-usdt -> BTCUSD
   return asset.id.split('-').map((p) => p.toUpperCase()).join(''); // xau-usd -> XAUUSD
-}
-
-/** Contract specification — MT5 standard, gold contract configurable per broker. */
-function mt5Contract(asset: AnalysisAsset, settings: Mt5Settings): { contractSize: number; pipSize: number } {
-  if (asset.category === 'crypto') return { contractSize: 1, pipSize: 0.01 }; // 1 coin per lot; USDT ≈ USD
-  if (asset.id === 'xau-usd') return { contractSize: settings.goldContract > 0 ? settings.goldContract : 100, pipSize: 0.01 };
-  if (asset.id === 'xag-usd') return { contractSize: 5000, pipSize: 0.01 };
-  return { contractSize: 100000, pipSize: asset.precision >= 4 ? 0.0001 : 0.01 };
 }
 
 /** USD value of the quote currency (1 if quote is USD). Uses cached candles or the pair list. */
@@ -566,37 +568,61 @@ function quoteToUsdRate(asset: AnalysisAsset, tfKey: string, price: number): num
   return null;
 }
 
-/** Resolve the broker server UTC offset. 'auto' = EET aligned to the New York close. */
-function mt5ServerOffset(settings: Mt5Settings, now: number): number {
-  if (typeof settings.serverOffset === 'number') return settings.serverOffset;
-  return mt5IsSummer(now) ? 3 : 2;
+/** Exness contract specification (fixed per instrument). */
+function exnessContract(asset: AnalysisAsset): { contractSize: number; pipSize: number; maxLotDay: number; maxLotNight: number } {
+  if (asset.category === 'crypto') return { contractSize: 1, pipSize: 0.01, maxLotDay: 200, maxLotNight: 60 };
+  if (asset.id === 'xau-usd') return { contractSize: 100, pipSize: 0.01, maxLotDay: 200, maxLotNight: 20 };
+  if (asset.id === 'xag-usd') return { contractSize: 5000, pipSize: 0.01, maxLotDay: 200, maxLotNight: 20 };
+  return { contractSize: 100000, pipSize: asset.precision >= 4 ? 0.0001 : 0.01, maxLotDay: 200, maxLotNight: 60 };
 }
 
-function mt5Info(asset: AnalysisAsset, tfKey: string, price: number, settings: Mt5Settings): Mt5Info {
-  const spec = mt5Contract(asset, settings);
+/** Generic MT5 contract specification — gold contract configurable per broker. */
+function mt5Contract(asset: AnalysisAsset, settings: BrokerSettings): { contractSize: number; pipSize: number } {
+  if (asset.category === 'crypto') return { contractSize: 1, pipSize: 0.01 };
+  if (asset.id === 'xau-usd') return { contractSize: settings.goldContract > 0 ? settings.goldContract : 100, pipSize: 0.01 };
+  if (asset.id === 'xag-usd') return { contractSize: 5000, pipSize: 0.01 };
+  return { contractSize: 100000, pipSize: asset.precision >= 4 ? 0.0001 : 0.01 };
+}
+
+/** Resolve the broker server UTC offset. Exness = 0; generic MT5 'auto' = EET (NY-close aligned). */
+function brokerServerOffset(settings: BrokerSettings, now: number): number {
+  if (settings.broker === 'exness') return 0;
+  if (typeof settings.serverOffset === 'number') return settings.serverOffset;
+  return brokerIsSummer(now) ? 3 : 2;
+}
+
+function brokerInfo(asset: AnalysisAsset, tfKey: string, price: number, settings: BrokerSettings): BrokerInfo {
   const q = quoteToUsdRate(asset, tfKey, price);
-  const pipValueUsd = q != null ? Number((spec.pipSize * spec.contractSize * q).toFixed(4)) : null;
-  const base = mt5BaseSymbol(asset);
+  const base = brokerBaseSymbol(asset);
+  const pipOf = (contractSize: number, pipSize: number) => (q != null ? Number((pipSize * contractSize * q).toFixed(4)) : null);
+  const quote = q != null ? Number(q.toFixed(6)) : null;
+  if (settings.broker === 'exness') {
+    const spec = exnessContract(asset);
+    const suffix = settings.exnessAccount === 'standard' ? 'm' : settings.exnessAccount === 'cent' ? 'c' : '';
+    return {
+      broker: 'exness', symbol: base + suffix, baseSymbol: base,
+      contractSize: spec.contractSize, pipSize: spec.pipSize, minLot: 0.01, lotStep: 0.01,
+      pipValueUsd: pipOf(spec.contractSize, spec.pipSize), quoteToUsd: quote,
+      maxLot: spec.maxLotDay, maxLotNight: spec.maxLotNight, serverOffsetHours: 0,
+      centAccount: settings.exnessAccount === 'cent',
+    };
+  }
+  const spec = mt5Contract(asset, settings);
   return {
-    symbol: base + settings.suffix,
-    baseSymbol: base,
-    suffix: settings.suffix,
-    contractSize: spec.contractSize,
-    pipSize: spec.pipSize,
-    minLot: 0.01,
-    lotStep: 0.01,
-    pipValueUsd,
-    quoteToUsd: q != null ? Number(q.toFixed(6)) : null,
-    maxLot: settings.maxLot > 0 ? settings.maxLot : 100,
-    serverOffsetHours: mt5ServerOffset(settings, Date.now()),
+    broker: 'mt5', symbol: base + settings.suffix, baseSymbol: base,
+    contractSize: spec.contractSize, pipSize: spec.pipSize, minLot: 0.01, lotStep: 0.01,
+    pipValueUsd: pipOf(spec.contractSize, spec.pipSize), quoteToUsd: quote,
+    maxLot: settings.maxLot > 0 ? settings.maxLot : 100, maxLotNight: null,
+    serverOffsetHours: brokerServerOffset(settings, Date.now()), centAccount: false,
   };
 }
 
 /**
- * Risk-based MT5 lot size. risk = balance × riskPct; stop distance in price
- * units × contract size × quote→USD = USD risk per lot. Rounds DOWN to 0.01.
+ * Risk-based lot size. risk = balance × riskPct; stop distance × contract size ×
+ * quote→USD = USD risk per lot. Rounds DOWN to 0.01. Caps: Exness night window,
+ * generic MT5 broker max lot.
  */
-function mt5LotSuggestion(balanceUsd: number, riskPct: number, entry: number, stopLoss: number, info: Mt5Info): { lots: number; riskUsd: number; usdPerLot: number | null; cappedByMax: boolean } | null {
+function brokerLotSuggestion(balanceUsd: number, riskPct: number, entry: number, stopLoss: number, info: BrokerInfo): { lots: number; riskUsd: number; usdPerLot: number | null; cappedByNight: boolean; cappedByMax: boolean } | null {
   if (!(balanceUsd > 0) || !(riskPct > 0) || !(entry > 0) || !(stopLoss > 0) || info.quoteToUsd == null) return null;
   const dist = Math.abs(entry - stopLoss);
   if (dist <= 0) return null;
@@ -607,12 +633,13 @@ function mt5LotSuggestion(balanceUsd: number, riskPct: number, entry: number, st
   let lots = Math.floor((riskUsd / usdPerLot) / info.lotStep + 1e-9) * info.lotStep;
   lots = Number(lots.toFixed(2));
   const cappedByMax = lots > info.maxLot;
+  const cappedByNight = info.maxLotNight != null && lots > info.maxLotNight;
   if (lots < info.minLot) lots = 0; // below minimum — report 0 so the UI warns
-  return { lots, riskUsd: Number(riskUsd.toFixed(2)), usdPerLot: Number(usdPerLot.toFixed(2)), cappedByMax };
+  return { lots, riskUsd: Number(riskUsd.toFixed(2)), usdPerLot: Number(usdPerLot.toFixed(2)), cappedByNight, cappedByMax };
 }
 
-/* MT5 sessions anchored to the New York close (17:00 ET). US DST: 2nd Sun March → 1st Sun Nov. */
-function mt5IsSummer(now: number): boolean {
+/* US DST: 2nd Sunday March → 1st Sunday November (shared by both brokers). */
+function brokerIsSummer(now: number): boolean {
   const d = new Date(now);
   const y = d.getUTCFullYear();
   const nthSunday = (month: number, n: number) => {
@@ -620,12 +647,12 @@ function mt5IsSummer(now: number): boolean {
     const offset = (7 - first.getUTCDay()) % 7;
     return Date.UTC(y, month, 1 + offset + (n - 1) * 7);
   };
-  const start = nthSunday(2, 2); // March, 2nd Sunday
-  const end = nthSunday(10, 1); // November, 1st Sunday
+  const start = nthSunday(2, 2);
+  const end = nthSunday(10, 1);
   return now >= start && now < end;
 }
 
-export interface Mt5SessionState {
+export interface BrokerSessionState {
   /** OPEN | ROLLOVER (thin liquidity) | DAILY_BREAK (metals) | CLOSED (weekend). */
   state: 'OPEN' | 'ROLLOVER' | 'DAILY_BREAK' | 'CLOSED';
   summer: boolean;
@@ -634,9 +661,42 @@ export interface Mt5SessionState {
   noteBn: string;
 }
 
-function mt5Session(asset: AnalysisAsset, now: number, settings: Mt5Settings): Mt5SessionState {
-  const summer = mt5IsSummer(now);
-  const off = mt5ServerOffset(settings, now);
+/** Exness trading sessions (server = UTC+0). */
+function exnessSession(asset: AnalysisAsset, now: number): BrokerSessionState {
+  const summer = brokerIsSummer(now);
+  if (asset.category === 'crypto') {
+    return { state: 'OPEN', summer, serverOffsetHours: 0, noteEn: 'Exness crypto CFDs trade 24/7.', noteBn: 'Exness ক্রিপ্টো CFD ২৪/৭ খোলা থাকে।' };
+  }
+  const d = new Date(now);
+  const day = d.getUTCDay();
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  const isMetal = asset.id === 'xau-usd' || asset.id === 'xag-usd';
+  const friClose = summer ? 1259 : 1319;
+  const sunOpen = summer ? 1265 : 1325;
+  const metalFriClose = summer ? 1258 : 1318;
+  const metalSunOpen = summer ? 1321 : 1381;
+  const weeklyClosed = day === 6 || (day === 5 && mins >= (isMetal ? metalFriClose : friClose)) || (day === 0 && mins < (isMetal ? metalSunOpen : sunOpen));
+  if (weeklyClosed) {
+    return { state: 'CLOSED', summer, serverOffsetHours: 0, noteEn: 'Exness market closed for the weekend — no new trades until Sunday reopen (UTC).', noteBn: 'Exness মার্কেট সাপ্তাহিক ছুটিতে বন্ধ — রবিবার রিওপেন (UTC) পর্যন্ত নতুন ট্রেড নয়।' };
+  }
+  if (isMetal) {
+    const breakStart = summer ? 1258 : 1318;
+    const breakEnd = summer ? 1321 : 1381;
+    if (mins >= breakStart && mins < breakEnd) {
+      return { state: 'DAILY_BREAK', summer, serverOffsetHours: 0, noteEn: 'Gold/silver daily break on Exness — trading paused ~1 hour; wait for reopen.', noteBn: 'Exness-এ সোনা/রূপার দৈনিক বিরতি — প্রায় ১ ঘণ্টা ট্রেড বন্ধ; রিওপেনের জন্য অপেক্ষা করুন।' };
+    }
+  }
+  const rollStart = summer ? 1260 : 1320;
+  if (mins >= rollStart && mins < rollStart + 60) {
+    return { state: 'ROLLOVER', summer, serverOffsetHours: 0, noteEn: 'Exness rollover window — spreads widen and liquidity thins; avoid new entries.', noteBn: 'Exness রোলওভার উইন্ডো — স্প্রেড বাড়ে ও লিকুইডিটি কমে; নতুন এন্ট্রি এড়িয়ে চলুন।' };
+  }
+  return { state: 'OPEN', summer, serverOffsetHours: 0, noteEn: 'Exness market open.', noteBn: 'Exness মার্কেট খোলা।' };
+}
+
+/** Generic MT5 sessions anchored to the New York close (17:00 ET). */
+function mt5Session(asset: AnalysisAsset, now: number, settings: BrokerSettings): BrokerSessionState {
+  const summer = brokerIsSummer(now);
+  const off = brokerServerOffset(settings, now);
   if (asset.category === 'crypto') {
     return { state: 'OPEN', summer, serverOffsetHours: off, noteEn: 'Most MT5 crypto CFDs trade 24/7 (confirm with your broker).', noteBn: 'বেশিরভাগ MT5 ক্রিপ্টো CFD ২৪/৭ খোলা থাকে (আপনার ব্রোকারে মিলিয়ে নিন)।' };
   }
@@ -644,7 +704,6 @@ function mt5Session(asset: AnalysisAsset, now: number, settings: Mt5Settings): M
   const day = d.getUTCDay();
   const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
   const isMetal = asset.id === 'xau-usd' || asset.id === 'xag-usd';
-  // NY 17:00 close = 21:00 UTC summer / 22:00 winter. Gold opens 18:00 NY (1h later than forex).
   const friClose = summer ? 21 * 60 : 22 * 60;
   const sunOpen = isMetal ? (summer ? 22 * 60 : 23 * 60) : (summer ? 21 * 60 : 22 * 60);
   const weeklyClosed = day === 6 || (day === 5 && mins >= friClose) || (day === 0 && mins < sunOpen);
@@ -652,7 +711,7 @@ function mt5Session(asset: AnalysisAsset, now: number, settings: Mt5Settings): M
     return { state: 'CLOSED', summer, serverOffsetHours: off, noteEn: 'Market closed for the weekend — no new trades until the Sunday reopen (New York time).', noteBn: 'মার্কেট সাপ্তাহিক ছুটিতে বন্ধ — রবিবার রিওপেন (নিউইয়র্ক সময়) পর্যন্ত নতুন ট্রেড নয়।' };
   }
   if (isMetal) {
-    const breakStart = summer ? 21 * 60 : 22 * 60; // 17:00–18:00 New York
+    const breakStart = summer ? 21 * 60 : 22 * 60;
     if (mins >= breakStart && mins < breakStart + 60) {
       return { state: 'DAILY_BREAK', summer, serverOffsetHours: off, noteEn: 'Gold/silver daily break (~17:00–18:00 New York) — trading paused ~1 hour; wait for reopen.', noteBn: 'সোনা/রূপার দৈনিক বিরতি (~১৭:০০–১৮:০০ নিউইয়র্ক) — প্রায় ১ ঘণ্টা ট্রেড বন্ধ; রিওপেনের জন্য অপেক্ষা করুন।' };
     }
@@ -664,7 +723,11 @@ function mt5Session(asset: AnalysisAsset, now: number, settings: Mt5Settings): M
   return { state: 'OPEN', summer, serverOffsetHours: off, noteEn: 'Market open.', noteBn: 'মার্কেট খোলা।' };
 }
 
-function buildContext(asset: AnalysisAsset, tfKey: string, now: number, events: NewsEvent[], fng: { value: number; label: string } | null): AnalysisContext {
+function brokerSession(asset: AnalysisAsset, now: number, settings: BrokerSettings): BrokerSessionState {
+  return settings.broker === 'exness' ? exnessSession(asset, now) : mt5Session(asset, now, settings);
+}
+
+function buildContext(asset: AnalysisAsset, tfKey: string, now: number, events: NewsEvent[], fng: { value: number; label: string } | null, mode: BrokerMode): AnalysisContext {
   const currencies = assetCurrencies(asset);
   const nb = newsBlackout(currencies, now, events);
   let strength: FundamentalInfo['currencyStrength'] = null;
@@ -690,7 +753,7 @@ function buildContext(asset: AnalysisAsset, tfKey: string, now: number, events: 
   return {
     fundamental: { newsBlackout: nb, currencyStrength: strength },
     sentiment: { fearGreed: asset.category === 'crypto' ? fng : null, risk },
-    mt5: mt5Session(asset, now, DEFAULT_MT5_SETTINGS),
+    broker: brokerSession(asset, now, { ...DEFAULT_BROKER_SETTINGS, broker: mode }),
   };
 }
 
@@ -1708,18 +1771,18 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: 'High-impact news window — standing aside until volatility settles', labelBn: 'বড় খবরের উইন্ডো — অস্থিরতা কমলে তবেই ট্রেড, এখন বিরত থাকা হচ্ছে' });
   }
 
-  // MT5 broker-session guard: daily break (metals), weekend closure, rollover.
-  let mt5Break = false;
-  const mt5Sess = ctx?.mt5 ?? null;
-  if (mt5Sess && signal !== 'NEUTRAL') {
-    if (mt5Sess.state === 'CLOSED' || mt5Sess.state === 'DAILY_BREAK') {
+  // Broker-session guard (Exness / MT5): daily break (metals), weekend closure, rollover.
+  let brokerBreak = false;
+  const brokerSess = ctx?.broker ?? null;
+  if (brokerSess && signal !== 'NEUTRAL') {
+    if (brokerSess.state === 'CLOSED' || brokerSess.state === 'DAILY_BREAK') {
       signal = 'NEUTRAL';
       confidence = 'low';
-      mt5Break = true;
-      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: mt5Sess.state === 'DAILY_BREAK' ? 'MT5 daily break — trading paused for this instrument' : 'MT5 weekend closure — market closed', labelBn: mt5Sess.state === 'DAILY_BREAK' ? 'MT5 দৈনিক বিরতি — এই ইনস্ট্রুমেন্টে ট্রেড এখন বন্ধ' : 'MT5 সাপ্তাহিক ছুটি — মার্কেট বন্ধ' });
-    } else if (mt5Sess.state === 'ROLLOVER') {
+      brokerBreak = true;
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: brokerSess.state === 'DAILY_BREAK' ? 'Daily break — trading paused for this instrument' : 'Weekend closure — market closed', labelBn: brokerSess.state === 'DAILY_BREAK' ? 'দৈনিক বিরতি — এই ইনস্ট্রুমেন্টে ট্রেড এখন বন্ধ' : 'সাপ্তাহিক ছুটি — মার্কেট বন্ধ' });
+    } else if (brokerSess.state === 'ROLLOVER') {
       if (confidence === 'high') confidence = 'medium';
-      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: 'MT5 rollover — spreads widen around the New York close; confidence reduced', labelBn: 'MT5 রোলওভার — নিউইয়র্ক ক্লোজের কাছে স্প্রেড বাড়ে; আস্থা কমানো হলো' });
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: 'Rollover window — spreads widen and liquidity thins; confidence reduced', labelBn: 'রোলওভার উইন্ডো — স্প্রেড বাড়ে ও লিকুইডিটি কমে; আস্থা কমানো হলো' });
     }
   }
 
@@ -1865,8 +1928,8 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   } else if (riskBrake) {
     plainBn = `টানা ${lossStreak}টি ট্রেড লস হয়েছে — এখন নতুন ট্রেড না করে বিরতি নিন। মূলধন বাঁচানোই এখন সবচেয়ে জরুরি; প্রতিশোধমূলক ট্রেড ক্ষতি আরও বাড়ায়। কয়েকটি ভালো সেটআপে ছোট পজিশনে ফিরে আসুন।`;
     plainEn = `${lossStreak} trades in a row have lost — pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.`;
-  } else if (mt5Break) {
-    if (mt5Sess?.state === 'DAILY_BREAK') {
+  } else if (brokerBreak) {
+    if (brokerSess?.state === 'DAILY_BREAK') {
       plainBn = `${asset.symbol}-এ এখন দৈনিক বিরতি চলছে (প্রায় ১ ঘণ্টা, ~১৭:০০–১৮:০০ নিউইয়র্ক) — এই সময়ে অর্ডার নেওয়া হয় না। বিরতি শেষে মার্কেট খুললে তাজা দামে সিগন্যাল দেখুন।`;
       plainEn = `${asset.symbol} is in the daily break (~1 hour, ~17:00–18:00 New York) — orders are not accepted now. Check the signal on fresh prices after the market reopens.`;
     } else {
@@ -2198,7 +2261,7 @@ interface FullAnalysis {
   /** Sentiment pillar: crypto Fear & Greed + risk-on/off gauge. */
   sentiment: SentimentInfo;
   /** MT5 broker layer: symbol, contract spec, lot math + session state. */
-  mt5: { info: Mt5Info; session: Mt5SessionState };
+  broker: { info: BrokerInfo; session: BrokerSessionState };
 }
 
 const analysisCache = new Map<string, { analysis: FullAnalysis; at: number }>();
@@ -2721,7 +2784,7 @@ async function buildMtfMatrix(asset: AnalysisAsset, tfKey: string, currentCandle
   );
 }
 
-async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAnalysis> {
+async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode): Promise<FullAnalysis> {
   // Fetch candles, the higher timeframe, the economic calendar and (for crypto)
   // the Fear & Greed index in parallel. Calendar/F&G are cached hard and fail
   // gracefully so they never block or blow the Twelve Data credit budget.
@@ -2735,7 +2798,7 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
   evaluateOutcomes(asset, tfKey, allCandles);
   const tfMs = TIMEFRAMES[tfKey]?.ms ?? 3_600_000;
   const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
-  const ctx = buildContext(asset, tfKey, Date.now(), events, fng);
+  const ctx = buildContext(asset, tfKey, Date.now(), events, fng, mode);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
   const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey, learning, currentLossStreak());
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
@@ -2791,14 +2854,14 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
     nextCandleAt,
     fundamental: ctx.fundamental,
     sentiment: ctx.sentiment,
-    mt5: { info: mt5Info(asset, tfKey, snapshot.price, DEFAULT_MT5_SETTINGS), session: ctx.mt5 },
+    broker: { info: brokerInfo(asset, tfKey, snapshot.price, { ...DEFAULT_BROKER_SETTINGS, broker: mode }), session: ctx.broker },
   };
   pushHistory(analysis);
   return analysis;
 }
 
-async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean): Promise<{ analysis: FullAnalysis; cached: boolean }> {
-  const key = `${asset.id}|${tfKey}`;
+async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean, mode: BrokerMode): Promise<{ analysis: FullAnalysis; cached: boolean }> {
+  const key = `${asset.id}|${tfKey}|${mode}`;
   const hit = analysisCache.get(key);
   const now = Date.now();
   if (hit && (!force || now - hit.at < FORCE_MIN_AGE_MS) && now - hit.at < CACHE_TTL_MS) {
@@ -2808,7 +2871,7 @@ async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean):
   if (existing) {
     return { analysis: await existing, cached: true };
   }
-  const promise = runAnalysis(asset, tfKey)
+  const promise = runAnalysis(asset, tfKey, mode)
     .then((analysis) => {
       analysisCache.set(key, { analysis, at: Date.now() });
       return analysis;
@@ -2894,9 +2957,9 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
     });
   });
 
-  // MT5 instrument spec + session + optional risk-based lot calculation.
-  // Optional broker settings: suffix, offset (auto|number), contract (gold oz), maxLot.
-  app.get('/api/analysis/mt5/spec', requireAnalysisAdmin, (req, res) => {
+  // Broker instrument spec + session + optional risk-based lot calculation.
+  // Settings: broker (exness|mt5), account (exness), suffix, offset, contract, maxLot.
+  app.get('/api/analysis/broker/spec', requireAnalysisAdmin, (req, res) => {
     const asset = resolveAsset(req, res);
     if (!asset) return;
     const tf = resolveTf(req, res);
@@ -2905,19 +2968,21 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
       const n = Number(v);
       return Number.isFinite(n) && n > 0 ? n : null;
     };
-    const settings: Mt5Settings = { ...DEFAULT_MT5_SETTINGS };
+    const settings: BrokerSettings = { ...DEFAULT_BROKER_SETTINGS };
+    if (req.query.broker === 'mt5') settings.broker = 'mt5';
+    if (req.query.account === 'cent' || req.query.account === 'pro') settings.exnessAccount = req.query.account;
     if (typeof req.query.suffix === 'string') settings.suffix = req.query.suffix.slice(0, 12);
     if (req.query.offset != null && req.query.offset !== 'auto') { const o = Number(req.query.offset); if (Number.isFinite(o) && o >= -12 && o <= 14) settings.serverOffset = o; }
     const gc = num(req.query.contract); if (gc != null) settings.goldContract = gc;
     const ml = num(req.query.maxLot); if (ml != null) settings.maxLot = ml;
     const price = num(req.query.price) ?? asset.basePrice;
-    const info = mt5Info(asset, tf, price, settings);
-    const session = mt5Session(asset, Date.now(), settings);
+    const info = brokerInfo(asset, tf, price, settings);
+    const session = brokerSession(asset, Date.now(), settings);
     const balance = num(req.query.balance);
     const risk = num(req.query.risk);
     const entry = num(req.query.entry);
     const sl = num(req.query.sl);
-    const lot = balance != null && risk != null && entry != null && sl != null ? mt5LotSuggestion(balance, risk, entry, sl, info) : null;
+    const lot = balance != null && risk != null && entry != null && sl != null ? brokerLotSuggestion(balance, risk, entry, sl, info) : null;
     res.json({ status: 'success', spec: { assetId: asset.id, settings, info, session, lot } });
   });
 
@@ -2928,8 +2993,9 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
     const tf = resolveTf(req, res);
     if (!tf) return;
     const force = req.query.force === '1';
+    const mode: BrokerMode = req.query.broker === 'mt5' ? 'mt5' : 'exness';
     try {
-      const { analysis, cached } = await getAnalysis(asset, tf, force);
+      const { analysis, cached } = await getAnalysis(asset, tf, force, mode);
       res.json({ status: 'success', cached, analysis });
     } catch (err) {
       console.error('Market analysis failed:', err);
@@ -2952,7 +3018,7 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
       // Batch-fetch forex symbols in one request (credit-budget aware) so the
       // per-asset analysis below hits the cache instead of N separate calls.
       await prewarmForexCache(assets.filter((a) => a.category === 'forex'), tf);
-      const results = await Promise.all(assets.map((a) => getAnalysis(a, tf, false)));
+      const results = await Promise.all(assets.map((a) => getAnalysis(a, tf, false, DEFAULT_BROKER_SETTINGS.broker)));
       res.json({
         status: 'success',
         timeframe: tf,
