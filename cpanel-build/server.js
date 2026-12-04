@@ -1623,7 +1623,7 @@ function buildSetupChecks(snap, dir) {
   checks.push({ id: "htf", ok: htfOk, labelEn: "Bigger trend", labelBn: "\u09AC\u09A1\u09BC \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1", detailEn: htfOk ? "Higher timeframe agrees" : "Higher timeframe conflicts", detailBn: htfOk ? "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u098F\u0995\u09AE\u09A4" : "\u09AC\u09A1\u09BC \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4" });
   return checks;
 }
-function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, learn = learning) {
+function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, learn = learning, lossStreak = 0) {
   const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap, trend } = snap;
   const a = atr && atr > 0 ? atr : price * 4e-3;
   const p = asset.precision;
@@ -1873,6 +1873,18 @@ function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, lea
       factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Self-learning: ${regimeLabelEn} regime signals won only ${wr}% recently (${rn} signals) \u2014 confidence reduced`, labelBn: `\u09B8\u09CD\u09AC-\u09B6\u09BF\u0995\u09CD\u09B7\u09BE: ${regimeLabelBn} \u09B0\u09C7\u099C\u09BF\u09AE\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u099C\u09AF\u09BC\u09C7\u09B0 \u09B9\u09BE\u09B0 \u09AE\u09BE\u09A4\u09CD\u09B0 ${wr}% (${rn}\u099F\u09BF \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2) \u2014 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB` });
     }
   }
+  let riskBrake = false;
+  if (signal !== "NEUTRAL" && lossStreak >= 3) {
+    if (lossStreak >= 5) {
+      signal = "NEUTRAL";
+      confidence = "low";
+      riskBrake = true;
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Risk brake: ${lossStreak} consecutive losses \u2014 standing aside to protect capital (avoid revenge trading)`, labelBn: `\u099D\u09C1\u0981\u0995\u09BF \u09AC\u09CD\u09B0\u09C7\u0995: \u099F\u09BE\u09A8\u09BE ${lossStreak}\u099F\u09BF \u09B2\u09B8 \u2014 \u09AE\u09C2\u09B2\u09A7\u09A8 \u09AC\u09BE\u0981\u099A\u09BE\u09A4\u09C7 \u098F\u0996\u09A8 \u09AC\u09BF\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE \u09B9\u099A\u09CD\u099B\u09C7 (\u09AA\u09CD\u09B0\u09A4\u09BF\u09B6\u09CB\u09A7\u09AE\u09C2\u09B2\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u09A1\u09BC\u09BE\u09A8)` });
+    } else {
+      if (confidence === "high") confidence = "medium";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: `Risk brake: ${lossStreak} consecutive losses \u2014 confidence reduced; cut your position size`, labelBn: `\u099D\u09C1\u0981\u0995\u09BF \u09AC\u09CD\u09B0\u09C7\u0995: \u099F\u09BE\u09A8\u09BE ${lossStreak}\u099F\u09BF \u09B2\u09B8 \u2014 \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB; \u09AA\u099C\u09BF\u09B6\u09A8 \u09B8\u09BE\u0987\u099C \u099B\u09CB\u099F \u0995\u09B0\u09C1\u09A8` });
+    }
+  }
   const slMult = regime === "VOLATILE" ? 2 : regime === "RANGING" ? 1.2 : 1.5;
   const tp1R = 2;
   const tp2R = regime === "TRENDING" ? 3.5 : regime === "VOLATILE" ? 3 : 2.5;
@@ -1939,6 +1951,9 @@ function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, lea
     const lvEn = blockedLevel.side === "BUY" ? "resistance" : "support";
     plainBn = `${asset.symbol}-\u098F ${blockedLevel.side === "BUY" ? "\u0995\u09C7\u09A8\u09BE\u09B0" : "\u09AC\u09C7\u099A\u09BE\u09B0"} \u09AD\u09CB\u099F \u09A5\u09BE\u0995\u09B2\u09C7\u0993 ${lvBn} ${blockedLevel.price.toFixed(p)} \u0996\u09C1\u09AC \u0995\u09BE\u099B\u09C7 \u2014 \u09E7:\u09E8 \u09B2\u09BE\u09AD\u09C7\u09B0 \u09AA\u09B0\u09CD\u09AF\u09BE\u09AA\u09CD\u09A4 \u099C\u09BE\u09AF\u09BC\u0997\u09BE \u09A8\u09C7\u0987\u0964 \u09A6\u09C7\u09AF\u09BC\u09BE\u09B2\u09C7\u09B0 \u09AE\u09C1\u0996\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09BE \u0995\u09B0\u09C7 \u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F \u09AC\u09BE \u09AD\u09BE\u09B2\u09CB \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964`;
     plainEn = `Votes lean ${blockedLevel.side} on ${asset.symbol}, but ${lvEn} ${blockedLevel.price.toFixed(p)} is too close \u2014 there is no room for a 1:2 reward. Wait for a breakout or a better entry instead of trading into the wall.`;
+  } else if (riskBrake) {
+    plainBn = `\u099F\u09BE\u09A8\u09BE ${lossStreak}\u099F\u09BF \u099F\u09CD\u09B0\u09C7\u09A1 \u09B2\u09B8 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7 \u2014 \u098F\u0996\u09A8 \u09A8\u09A4\u09C1\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09BE \u0995\u09B0\u09C7 \u09AC\u09BF\u09B0\u09A4\u09BF \u09A8\u09BF\u09A8\u0964 \u09AE\u09C2\u09B2\u09A7\u09A8 \u09AC\u09BE\u0981\u099A\u09BE\u09A8\u09CB\u0987 \u098F\u0996\u09A8 \u09B8\u09AC\u099A\u09C7\u09AF\u09BC\u09C7 \u099C\u09B0\u09C1\u09B0\u09BF; \u09AA\u09CD\u09B0\u09A4\u09BF\u09B6\u09CB\u09A7\u09AE\u09C2\u09B2\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09CD\u09B7\u09A4\u09BF \u0986\u09B0\u0993 \u09AC\u09BE\u09A1\u09BC\u09BE\u09AF\u09BC\u0964 \u0995\u09AF\u09BC\u09C7\u0995\u099F\u09BF \u09AD\u09BE\u09B2\u09CB \u09B8\u09C7\u099F\u0986\u09AA\u09C7 \u099B\u09CB\u099F \u09AA\u099C\u09BF\u09B6\u09A8\u09C7 \u09AB\u09BF\u09B0\u09C7 \u0986\u09B8\u09C1\u09A8\u0964`;
+    plainEn = `${lossStreak} trades in a row have lost \u2014 pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.`;
   }
   const score = Math.max(0, Math.min(100, Math.round(50 + net / 10 * 50)));
   const topFactors = (side) => factors.filter((f2) => f2.side === side).sort((x, y) => y.weight - x.weight);
@@ -2401,6 +2416,14 @@ function saveHistory() {
 }
 function pushHistory(a) {
   const actionable = a.suggestion.signal !== "NEUTRAL";
+  if (actionable) {
+    const tfMs = TIMEFRAMES[a.timeframe]?.ms ?? 36e5;
+    const cooldown = Math.max(tfMs, 10 * 6e4);
+    const prev = history.find((h) => h.assetId === a.asset.id && h.timeframe === a.timeframe);
+    if (prev && prev.signal === a.suggestion.signal && prev.outcome === "PENDING" && a.at - prev.at < cooldown) {
+      return;
+    }
+  }
   history.unshift({
     id: a.id,
     at: a.at,
@@ -2475,6 +2498,15 @@ function outcomeR(h) {
   if (h.outcome === "TP2") return 0.5 * rr1 + 0.5 * rr2;
   return null;
 }
+function currentLossStreak() {
+  let n = 0;
+  for (const h of history) {
+    if (h.signal !== "BUY" && h.signal !== "SELL") continue;
+    if (h.outcome === "TP1" || h.outcome === "TP2") break;
+    if (h.outcome === "SL") n += 1;
+  }
+  return n;
+}
 function performanceStats() {
   const actionable = history.filter((h) => h.signal === "BUY" || h.signal === "SELL");
   const wins = actionable.filter((h) => h.outcome === "TP1" || h.outcome === "TP2").length;
@@ -2508,6 +2540,18 @@ function performanceStats() {
     const l = subset.filter((h) => h.outcome === "SL").length;
     return { tier, decided: w + l, wins: w, winRate: w + l > 0 ? Math.round(w / (w + l) * 100) : null };
   });
+  const byAssetMap = /* @__PURE__ */ new Map();
+  for (const h of actionable) {
+    if (h.outcome !== "TP1" && h.outcome !== "TP2" && h.outcome !== "SL") continue;
+    const rec = byAssetMap.get(h.symbol) ?? { symbol: h.symbol, wins: 0, losses: 0 };
+    if (h.outcome === "SL") rec.losses += 1;
+    else rec.wins += 1;
+    byAssetMap.set(h.symbol, rec);
+  }
+  const byAsset = [...byAssetMap.values()].map((r) => {
+    const d = r.wins + r.losses;
+    return { symbol: r.symbol, decided: d, wins: r.wins, winRate: d > 0 ? Math.round(r.wins / d * 100) : null };
+  }).sort((x, y) => y.decided - x.decided || (y.winRate ?? 0) - (x.winRate ?? 0));
   return {
     totalSignals: actionable.length,
     wins,
@@ -2522,6 +2566,7 @@ function performanceStats() {
     streak,
     equityCurve,
     byConfidence,
+    byAsset,
     note: "R-multiples follow the management plan (SL = \u22121R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source the signal used (simulated data produces simulated outcomes). Educational only."
   };
 }
@@ -2567,7 +2612,7 @@ async function runAnalysis(asset, tfKey) {
   const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
   const ctx = buildContext(asset, tfKey, Date.now(), events, fng);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
-  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey);
+  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey, learning, currentLossStreak());
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
   if (engine === "gemini") {
     suggestion.factors.unshift({

@@ -284,6 +284,13 @@ export interface ConfidenceTierStat {
   winRate: number | null;
 }
 
+export interface AssetStat {
+  symbol: string;
+  decided: number;
+  wins: number;
+  winRate: number | null;
+}
+
 export interface PerformanceStats {
   totalSignals: number;
   wins: number;
@@ -298,6 +305,7 @@ export interface PerformanceStats {
   streak: { type: 'WIN' | 'LOSS'; count: number } | null;
   equityCurve: number[];
   byConfidence: ConfidenceTierStat[];
+  byAsset?: AssetStat[];
   note: string;
 }
 

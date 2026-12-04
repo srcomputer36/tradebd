@@ -643,7 +643,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     $fng = $asset['category'] === 'crypto' ? tb_get_fear_greed($cacheFile) : null;
     $ctx = tb_build_context($asset, $tfKey, tb_now_ms(), $events, $fng, $cacheFile);
     $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
-    $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx, $tfKey, $learning);
+    $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx, $tfKey, $learning, tb_current_loss_streak($history));
     $geminiKey = tb_env('GEMINI_API_KEY');
     $cache = &tb_cache($cacheFile);
     $reviewKey = $asset['id'] . '|' . $tfKey . '|' . $fallback['signal'] . '|' . $fallback['confidence'];

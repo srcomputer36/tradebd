@@ -1067,7 +1067,7 @@ function tb_build_setup_checks($snap, $dir) {
     return $checks;
 }
 
-function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null, $learn = null) {
+function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null, $learn = null, $lossStreak = 0) {
     if ($learn === null) $learn = tb_learning_empty();
     $price = $snap['price'];
     $rsi = $snap['rsi'];
@@ -1392,6 +1392,20 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null,
         }
     }
 
+    // Drawdown circuit breaker: consecutive real losses → reduce risk / stand aside.
+    $riskBrake = false;
+    if ($signal !== 'NEUTRAL' && $lossStreak >= 3) {
+        if ($lossStreak >= 5) {
+            $signal = 'NEUTRAL';
+            $confidence = 'low';
+            $riskBrake = true;
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Risk brake: ' . $lossStreak . ' consecutive losses — standing aside to protect capital (avoid revenge trading)', 'labelBn' => 'ঝুঁকি ব্রেক: টানা ' . $lossStreak . 'টি লস — মূলধন বাঁচাতে এখন বিরত থাকা হচ্ছে (প্রতিশোধমূলক ট্রেড এড়ান)']);
+        } else {
+            if ($confidence === 'high') $confidence = 'medium';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Risk brake: ' . $lossStreak . ' consecutive losses — confidence reduced; cut your position size', 'labelBn' => 'ঝুঁকি ব্রেক: টানা ' . $lossStreak . 'টি লস — আস্থা কমানো হলো; পজিশন সাইজ ছোট করুন']);
+        }
+    }
+
     // Regime-adaptive stop distance and reward targets.
     $slMult = $regime === 'VOLATILE' ? 2.0 : ($regime === 'RANGING' ? 1.2 : 1.5);
     // Minimum 1:2 reward:risk on the first target (user risk-management rule).
@@ -1461,6 +1475,9 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null,
         $lvEn = $blockedLevel['side'] === 'BUY' ? 'resistance' : 'support';
         $plainBn = $asset['symbol'] . '-এ ' . ($blockedLevel['side'] === 'BUY' ? 'কেনার' : 'বেচার') . ' ভোট থাকলেও ' . $lvBn . ' ' . tb_fixed($blockedLevel['price'], $p) . ' খুব কাছে — ১:২ লাভের পর্যাপ্ত জায়গা নেই। দেয়ালের মুখে ট্রেড না করে ব্রেকআউট বা ভালো এন্ট্রির জন্য অপেক্ষা করুন।';
         $plainEn = 'Votes lean ' . $blockedLevel['side'] . ' on ' . $asset['symbol'] . ', but ' . $lvEn . ' ' . tb_fixed($blockedLevel['price'], $p) . ' is too close — there is no room for a 1:2 reward. Wait for a breakout or a better entry instead of trading into the wall.';
+    } elseif ($riskBrake) {
+        $plainBn = 'টানা ' . $lossStreak . 'টি ট্রেড লস হয়েছে — এখন নতুন ট্রেড না করে বিরতি নিন। মূলধন বাঁচানোই এখন সবচেয়ে জরুরি; প্রতিশোধমূলক ট্রেড ক্ষতি আরও বাড়ায়। কয়েকটি ভালো সেটআপে ছোট পজিশনে ফিরে আসুন।';
+        $plainEn = $lossStreak . ' trades in a row have lost — pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.';
     }
 
     $score = max(0, min(100, (int) round(50 + ($net / 10) * 50)));
@@ -1922,6 +1939,21 @@ function tb_evaluate_outcomes(&$history, $assetId, $tfKey, $candles, $tfMs, $now
 
 function tb_push_history(&$history, $a) {
     $actionable = $a['suggestion']['signal'] !== 'NEUTRAL';
+    // Signal cooldown: keep only the first emission of a still-open signal
+    // within one candle (min 10 min) per asset+tf+direction — no duplicates.
+    if ($actionable) {
+        $tfs = tb_timeframes();
+        $tfMs = isset($tfs[$a['timeframe']]['ms']) ? $tfs[$a['timeframe']]['ms'] : 3600000;
+        $cooldown = max($tfMs, 600000);
+        foreach ($history as $h) {
+            if ($h['assetId'] === $a['asset']['id'] && $h['timeframe'] === $a['timeframe']) {
+                if ($h['signal'] === $a['suggestion']['signal'] && isset($h['outcome']) && $h['outcome'] === 'PENDING' && ($a['at'] - $h['at']) < $cooldown) {
+                    return;
+                }
+                break;
+            }
+        }
+    }
     $entry = [
         'id' => $a['id'],
         'at' => $a['at'],
@@ -1963,6 +1995,18 @@ function tb_outcome_r($h) {
     if ($outcome === 'TP1') return 0.5 * $rr1;
     if ($outcome === 'TP2') return 0.5 * $rr1 + 0.5 * $rr2;
     return null;
+}
+
+/** Consecutive real losses from the most recent decided signals (newest first). */
+function tb_current_loss_streak($history) {
+    $n = 0;
+    foreach ($history as $h) {
+        if ($h['signal'] !== 'BUY' && $h['signal'] !== 'SELL') continue;
+        $o = isset($h['outcome']) ? $h['outcome'] : null;
+        if ($o === 'TP1' || $o === 'TP2') break;
+        if ($o === 'SL') $n++;
+    }
+    return $n;
 }
 
 function tb_performance_stats($history) {
@@ -2011,6 +2055,22 @@ function tb_performance_stats($history) {
         }
         $byConfidence[] = ['tier' => $tier, 'decided' => $w + $l, 'wins' => $w, 'winRate' => $w + $l > 0 ? (int) round(($w / ($w + $l)) * 100) : null];
     }
+    // Per-pair scorecard (decided signals only).
+    $byAssetMap = [];
+    foreach ($actionable as $h) {
+        $o = $outcomeOf($h);
+        if ($o !== 'TP1' && $o !== 'TP2' && $o !== 'SL') continue;
+        $sym = $h['symbol'];
+        if (!isset($byAssetMap[$sym])) $byAssetMap[$sym] = ['symbol' => $sym, 'wins' => 0, 'losses' => 0];
+        if ($o === 'SL') $byAssetMap[$sym]['losses']++;
+        else $byAssetMap[$sym]['wins']++;
+    }
+    $byAsset = [];
+    foreach ($byAssetMap as $r) {
+        $d = $r['wins'] + $r['losses'];
+        $byAsset[] = ['symbol' => $r['symbol'], 'decided' => $d, 'wins' => $r['wins'], 'winRate' => $d > 0 ? (int) round(($r['wins'] / $d) * 100) : null];
+    }
+    tb_usort_stable($byAsset, function ($x, $y) { return ($y['decided'] <=> $x['decided']) ?: (($y['winRate'] ?? 0) <=> ($x['winRate'] ?? 0)); });
     return [
         'totalSignals' => count($actionable),
         'wins' => $wins,
@@ -2025,6 +2085,7 @@ function tb_performance_stats($history) {
         'streak' => $streak,
         'equityCurve' => $equityCurve,
         'byConfidence' => $byConfidence,
+        'byAsset' => $byAsset,
         'note' => 'R-multiples follow the management plan (SL = −1R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source the signal used (simulated data produces simulated outcomes). Educational only.',
     ];
 }

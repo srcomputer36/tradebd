@@ -1262,7 +1262,7 @@ function buildSetupChecks(snap: IndicatorSnapshot, dir: 'BUY' | 'SELL'): SetupCh
   return checks;
 }
 
-function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[], ctx: AnalysisContext | null = null, tfKey: string | null = null, learn: LearningStore = learning): TradeSuggestion {
+function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[], ctx: AnalysisContext | null = null, tfKey: string | null = null, learn: LearningStore = learning, lossStreak = 0): TradeSuggestion {
   const { price, rsi, macdHist, macdHistPrev, ema20, ema50, ema200, atr, bbUpper, bbLower, levels, adx, plusDI, minusDI, volumeRatio, pattern, htf, regime, session, fib, stochK, stochD, divergence, donchian, pivots, supertrend, vwap, trend } = snap;
   const a = atr && atr > 0 ? atr : price * 0.004;
   const p = asset.precision;
@@ -1582,6 +1582,21 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     }
   }
 
+  // Drawdown circuit breaker: consecutive real losses → reduce risk / stand
+  // aside. Protects capital and prevents revenge trading after a losing run.
+  let riskBrake = false;
+  if (signal !== 'NEUTRAL' && lossStreak >= 3) {
+    if (lossStreak >= 5) {
+      signal = 'NEUTRAL';
+      confidence = 'low';
+      riskBrake = true;
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `Risk brake: ${lossStreak} consecutive losses — standing aside to protect capital (avoid revenge trading)`, labelBn: `ঝুঁকি ব্রেক: টানা ${lossStreak}টি লস — মূলধন বাঁচাতে এখন বিরত থাকা হচ্ছে (প্রতিশোধমূলক ট্রেড এড়ান)` });
+    } else {
+      if (confidence === 'high') confidence = 'medium';
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: `Risk brake: ${lossStreak} consecutive losses — confidence reduced; cut your position size`, labelBn: `ঝুঁকি ব্রেক: টানা ${lossStreak}টি লস — আস্থা কমানো হলো; পজিশন সাইজ ছোট করুন` });
+    }
+  }
+
   // Regime-adaptive stop distance and reward targets.
   const slMult = regime === 'VOLATILE' ? 2.0 : regime === 'RANGING' ? 1.2 : 1.5;
   // Minimum 1:2 reward:risk on the first target (user risk-management rule).
@@ -1659,6 +1674,9 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     const lvEn = blockedLevel.side === 'BUY' ? 'resistance' : 'support';
     plainBn = `${asset.symbol}-এ ${blockedLevel.side === 'BUY' ? 'কেনার' : 'বেচার'} ভোট থাকলেও ${lvBn} ${blockedLevel.price.toFixed(p)} খুব কাছে — ১:২ লাভের পর্যাপ্ত জায়গা নেই। দেয়ালের মুখে ট্রেড না করে ব্রেকআউট বা ভালো এন্ট্রির জন্য অপেক্ষা করুন।`;
     plainEn = `Votes lean ${blockedLevel.side} on ${asset.symbol}, but ${lvEn} ${blockedLevel.price.toFixed(p)} is too close — there is no room for a 1:2 reward. Wait for a breakout or a better entry instead of trading into the wall.`;
+  } else if (riskBrake) {
+    plainBn = `টানা ${lossStreak}টি ট্রেড লস হয়েছে — এখন নতুন ট্রেড না করে বিরতি নিন। মূলধন বাঁচানোই এখন সবচেয়ে জরুরি; প্রতিশোধমূলক ট্রেড ক্ষতি আরও বাড়ায়। কয়েকটি ভালো সেটআপে ছোট পজিশনে ফিরে আসুন।`;
+    plainEn = `${lossStreak} trades in a row have lost — pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.`;
   }
 
   const score = Math.max(0, Math.min(100, Math.round(50 + (net / 10) * 50)));
@@ -2276,6 +2294,18 @@ function saveHistory() {
 
 function pushHistory(a: FullAnalysis) {
   const actionable = a.suggestion.signal !== 'NEUTRAL';
+  // Signal cooldown: a live page re-emits the same signal every refresh. Keep
+  // only the FIRST emission of a still-open signal within one candle (min 10
+  // min) for the same asset+tf+direction, so each independent setup is logged
+  // and learned exactly once instead of flooding history with duplicates.
+  if (actionable) {
+    const tfMs = TIMEFRAMES[a.timeframe]?.ms ?? 3_600_000;
+    const cooldown = Math.max(tfMs, 10 * 60_000);
+    const prev = history.find((h) => h.assetId === a.asset.id && h.timeframe === a.timeframe);
+    if (prev && prev.signal === a.suggestion.signal && prev.outcome === 'PENDING' && a.at - prev.at < cooldown) {
+      return;
+    }
+  }
   history.unshift({
     id: a.id,
     at: a.at,
@@ -2366,6 +2396,19 @@ function outcomeR(h: HistoryEntry): number | null {
   return null;
 }
 
+/** Consecutive real losses from the most recent decided signals (newest first).
+ *  Pending/expired signals are skipped; a win breaks the streak. Used by the
+ *  drawdown circuit breaker to stand aside after a losing run. */
+function currentLossStreak(): number {
+  let n = 0;
+  for (const h of history) {
+    if (h.signal !== 'BUY' && h.signal !== 'SELL') continue;
+    if (h.outcome === 'TP1' || h.outcome === 'TP2') break;
+    if (h.outcome === 'SL') n += 1;
+  }
+  return n;
+}
+
 function performanceStats() {
   const actionable = history.filter((h) => h.signal === 'BUY' || h.signal === 'SELL');
   const wins = actionable.filter((h) => h.outcome === 'TP1' || h.outcome === 'TP2').length;
@@ -2411,6 +2454,22 @@ function performanceStats() {
     return { tier, decided: w + l, wins: w, winRate: w + l > 0 ? Math.round((w / (w + l)) * 100) : null };
   });
 
+  // Per-pair scorecard: which symbols actually make money (decided signals only).
+  const byAssetMap = new Map<string, { symbol: string; wins: number; losses: number }>();
+  for (const h of actionable) {
+    if (h.outcome !== 'TP1' && h.outcome !== 'TP2' && h.outcome !== 'SL') continue;
+    const rec = byAssetMap.get(h.symbol) ?? { symbol: h.symbol, wins: 0, losses: 0 };
+    if (h.outcome === 'SL') rec.losses += 1;
+    else rec.wins += 1;
+    byAssetMap.set(h.symbol, rec);
+  }
+  const byAsset = [...byAssetMap.values()]
+    .map((r) => {
+      const d = r.wins + r.losses;
+      return { symbol: r.symbol, decided: d, wins: r.wins, winRate: d > 0 ? Math.round((r.wins / d) * 100) : null };
+    })
+    .sort((x, y) => y.decided - x.decided || (y.winRate ?? 0) - (x.winRate ?? 0));
+
   return {
     totalSignals: actionable.length,
     wins,
@@ -2425,6 +2484,7 @@ function performanceStats() {
     streak,
     equityCurve,
     byConfidence,
+    byAsset,
     note: 'R-multiples follow the management plan (SL = −1R; TP1 = half at TP1 + half break-even; TP2 = half at TP1 + half at TP2). Outcomes are tracked on the same data source the signal used (simulated data produces simulated outcomes). Educational only.',
   };
 }
@@ -2479,7 +2539,7 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
   const dataQuality = assessDataQuality(allCandles, tfMs, asset.category, Date.now());
   const ctx = buildContext(asset, tfKey, Date.now(), events, fng);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
-  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey);
+  const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey, learning, currentLossStreak());
   const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
   if (engine === 'gemini') {
     suggestion.factors.unshift({
