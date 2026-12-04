@@ -209,6 +209,32 @@ export interface AnalysisSeries {
   minusDI: (number | null)[];
 }
 
+/** Exness instrument specification (symbols, contract, lot math inputs). */
+export interface ExnessInfo {
+  symbolStandard: string;
+  symbolCent: string | null;
+  symbolPro: string;
+  contractSize: number;
+  pipSize: number;
+  minLot: number;
+  lotStep: number;
+  pipValueUsd: number | null;
+  quoteToUsd: number | null;
+  maxLotDay: number;
+  maxLotNight: number;
+  centNote: boolean;
+}
+
+/** Exness trading-session state for the instrument (server = UTC+0). */
+export interface ExnessSessionState {
+  state: 'OPEN' | 'ROLLOVER' | 'DAILY_BREAK' | 'CLOSED';
+  summer: boolean;
+  noteEn: string;
+  noteBn: string;
+}
+
+export type ExnessAccount = 'standard' | 'cent' | 'pro';
+
 export interface FullAnalysis {
   id: string;
   at: number;
@@ -225,6 +251,7 @@ export interface FullAnalysis {
   nextCandleAt: number;
   fundamental: FundamentalInfo;
   sentiment: SentimentInfo;
+  exness?: { info: ExnessInfo; session: ExnessSessionState };
 }
 
 export interface ScanItem {

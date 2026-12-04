@@ -717,6 +717,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
         'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
         'fundamental' => $ctx['fundamental'],
         'sentiment' => $ctx['sentiment'],
+        'exness' => ['info' => tb_exness_info($asset, $tfKey, $snapshot['price'], $cacheFile), 'session' => $ctx['exness']],
     ];
     if (isset($fetch['note'])) $analysis['dataNote'] = $fetch['note'];
 
@@ -909,6 +910,24 @@ if ($route === '/assets' && $method === 'GET') {
 }
 
 /* ---------------- data: analyze ---------------- */
+// Exness instrument spec + session + optional risk-based lot calculation.
+if ($route === '/exness/spec' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $asset = $resolveAsset();
+    $tfKey = $resolveTf();
+    $num = function ($v) { $n = is_numeric($v) ? (float) $v : NAN; return (is_finite($n) && $n > 0) ? $n : null; };
+    $price = $num(isset($_GET['price']) ? $_GET['price'] : null);
+    if ($price === null) $price = $asset['basePrice'];
+    $info = tb_exness_info($asset, $tfKey, $price, $TB_CACHE_FILE);
+    $session = tb_exness_session($asset, tb_now_ms());
+    $balance = $num(isset($_GET['balance']) ? $_GET['balance'] : null);
+    $risk = $num(isset($_GET['risk']) ? $_GET['risk'] : null);
+    $entry = $num(isset($_GET['entry']) ? $_GET['entry'] : null);
+    $sl = $num(isset($_GET['sl']) ? $_GET['sl'] : null);
+    $lot = ($balance !== null && $risk !== null && $entry !== null && $sl !== null) ? tb_exness_lot($balance, $risk, $entry, $sl, $info) : null;
+    tb_json_out(['status' => 'success', 'spec' => ['assetId' => $asset['id'], 'info' => $info, 'session' => $session, 'lot' => $lot]]);
+}
+
 if ($route === '/analyze' && $method === 'GET') {
     tb_require_admin($TB_SESSIONS_FILE);
     $guard = tb_guard_load($TB_GUARD_FILE);

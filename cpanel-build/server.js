@@ -1076,6 +1076,133 @@ function computeCurrencyStrength(pairs) {
   for (const c of Object.keys(sums)) out[c] = sums[c] / counts[c];
   return out;
 }
+function exnessSymbol(asset, account) {
+  let base;
+  if (asset.category === "crypto") {
+    base = asset.id.split("-")[0].toUpperCase() + "USD";
+  } else {
+    base = asset.id.split("-").map((p) => p.toUpperCase()).join("");
+  }
+  if (account === "standard") return base + "m";
+  if (account === "cent") return base + "c";
+  return base;
+}
+function exnessContract(asset) {
+  if (asset.category === "crypto") {
+    return { contractSize: 1, pipSize: 0.01, maxLotDay: 200, maxLotNight: 60, cent: true };
+  }
+  if (asset.id === "xau-usd") return { contractSize: 100, pipSize: 0.01, maxLotDay: 200, maxLotNight: 20, cent: true };
+  if (asset.id === "xag-usd") return { contractSize: 5e3, pipSize: 0.01, maxLotDay: 200, maxLotNight: 20, cent: true };
+  return { contractSize: 1e5, pipSize: asset.precision >= 4 ? 1e-4 : 0.01, maxLotDay: 200, maxLotNight: 60, cent: true };
+}
+function quoteToUsdRate(asset, tfKey, price) {
+  if (asset.category === "crypto") return 1;
+  const [base, quote] = asset.id.split("-").map((x) => x.toUpperCase());
+  if (quote === "USD") return 1;
+  if (base === "USD") return price > 0 ? 1 / price : null;
+  const direct = ANALYSIS_ASSETS.find((a) => a.id === `${quote.toLowerCase()}-usd`);
+  if (direct) {
+    const c = cachedCandlesOnly(direct, tfKey);
+    if (c && c.length) return c[c.length - 1].close;
+    return direct.basePrice;
+  }
+  const inverse = ANALYSIS_ASSETS.find((a) => a.id === `usd-${quote.toLowerCase()}`);
+  if (inverse) {
+    const c = cachedCandlesOnly(inverse, tfKey);
+    const p = c && c.length ? c[c.length - 1].close : inverse.basePrice;
+    return p > 0 ? 1 / p : null;
+  }
+  return null;
+}
+function exnessInfo(asset, tfKey, price) {
+  const spec = exnessContract(asset);
+  const q = quoteToUsdRate(asset, tfKey, price);
+  const pipValueUsd = q != null ? Number((spec.pipSize * spec.contractSize * q).toFixed(4)) : null;
+  return {
+    symbolStandard: exnessSymbol(asset, "standard"),
+    symbolCent: spec.cent ? exnessSymbol(asset, "cent") : null,
+    symbolPro: exnessSymbol(asset, "pro"),
+    contractSize: spec.contractSize,
+    pipSize: spec.pipSize,
+    minLot: 0.01,
+    lotStep: 0.01,
+    pipValueUsd,
+    quoteToUsd: q != null ? Number(q.toFixed(6)) : null,
+    maxLotDay: spec.maxLotDay,
+    maxLotNight: spec.maxLotNight,
+    centNote: spec.cent
+  };
+}
+function exnessLotSuggestion(balanceUsd, riskPct, entry, stopLoss, info) {
+  if (!(balanceUsd > 0) || !(riskPct > 0) || !(entry > 0) || !(stopLoss > 0) || info.quoteToUsd == null) return null;
+  const dist = Math.abs(entry - stopLoss);
+  if (dist <= 0) return null;
+  const usdPerLot = dist * info.contractSize * info.quoteToUsd;
+  if (usdPerLot <= 0) return null;
+  const riskUsd = balanceUsd * riskPct / 100;
+  let lots = Math.floor(riskUsd / usdPerLot / info.lotStep + 1e-9) * info.lotStep;
+  lots = Number(lots.toFixed(2));
+  const cappedByNight = lots > info.maxLotNight;
+  if (lots < info.minLot) lots = 0;
+  return { lots, riskUsd: Number(riskUsd.toFixed(2)), usdPerLot: Number(usdPerLot.toFixed(2)), cappedByNight };
+}
+function exnessIsSummer(now) {
+  const d = new Date(now);
+  const y = d.getUTCFullYear();
+  const nthSunday = (month, n) => {
+    const first = new Date(Date.UTC(y, month, 1));
+    const offset = (7 - first.getUTCDay()) % 7;
+    return Date.UTC(y, month, 1 + offset + (n - 1) * 7);
+  };
+  const start2 = nthSunday(2, 2);
+  const end = nthSunday(10, 1);
+  return now >= start2 && now < end;
+}
+function exnessSession(asset, now) {
+  const summer = exnessIsSummer(now);
+  if (asset.category === "crypto") {
+    return { state: "OPEN", summer, noteEn: "Exness crypto CFDs trade 24/7.", noteBn: "Exness \u0995\u09CD\u09B0\u09BF\u09AA\u09CD\u099F\u09CB CFD \u09E8\u09EA/\u09ED \u0996\u09CB\u09B2\u09BE \u09A5\u09BE\u0995\u09C7\u0964" };
+  }
+  const d = new Date(now);
+  const day = d.getUTCDay();
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  const isMetal = asset.id === "xau-usd" || asset.id === "xag-usd";
+  const friClose = summer ? 20 * 60 + 59 : 21 * 60 + 59;
+  const sunOpen = summer ? 21 * 60 + 5 : 22 * 60 + 5;
+  const metalFriClose = summer ? 20 * 60 + 58 : 21 * 60 + 58;
+  const metalSunOpen = summer ? 22 * 60 + 1 : 23 * 60 + 1;
+  const weeklyClosed = day === 6 || day === 5 && mins >= (isMetal ? metalFriClose : friClose) || day === 0 && mins < (isMetal ? metalSunOpen : sunOpen);
+  if (weeklyClosed) {
+    return {
+      state: "CLOSED",
+      summer,
+      noteEn: "Exness market closed for the weekend \u2014 no new trades until Sunday reopen (UTC).",
+      noteBn: "Exness \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099B\u09C1\u099F\u09BF\u09A4\u09C7 \u09AC\u09A8\u09CD\u09A7 \u2014 \u09B0\u09AC\u09BF\u09AC\u09BE\u09B0 \u09B0\u09BF\u0993\u09AA\u09C7\u09A8 (UTC) \u09AA\u09B0\u09CD\u09AF\u09A8\u09CD\u09A4 \u09A8\u09A4\u09C1\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964"
+    };
+  }
+  if (isMetal) {
+    const breakStart = summer ? 20 * 60 + 58 : 21 * 60 + 58;
+    const breakEnd = summer ? 22 * 60 + 1 : 23 * 60 + 1;
+    if (mins >= breakStart && mins < breakEnd) {
+      return {
+        state: "DAILY_BREAK",
+        summer,
+        noteEn: "Gold/silver daily break on Exness \u2014 trading paused ~1 hour; wait for reopen.",
+        noteBn: "Exness-\u098F \u09B8\u09CB\u09A8\u09BE/\u09B0\u09C2\u09AA\u09BE\u09B0 \u09A6\u09C8\u09A8\u09BF\u0995 \u09AC\u09BF\u09B0\u09A4\u09BF \u2014 \u09AA\u09CD\u09B0\u09BE\u09AF\u09BC \u09E7 \u0998\u09A3\u09CD\u099F\u09BE \u099F\u09CD\u09B0\u09C7\u09A1 \u09AC\u09A8\u09CD\u09A7; \u09B0\u09BF\u0993\u09AA\u09C7\u09A8\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964"
+      };
+    }
+  }
+  const rollStart = summer ? 21 * 60 : 22 * 60;
+  if (mins >= rollStart && mins < rollStart + 60) {
+    return {
+      state: "ROLLOVER",
+      summer,
+      noteEn: "Exness rollover window \u2014 spreads widen and liquidity thins; avoid new entries.",
+      noteBn: "Exness \u09B0\u09CB\u09B2\u0993\u09AD\u09BE\u09B0 \u0989\u0987\u09A8\u09CD\u09A1\u09CB \u2014 \u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09AC\u09BE\u09A1\u09BC\u09C7 \u0993 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u0995\u09AE\u09C7; \u09A8\u09A4\u09C1\u09A8 \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u098F\u09A1\u09BC\u09BF\u09AF\u09BC\u09C7 \u099A\u09B2\u09C1\u09A8\u0964"
+    };
+  }
+  return { state: "OPEN", summer, noteEn: "Exness market open.", noteBn: "Exness \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u0996\u09CB\u09B2\u09BE\u0964" };
+}
 function buildContext(asset, tfKey, now, events, fng) {
   const currencies = assetCurrencies(asset);
   const nb = newsBlackout(currencies, now, events);
@@ -1104,7 +1231,8 @@ function buildContext(asset, tfKey, now, events, fng) {
   }
   return {
     fundamental: { newsBlackout: nb, currencyStrength: strength },
-    sentiment: { fearGreed: asset.category === "crypto" ? fng : null, risk }
+    sentiment: { fearGreed: asset.category === "crypto" ? fng : null, risk },
+    exness: exnessSession(asset, now)
   };
 }
 var calendarCache = null;
@@ -1837,6 +1965,19 @@ function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, lea
     confidence = "low";
     factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "High-impact news window \u2014 standing aside until volatility settles", labelBn: "\u09AC\u09A1\u09BC \u0996\u09AC\u09B0\u09C7\u09B0 \u0989\u0987\u09A8\u09CD\u09A1\u09CB \u2014 \u0985\u09B8\u09CD\u09A5\u09BF\u09B0\u09A4\u09BE \u0995\u09AE\u09B2\u09C7 \u09A4\u09AC\u09C7\u0987 \u099F\u09CD\u09B0\u09C7\u09A1, \u098F\u0996\u09A8 \u09AC\u09BF\u09B0\u09A4 \u09A5\u09BE\u0995\u09BE \u09B9\u099A\u09CD\u099B\u09C7" });
   }
+  let exnessBreak = false;
+  const exSession = ctx?.exness ?? null;
+  if (exSession && signal !== "NEUTRAL") {
+    if (exSession.state === "CLOSED" || exSession.state === "DAILY_BREAK") {
+      signal = "NEUTRAL";
+      confidence = "low";
+      exnessBreak = true;
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: exSession.state === "DAILY_BREAK" ? "Exness daily break \u2014 trading paused for this instrument" : "Exness weekend closure \u2014 market closed", labelBn: exSession.state === "DAILY_BREAK" ? "Exness \u09A6\u09C8\u09A8\u09BF\u0995 \u09AC\u09BF\u09B0\u09A4\u09BF \u2014 \u098F\u0987 \u0987\u09A8\u09B8\u09CD\u099F\u09CD\u09B0\u09C1\u09AE\u09C7\u09A8\u09CD\u099F\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u0996\u09A8 \u09AC\u09A8\u09CD\u09A7" : "Exness \u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099B\u09C1\u099F\u09BF \u2014 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09AC\u09A8\u09CD\u09A7" });
+    } else if (exSession.state === "ROLLOVER") {
+      if (confidence === "high") confidence = "medium";
+      factors.unshift({ side: "NEUTRAL", weight: 0, labelEn: "Exness rollover \u2014 spreads widen around 21:00/22:00 UTC; confidence reduced", labelBn: "Exness \u09B0\u09CB\u09B2\u0993\u09AD\u09BE\u09B0 \u2014 \u09E8\u09E7:\u09E6\u09E6/\u09E8\u09E8:\u09E6\u09E6 UTC-\u098F\u09B0 \u0995\u09BE\u099B\u09C7 \u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09AC\u09BE\u09A1\u09BC\u09C7; \u0986\u09B8\u09CD\u09A5\u09BE \u0995\u09AE\u09BE\u09A8\u09CB \u09B9\u09B2\u09CB" });
+    }
+  }
   const checkDir = signal !== "NEUTRAL" ? signal : net >= 0 ? "BUY" : "SELL";
   const checks = buildSetupChecks(snap, checkDir);
   const okCount = checks.filter((c) => c.ok).length;
@@ -1954,6 +2095,14 @@ function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, lea
   } else if (riskBrake) {
     plainBn = `\u099F\u09BE\u09A8\u09BE ${lossStreak}\u099F\u09BF \u099F\u09CD\u09B0\u09C7\u09A1 \u09B2\u09B8 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7 \u2014 \u098F\u0996\u09A8 \u09A8\u09A4\u09C1\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09BE \u0995\u09B0\u09C7 \u09AC\u09BF\u09B0\u09A4\u09BF \u09A8\u09BF\u09A8\u0964 \u09AE\u09C2\u09B2\u09A7\u09A8 \u09AC\u09BE\u0981\u099A\u09BE\u09A8\u09CB\u0987 \u098F\u0996\u09A8 \u09B8\u09AC\u099A\u09C7\u09AF\u09BC\u09C7 \u099C\u09B0\u09C1\u09B0\u09BF; \u09AA\u09CD\u09B0\u09A4\u09BF\u09B6\u09CB\u09A7\u09AE\u09C2\u09B2\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09CD\u09B7\u09A4\u09BF \u0986\u09B0\u0993 \u09AC\u09BE\u09A1\u09BC\u09BE\u09AF\u09BC\u0964 \u0995\u09AF\u09BC\u09C7\u0995\u099F\u09BF \u09AD\u09BE\u09B2\u09CB \u09B8\u09C7\u099F\u0986\u09AA\u09C7 \u099B\u09CB\u099F \u09AA\u099C\u09BF\u09B6\u09A8\u09C7 \u09AB\u09BF\u09B0\u09C7 \u0986\u09B8\u09C1\u09A8\u0964`;
     plainEn = `${lossStreak} trades in a row have lost \u2014 pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.`;
+  } else if (exnessBreak) {
+    if (exSession?.state === "DAILY_BREAK") {
+      plainBn = `${asset.symbol}-\u098F \u098F\u0996\u09A8 Exness \u09A6\u09C8\u09A8\u09BF\u0995 \u09AC\u09BF\u09B0\u09A4\u09BF \u099A\u09B2\u099B\u09C7 (\u09AA\u09CD\u09B0\u09BE\u09AF\u09BC \u09E7 \u0998\u09A3\u09CD\u099F\u09BE) \u2014 \u098F\u0987 \u09B8\u09AE\u09AF\u09BC\u09C7 \u0985\u09B0\u09CD\u09A1\u09BE\u09B0 \u09A8\u09C7\u0993\u09AF\u09BC\u09BE \u09B9\u09AF\u09BC \u09A8\u09BE\u0964 \u09AC\u09BF\u09B0\u09A4\u09BF \u09B6\u09C7\u09B7\u09C7 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u0996\u09C1\u09B2\u09B2\u09C7 \u09A4\u09BE\u099C\u09BE \u09A6\u09BE\u09AE\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A6\u09C7\u0996\u09C1\u09A8\u0964`;
+      plainEn = `${asset.symbol} is in the Exness daily break (~1 hour) \u2014 orders are not accepted now. Check the signal on fresh prices after the market reopens.`;
+    } else {
+      plainBn = `${asset.symbol} \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u098F\u0996\u09A8 Exness-\u098F \u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099B\u09C1\u099F\u09BF\u09A4\u09C7 \u09AC\u09A8\u09CD\u09A7\u0964 \u09B0\u09AC\u09BF\u09AC\u09BE\u09B0 \u09B0\u09BF\u0993\u09AA\u09C7\u09A8\u09C7\u09B0 \u09AA\u09B0 \u09A4\u09BE\u099C\u09BE \u09A1\u09C7\u099F\u09BE\u09AF\u09BC \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A6\u09C7\u0996\u09C1\u09A8 \u2014 \u099B\u09C1\u099F\u09BF\u09B0 \u09B6\u09C7\u09B7\u09C7 \u09A6\u09BE\u09AE \u0997\u09CD\u09AF\u09BE\u09AA \u0995\u09B0\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7\u0964`;
+      plainEn = `${asset.symbol} is closed for the weekend on Exness. Check the signal on fresh data after the Sunday reopen \u2014 prices can gap at the reopen.`;
+    }
   }
   const score = Math.max(0, Math.min(100, Math.round(50 + net / 10 * 50)));
   const topFactors = (side) => factors.filter((f2) => f2.side === side).sort((x, y) => y.weight - x.weight);
@@ -2661,7 +2810,8 @@ async function runAnalysis(asset, tfKey) {
     mtf,
     nextCandleAt,
     fundamental: ctx.fundamental,
-    sentiment: ctx.sentiment
+    sentiment: ctx.sentiment,
+    exness: { info: exnessInfo(asset, tfKey, snapshot.price), session: ctx.exness }
   };
   pushHistory(analysis);
   return analysis;
@@ -2747,6 +2897,25 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
       // TWELVE_DATA_API_KEY is an optional quality upgrade, not a requirement.
       forexLiveEnabled: true
     });
+  });
+  app2.get("/api/analysis/exness/spec", requireAnalysisAdmin, (req, res) => {
+    const asset = resolveAsset(req, res);
+    if (!asset) return;
+    const tf = resolveTf(req, res);
+    if (!tf) return;
+    const num = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const price = num(req.query.price) ?? asset.basePrice;
+    const info = exnessInfo(asset, tf, price);
+    const session = exnessSession(asset, Date.now());
+    const balance = num(req.query.balance);
+    const risk = num(req.query.risk);
+    const entry = num(req.query.entry);
+    const sl = num(req.query.sl);
+    const lot = balance != null && risk != null && entry != null && sl != null ? exnessLotSuggestion(balance, risk, entry, sl, info) : null;
+    res.json({ status: "success", spec: { assetId: asset.id, info, session, lot } });
   });
   app2.get("/api/analysis/analyze", requireAnalysisAdmin, async (req, res) => {
     if (!analyzeLimiter(req, res)) return;
