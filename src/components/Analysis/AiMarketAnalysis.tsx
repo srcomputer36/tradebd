@@ -36,6 +36,8 @@ import {
   Search,
   ShieldCheck,
   Brain,
+  Download,
+  Star,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
@@ -954,6 +956,41 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     }
   };
 
+  // Export the trade journal as CSV (opens cleanly in Google Sheets / Excel).
+  const handleExportCsv = () => {
+    const header = ['Date', 'Symbol', 'Timeframe', 'Signal', 'Confidence', 'Price', 'StopLoss', 'TP1', 'TP2', 'Outcome', 'ResultSource', 'R'];
+    const lines = [header];
+    for (const h of history) {
+      const rr1 = h.rr1 ?? h.riskReward ?? 2;
+      const rr2 = h.rr2 ?? 3;
+      const r = h.outcome === 'SL' ? -1 : h.outcome === 'TP1' ? 0.5 * rr1 : h.outcome === 'TP2' ? 0.5 * rr1 + 0.5 * rr2 : '';
+      lines.push([
+        new Date(h.at).toISOString(),
+        h.symbol,
+        h.timeframe,
+        h.signal,
+        h.confidence,
+        String(h.price),
+        h.stopLoss != null ? String(h.stopLoss) : '',
+        h.takeProfit1 != null ? String(h.takeProfit1) : '',
+        h.takeProfit2 != null ? String(h.takeProfit2) : '',
+        h.outcome ?? '',
+        h.outcomeSource === 'manual' ? 'manual' : 'auto',
+        String(r),
+      ]);
+    }
+    const csv = lines.map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tradebd-journal-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const [feedbackBusy, setFeedbackBusy] = useState<string | null>(null);
   const handleFeedback = async (id: string, result: 'WIN' | 'LOSS' | 'CLEAR') => {
     setFeedbackBusy(id);
@@ -997,6 +1034,45 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const sessMm = sessionLeft != null ? Math.floor(sessionLeft / 60) : null;
   const sessSs = sessionLeft != null ? String(sessionLeft % 60).padStart(2, '0') : null;
   const anySimulated = scanItems.some((i) => i.dataSource === 'simulated');
+
+  // Top picks: the 3 strongest actionable signals in the current scan.
+  const topPickIds = new Set(
+    scanItems
+      .filter((i) => i.signal === 'BUY' || i.signal === 'SELL')
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, 3)
+      .map((i) => i.asset.id),
+  );
+
+  // Plain-language insights distilled from what the engine has learned.
+  const learningInsights = (() => {
+    if (!learning || learning.samples === 0) return [] as { kind: 'up' | 'down' | 'pair'; text: string }[];
+    const out: { kind: 'up' | 'down' | 'pair'; text: string }[] = [];
+    const fLabel = (k: string) => {
+      const [cat, side] = k.split(':');
+      return `${LEARN_FACTOR_LABELS[cat] ?? cat} (${side})`;
+    };
+    const factors = learning.factors.filter((f) => f.n >= 8 && f.winRate != null);
+    if (factors.length > 0) {
+      const best = [...factors].sort((a, b) => (b.winRate ?? 0) - (a.winRate ?? 0))[0];
+      const worst = [...factors].sort((a, b) => (a.winRate ?? 0) - (b.winRate ?? 0))[0];
+      if ((best.winRate ?? 0) >= 60) {
+        out.push({ kind: 'up', text: isBn ? `${fLabel(best.key)} সবচেয়ে ভালো কাজ করছে — ${best.winRate}% জয় (${best.n}টি নমুনা)` : `${fLabel(best.key)} works best — ${best.winRate}% wins (${best.n} samples)` });
+      }
+      if ((worst.winRate ?? 100) <= 40 && worst.key !== best.key) {
+        out.push({ kind: 'down', text: isBn ? `${fLabel(worst.key)} দুর্বল — ${worst.winRate}% জয়; ইঞ্জিন এর ওজন কমিয়েছে` : `${fLabel(worst.key)} is weak — ${worst.winRate}% wins; the engine reduced its weight` });
+      }
+    }
+    const pairs = learning.assets.filter((a) => a.n >= 8 && a.winRate != null);
+    if (pairs.length > 0) {
+      const bestP = [...pairs].sort((a, b) => (b.winRate ?? 0) - (a.winRate ?? 0))[0];
+      if ((bestP.winRate ?? 0) >= 60) {
+        out.push({ kind: 'pair', text: isBn ? `${bestP.key.replace('|', ' · ')} পেয়ার/টাইমফ্রেমে ভালো ফল — ${bestP.winRate}% জয় (${bestP.n}টি)` : `Strong on ${bestP.key.replace('|', ' · ')} — ${bestP.winRate}% wins (${bestP.n})` });
+      }
+    }
+    return out;
+  })();
+
   const sug = detail?.suggestion;
   const snap = detail?.snapshot;
   const sStyle = signalStyles(sug?.signal || 'NEUTRAL');
@@ -1219,6 +1295,15 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                         <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 uppercase shrink-0">
                           {item.asset.category}
                         </span>
+                        {topPickIds.has(item.asset.id) && (
+                          <span
+                            className="flex items-center gap-0.5 text-[8px] font-extrabold px-1.5 py-0.5 rounded bg-[#451a03] border border-amber-500/50 text-amber-300 shrink-0"
+                            title={isBn ? 'এই স্ক্যানের সেরা ৩টি সিগন্যালের একটি (স্কোর অনুযায়ী)' : 'One of the top 3 signals in this scan (by score)'}
+                          >
+                            <Star className="w-2.5 h-2.5" />
+                            {isBn ? 'সেরা' : 'TOP'}
+                          </span>
+                        )}
                       </div>
                       <span className={`flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${st.badge}`}>
                         <st.Icon className="w-3 h-3" />
@@ -1583,6 +1668,19 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                   {isBn
                     ? 'এই মুহূর্তে পরিষ্কার সেটআপ নেই — ট্রেড না করাই ভালো সিদ্ধান্ত।'
                     : 'No clean setup right now — staying out is the better trade.'}
+                </div>
+              )}
+
+              {/* Break-even reminder once TP1 has been reached on this signal */}
+              {feedbackEntry?.outcome === 'TP1' && (
+                <div className="rounded-lg border border-[#155e75] bg-[#083344] px-3 py-2.5 text-[11px] leading-relaxed text-[#06b6d4] flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    <b>{isBn ? 'TP1 হিট হয়েছে — অর্ধেক লাভ তুলুন।' : 'TP1 hit — take half profit.'}</b>{' '}
+                    {isBn
+                      ? 'বাকি পজিশনের স্টপ-লস এন্ট্রি দামে (ব্রেক-ইভন) সরিয়ে দিন — এখন ট্রেডটি ঝুঁকিমুক্ত, TP2-এর জন্য রাখুন।'
+                      : 'Move the stop-loss on the remaining position to your entry price (break-even) — the trade is now risk-free; let it run to TP2.'}
+                  </span>
                 </div>
               )}
 
@@ -2110,6 +2208,25 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             </div>
           )}
 
+          {performance.byAsset && performance.byAsset.length > 0 && (
+            <div className="mt-3">
+              <div className="text-[9px] font-bold text-slate-400 mb-1.5 flex items-center gap-1">
+                <BarChart3 className="w-3 h-3" /> {isBn ? 'পেয়ার অনুযায়ী ফলাফল (সিদ্ধান্ত হওয়া ট্রেড)' : 'Results by pair (decided trades)'}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {performance.byAsset.slice(0, 6).map((a) => (
+                  <div key={a.symbol} className="flex items-center justify-between rounded-lg bg-slate-800/40 border border-slate-700 px-2 py-1.5">
+                    <span className="text-[10px] font-bold text-slate-200 truncate">{a.symbol}</span>
+                    <span className={`ml-1.5 shrink-0 font-mono text-[10px] font-extrabold ${(a.winRate ?? 0) >= 50 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      {a.winRate != null ? `${a.winRate}%` : '—'}
+                      <span className="text-slate-500 font-normal ml-1">{a.wins}/{a.decided}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <p className="mt-2 text-[9px] text-slate-500">
             {isBn
               ? 'R-মাল্টিপল ম্যানেজমেন্ট প্ল্যান অনুসরণ করে (SL = −1R; TP1 = অর্ধেক TP1-এ + অর্ধেক ব্রেক-ইভন; TP2 = অর্ধেক TP1-এ + অর্ধেক TP2-তে)। ফলাফল একই ডেটা সোর্সে ট্র্যাক করা হয় (সিমুলেটেড ডেটার ফলাফলও সিমুলেটেড)। শুধুমাত্র শিক্ষামূলক।'
@@ -2155,6 +2272,28 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               </div>
             </div>
           </div>
+
+          {learningInsights.length > 0 && (
+            <div className="mt-3 rounded-lg border border-[#7e22ce]/50 bg-[#170b2b] px-3 py-2.5">
+              <div className="text-[9px] font-extrabold text-[#c084fc] mb-1.5 flex items-center gap-1">
+                <Sparkles className="w-3 h-3" /> {isBn ? 'শেখা থেকে পরামর্শ' : 'Insights from learning'}
+              </div>
+              <ul className="space-y-1">
+                {learningInsights.map((ins, i) => (
+                  <li key={i} className="flex items-start gap-1.5 text-[10px] leading-relaxed text-slate-200">
+                    {ins.kind === 'up' ? (
+                      <TrendingUp className="w-3 h-3 mt-0.5 shrink-0 text-emerald-400" />
+                    ) : ins.kind === 'down' ? (
+                      <TrendingDown className="w-3 h-3 mt-0.5 shrink-0 text-rose-400" />
+                    ) : (
+                      <Trophy className="w-3 h-3 mt-0.5 shrink-0 text-amber-400" />
+                    )}
+                    <span>{ins.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {learning.samples === 0 ? (
             <p className="mt-3 text-[10px] text-slate-400">
@@ -2231,13 +2370,23 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               </button>
             ))}
             {history.length > 0 && (
-              <button
-                onClick={handleClearHistory}
-                title={isBn ? 'ইতিহাস মুছুন' : 'Clear history'}
-                className="p-1 rounded text-slate-500 hover:text-rose-300 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              <>
+                <button
+                  onClick={handleExportCsv}
+                  title={isBn ? 'ট্রেড জার্নাল CSV ডাউনলোড (Google Sheets/Excel-এ খুলুন)' : 'Download trade journal CSV (open in Google Sheets/Excel)'}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold border border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  {isBn ? 'CSV' : 'CSV'}
+                </button>
+                <button
+                  onClick={handleClearHistory}
+                  title={isBn ? 'ইতিহাস মুছুন' : 'Clear history'}
+                  className="p-1 rounded text-slate-500 hover:text-rose-300 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -2273,6 +2422,14 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                       {h.signal}
                     </span>
                     {outcomeBadge(h.outcome, h.outcomeSource === 'manual')}
+                    {h.outcome === 'TP1' && (
+                      <span
+                        className="text-[8px] font-bold px-1.5 py-0.5 rounded bg-[#083344] border border-[#155e75] text-[#06b6d4] shrink-0 hidden md:inline"
+                        title={isBn ? 'TP1 হিট হয়েছে — বাকি পজিশনের স্টপ-লস এন্ট্রিতে (ব্রেক-ইভন) সরান, ঝুঁকিমুক্ত রাখুন' : 'TP1 hit — move the stop-loss on the remaining position to entry (break-even) to make it risk-free'}
+                      >
+                        {isBn ? 'SL→এন্ট্রি' : 'SL→entry'}
+                      </span>
+                    )}
                     <span className="text-[11px] font-bold text-slate-200 w-20 shrink-0">{h.symbol}</span>
                     <span className="text-[10px] font-mono text-slate-400 w-8 shrink-0">{h.timeframe}</span>
                     <span className="text-[10px] font-mono text-slate-300 hidden sm:inline shrink-0">

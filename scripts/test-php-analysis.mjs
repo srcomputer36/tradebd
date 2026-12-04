@@ -663,6 +663,47 @@ $out['fb_apply_switch'] = $resF['ok'] && $histF[0]['outcome'] === 'SL' && $lsF2[
 $resF = tb_apply_feedback($histF, 'f2', 'CLEAR', $lsF2, 4000);
 $out['fb_apply_clear'] = $resF['ok'] && $histF[0]['outcome'] === 'PENDING' && !isset($histF[0]['outcomeSource']) && $lsF2['samples'] === 0;
 
+// 14) Drawdown circuit breaker (consecutive losses)
+$sgCB0 = tb_rule_suggestion($btc, $snS, $csS, null, '1h', tb_learning_empty(), 0);
+$sgCB3 = tb_rule_suggestion($btc, $snS, $csS, null, '1h', tb_learning_empty(), 3);
+$sgCB5 = tb_rule_suggestion($btc, $snS, $csS, null, '1h', tb_learning_empty(), 5);
+$out['cb_base_high'] = $sgCB0['confidence'] === 'high' && $sgCB0['signal'] === 'BUY';
+$cb3Factor = false; foreach ($sgCB3['factors'] as $f) { if (strpos($f['labelEn'], 'Risk brake') !== false) $cb3Factor = true; }
+$out['cb3_caps'] = $sgCB3['signal'] === 'BUY' && $sgCB3['confidence'] !== 'high' && $cb3Factor;
+$out['cb5_stands_aside'] = $sgCB5['signal'] === 'NEUTRAL' && $sgCB5['confidence'] === 'low' && strpos($sgCB5['plainBn'], 'বিরতি') !== false;
+
+// 15) Per-pair performance breakdown
+$histBA = [
+  ['id'=>'a1','assetId'=>'eur-usd','symbol'=>'EUR/USD','timeframe'=>'1h','signal'=>'BUY','confidence'=>'high','outcome'=>'TP1','rr1'=>2,'rr2'=>3],
+  ['id'=>'a2','assetId'=>'eur-usd','symbol'=>'EUR/USD','timeframe'=>'1h','signal'=>'BUY','confidence'=>'high','outcome'=>'SL','rr1'=>2,'rr2'=>3],
+  ['id'=>'a3','assetId'=>'btc-usdt','symbol'=>'BTC/USDT','timeframe'=>'1h','signal'=>'BUY','confidence'=>'high','outcome'=>'TP2','rr1'=>2,'rr2'=>3],
+];
+$perfBA = tb_performance_stats($histBA);
+$out['byasset_present'] = isset($perfBA['byAsset']) && count($perfBA['byAsset']) === 2;
+$eu = null; foreach ($perfBA['byAsset'] as $r) { if ($r['symbol'] === 'EUR/USD') $eu = $r; }
+$out['byasset_eur'] = $eu !== null && $eu['decided'] === 2 && $eu['wins'] === 1 && $eu['winRate'] === 50;
+
+// 16) Signal cooldown dedup in push_history
+$histDD = [];
+$mkA = function ($id, $at, $signal) { return ['id'=>$id,'at'=>$at,'asset'=>['id'=>'eur-usd','symbol'=>'EUR/USD','precision'=>5],'timeframe'=>'1h','dataSource'=>'simulated','engine'=>'rules','snapshot'=>['price'=>1.08,'regime'=>'TRENDING','session'=>['quality'=>'HIGH']],'suggestion'=>['signal'=>$signal,'confidence'=>'high','score'=>70,'riskReward'=>2,'rr2'=>3,'reasonBn'=>'x','reasonEn'=>'x','stopLoss'=>1.07,'takeProfit1'=>1.1,'takeProfit2'=>1.11,'factors'=>[]]]; };
+tb_push_history($histDD, $mkA('d1', 1000000, 'BUY'));
+tb_push_history($histDD, $mkA('d2', 1060000, 'BUY'));
+$out['dd_dedup'] = count($histDD) === 1 && $histDD[0]['id'] === 'd1';
+tb_push_history($histDD, $mkA('d3', 4600001, 'BUY'));
+$out['dd_after_cooldown'] = count($histDD) === 2;
+tb_push_history($histDD, $mkA('d4', 4600002, 'SELL'));
+$out['dd_direction_change'] = count($histDD) === 3;
+
+// 17) Current loss streak helper
+$histLS = [
+  ['signal'=>'BUY','outcome'=>'SL'],
+  ['signal'=>'BUY','outcome'=>'PENDING'],
+  ['signal'=>'SELL','outcome'=>'SL'],
+  ['signal'=>'BUY','outcome'=>'TP1'],
+  ['signal'=>'BUY','outcome'=>'SL'],
+];
+$out['loss_streak'] = tb_current_loss_streak($histLS);
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -704,6 +745,10 @@ echo json_encode($out);
   check('manual feedback bypasses simulated gate; auto still skipped', u.fb_sim_auto_skipped === true && u.fb_sim_manual_learned === true, JSON.stringify({ auto: u.fb_sim_auto_skipped, manual: u.fb_sim_manual_learned }));
   check('unlearn reverses counts, samples and ids', u.fb_unlearn_reverses === true, String(u.fb_unlearn_reverses));
   check('apply feedback WIN -> LOSS -> CLEAR flow', u.fb_apply_win === true && u.fb_apply_switch === true && u.fb_apply_clear === true, JSON.stringify({ win: u.fb_apply_win, sw: u.fb_apply_switch, clear: u.fb_apply_clear }));
+  check('circuit breaker: 3 losses cap confidence, 5 stand aside', u.cb_base_high === true && u.cb3_caps === true && u.cb5_stands_aside === true, JSON.stringify({ base: u.cb_base_high, c3: u.cb3_caps, c5: u.cb5_stands_aside }));
+  check('performance byAsset breakdown correct', u.byasset_present === true && u.byasset_eur === true, JSON.stringify({ present: u.byasset_present, eur: u.byasset_eur }));
+  check('signal cooldown dedups same open signal, allows after cooldown / direction change', u.dd_dedup === true && u.dd_after_cooldown === true && u.dd_direction_change === true, JSON.stringify({ dedup: u.dd_dedup, after: u.dd_after_cooldown, dir: u.dd_direction_change }));
+  check('current loss streak counts consecutive losses (skips pending)', u.loss_streak === 2, String(u.loss_streak));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }
