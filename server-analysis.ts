@@ -387,6 +387,7 @@ interface SentimentInfo {
 interface AnalysisContext {
   fundamental: FundamentalInfo;
   sentiment: SentimentInfo;
+  exness: ExnessSessionState;
 }
 
 const KNOWN_CCY = ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'];
@@ -492,6 +493,186 @@ function computeCurrencyStrength(pairs: { id: string; candles: Candle[] | null }
 }
 
 /** Build the fundamental + sentiment context for an asset from cached data. */
+/* ------------------------------------------------------------------ */
+/* Exness broker layer — symbols, sessions, lot math                    */
+/* ------------------------------------------------------------------ */
+
+export interface ExnessInfo {
+  /** MT symbol on Standard accounts (m suffix). */
+  symbolStandard: string;
+  /** MT symbol on Standard Cent accounts (c suffix, cent lots). */
+  symbolCent: string | null;
+  /** MT symbol on Pro / Raw Spread / Zero accounts (no suffix). */
+  symbolPro: string;
+  /** Units per 1.00 lot (forex 100k base ccy, gold 100 oz, silver 5000 oz, crypto 1 coin). */
+  contractSize: number;
+  pipSize: number;
+  minLot: number;
+  lotStep: number;
+  /** USD value of 1 pip per 1.00 lot at the given price (null when the quote→USD rate is unknown). */
+  pipValueUsd: number | null;
+  quoteToUsd: number | null;
+  /** Max order volume (lots) in the day window (07:00–20:59 UTC). */
+  maxLotDay: number;
+  /** Max order volume (lots) in the night window (21:00–06:59 UTC). */
+  maxLotNight: number;
+  /** Account currency note: cent accounts show cents. */
+  centNote: boolean;
+}
+
+/** Exness MT symbol for an asset + account type. Crypto maps USDT pairs to Exness BTCUSD-style CFDs. */
+function exnessSymbol(asset: AnalysisAsset, account: 'standard' | 'cent' | 'pro'): string {
+  let base: string;
+  if (asset.category === 'crypto') {
+    base = asset.id.split('-')[0].toUpperCase() + 'USD'; // btc-usdt -> BTCUSD
+  } else {
+    base = asset.id.split('-').map((p) => p.toUpperCase()).join(''); // xau-usd -> XAUUSD
+  }
+  if (account === 'standard') return base + 'm';
+  if (account === 'cent') return base + 'c';
+  return base;
+}
+
+/** Contract specification per Exness instrument rules. */
+function exnessContract(asset: AnalysisAsset): { contractSize: number; pipSize: number; maxLotDay: number; maxLotNight: number; cent: boolean } {
+  if (asset.category === 'crypto') {
+    // Exness crypto CFDs: 1 coin per lot (BTCUSD=1 BTC). USDT pairs approximated 1:1 to USD.
+    return { contractSize: 1, pipSize: 0.01, maxLotDay: 200, maxLotNight: 60, cent: true };
+  }
+  if (asset.id === 'xau-usd') return { contractSize: 100, pipSize: 0.01, maxLotDay: 200, maxLotNight: 20, cent: true };
+  if (asset.id === 'xag-usd') return { contractSize: 5000, pipSize: 0.01, maxLotDay: 200, maxLotNight: 20, cent: true };
+  return { contractSize: 100000, pipSize: asset.precision >= 4 ? 0.0001 : 0.01, maxLotDay: 200, maxLotNight: 60, cent: true };
+}
+
+/** USD value of the quote currency (1 if quote is USD). Uses cached candles or the pair list. */
+function quoteToUsdRate(asset: AnalysisAsset, tfKey: string, price: number): number | null {
+  if (asset.category === 'crypto') return 1; // USDT ≈ USD
+  const [base, quote] = asset.id.split('-').map((x) => x.toUpperCase());
+  if (quote === 'USD') return 1;
+  if (base === 'USD') return price > 0 ? 1 / price : null; // USD/JPY etc: own price is the USD→quote rate
+  const direct = ANALYSIS_ASSETS.find((a) => a.id === `${quote.toLowerCase()}-usd`);
+  if (direct) {
+    const c = cachedCandlesOnly(direct, tfKey);
+    if (c && c.length) return c[c.length - 1].close;
+    return direct.basePrice;
+  }
+  const inverse = ANALYSIS_ASSETS.find((a) => a.id === `usd-${quote.toLowerCase()}`);
+  if (inverse) {
+    const c = cachedCandlesOnly(inverse, tfKey);
+    const p = c && c.length ? c[c.length - 1].close : inverse.basePrice;
+    return p > 0 ? 1 / p : null;
+  }
+  return null;
+}
+
+function exnessInfo(asset: AnalysisAsset, tfKey: string, price: number): ExnessInfo {
+  const spec = exnessContract(asset);
+  const q = quoteToUsdRate(asset, tfKey, price);
+  const pipValueUsd = q != null ? Number((spec.pipSize * spec.contractSize * q).toFixed(4)) : null;
+  return {
+    symbolStandard: exnessSymbol(asset, 'standard'),
+    symbolCent: spec.cent ? exnessSymbol(asset, 'cent') : null,
+    symbolPro: exnessSymbol(asset, 'pro'),
+    contractSize: spec.contractSize,
+    pipSize: spec.pipSize,
+    minLot: 0.01,
+    lotStep: 0.01,
+    pipValueUsd,
+    quoteToUsd: q != null ? Number(q.toFixed(6)) : null,
+    maxLotDay: spec.maxLotDay,
+    maxLotNight: spec.maxLotNight,
+    centNote: spec.cent,
+  };
+}
+
+/**
+ * Risk-based Exness lot size. risk = balance × riskPct; stop distance in price
+ * units × contract size × quote→USD = USD risk per lot. Rounds DOWN to 0.01.
+ */
+function exnessLotSuggestion(balanceUsd: number, riskPct: number, entry: number, stopLoss: number, info: ExnessInfo): { lots: number; riskUsd: number; usdPerLot: number | null; cappedByNight: boolean } | null {
+  if (!(balanceUsd > 0) || !(riskPct > 0) || !(entry > 0) || !(stopLoss > 0) || info.quoteToUsd == null) return null;
+  const dist = Math.abs(entry - stopLoss);
+  if (dist <= 0) return null;
+  const usdPerLot = dist * info.contractSize * info.quoteToUsd;
+  if (usdPerLot <= 0) return null;
+  const riskUsd = (balanceUsd * riskPct) / 100;
+  // +1e-9 counters float error at exact lot boundaries (e.g. 1.10-1.095).
+  let lots = Math.floor((riskUsd / usdPerLot) / info.lotStep + 1e-9) * info.lotStep;
+  lots = Number(lots.toFixed(2));
+  const cappedByNight = lots > info.maxLotNight;
+  if (lots < info.minLot) lots = 0; // below minimum — report 0 so the UI warns
+  return { lots, riskUsd: Number(riskUsd.toFixed(2)), usdPerLot: Number(usdPerLot.toFixed(2)), cappedByNight };
+}
+
+/* Exness trading sessions (server = UTC+0). US DST: 2nd Sunday March → 1st Sunday November. */
+function exnessIsSummer(now: number): boolean {
+  const d = new Date(now);
+  const y = d.getUTCFullYear();
+  const nthSunday = (month: number, n: number) => {
+    const first = new Date(Date.UTC(y, month, 1));
+    const offset = (7 - first.getUTCDay()) % 7;
+    return Date.UTC(y, month, 1 + offset + (n - 1) * 7);
+  };
+  const start = nthSunday(2, 2); // March, 2nd Sunday
+  const end = nthSunday(10, 1); // November, 1st Sunday
+  return now >= start && now < end;
+}
+
+export interface ExnessSessionState {
+  /** OPEN | ROLLOVER (thin liquidity) | DAILY_BREAK (metals) | CLOSED (weekend). */
+  state: 'OPEN' | 'ROLLOVER' | 'DAILY_BREAK' | 'CLOSED';
+  summer: boolean;
+  noteEn: string;
+  noteBn: string;
+}
+
+function exnessSession(asset: AnalysisAsset, now: number): ExnessSessionState {
+  const summer = exnessIsSummer(now);
+  if (asset.category === 'crypto') {
+    return { state: 'OPEN', summer, noteEn: 'Exness crypto CFDs trade 24/7.', noteBn: 'Exness ক্রিপ্টো CFD ২৪/৭ খোলা থাকে।' };
+  }
+  const d = new Date(now);
+  const day = d.getUTCDay();
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  const isMetal = asset.id === 'xau-usd' || asset.id === 'xag-usd';
+  // Weekly close/open (summer / winter), minutes from midnight UTC.
+  const friClose = summer ? 20 * 60 + 59 : 21 * 60 + 59;
+  const sunOpen = summer ? 21 * 60 + 5 : 22 * 60 + 5;
+  const metalFriClose = summer ? 20 * 60 + 58 : 21 * 60 + 58;
+  const metalSunOpen = summer ? 22 * 60 + 1 : 23 * 60 + 1;
+  const weeklyClosed =
+    day === 6 ||
+    (day === 5 && mins >= (isMetal ? metalFriClose : friClose)) ||
+    (day === 0 && mins < (isMetal ? metalSunOpen : sunOpen));
+  if (weeklyClosed) {
+    return {
+      state: 'CLOSED', summer,
+      noteEn: 'Exness market closed for the weekend — no new trades until Sunday reopen (UTC).',
+      noteBn: 'Exness মার্কেট সাপ্তাহিক ছুটিতে বন্ধ — রবিবার রিওপেন (UTC) পর্যন্ত নতুন ট্রেড নয়।',
+    };
+  }
+  if (isMetal) {
+    const breakStart = summer ? 20 * 60 + 58 : 21 * 60 + 58;
+    const breakEnd = summer ? 22 * 60 + 1 : 23 * 60 + 1;
+    if (mins >= breakStart && mins < breakEnd) {
+      return {
+        state: 'DAILY_BREAK', summer,
+        noteEn: 'Gold/silver daily break on Exness — trading paused ~1 hour; wait for reopen.',
+        noteBn: 'Exness-এ সোনা/রূপার দৈনিক বিরতি — প্রায় ১ ঘণ্টা ট্রেড বন্ধ; রিওপেনের জন্য অপেক্ষা করুন।',
+      };
+    }
+  }
+  const rollStart = summer ? 21 * 60 : 22 * 60;
+  if (mins >= rollStart && mins < rollStart + 60) {
+    return {
+      state: 'ROLLOVER', summer,
+      noteEn: 'Exness rollover window — spreads widen and liquidity thins; avoid new entries.',
+      noteBn: 'Exness রোলওভার উইন্ডো — স্প্রেড বাড়ে ও লিকুইডিটি কমে; নতুন এন্ট্রি এড়িয়ে চলুন।',
+    };
+  }
+  return { state: 'OPEN', summer, noteEn: 'Exness market open.', noteBn: 'Exness মার্কেট খোলা।' };
+}
+
 function buildContext(asset: AnalysisAsset, tfKey: string, now: number, events: NewsEvent[], fng: { value: number; label: string } | null): AnalysisContext {
   const currencies = assetCurrencies(asset);
   const nb = newsBlackout(currencies, now, events);
@@ -518,6 +699,7 @@ function buildContext(asset: AnalysisAsset, tfKey: string, now: number, events: 
   return {
     fundamental: { newsBlackout: nb, currencyStrength: strength },
     sentiment: { fearGreed: asset.category === 'crypto' ? fng : null, risk },
+    exness: exnessSession(asset, now),
   };
 }
 
@@ -1535,6 +1717,21 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
     factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: 'High-impact news window — standing aside until volatility settles', labelBn: 'বড় খবরের উইন্ডো — অস্থিরতা কমলে তবেই ট্রেড, এখন বিরত থাকা হচ্ছে' });
   }
 
+  // Exness broker-session guard: daily break (metals), weekend closure, rollover.
+  let exnessBreak = false;
+  const exSession = ctx?.exness ?? null;
+  if (exSession && signal !== 'NEUTRAL') {
+    if (exSession.state === 'CLOSED' || exSession.state === 'DAILY_BREAK') {
+      signal = 'NEUTRAL';
+      confidence = 'low';
+      exnessBreak = true;
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: exSession.state === 'DAILY_BREAK' ? 'Exness daily break — trading paused for this instrument' : 'Exness weekend closure — market closed', labelBn: exSession.state === 'DAILY_BREAK' ? 'Exness দৈনিক বিরতি — এই ইনস্ট্রুমেন্টে ট্রেড এখন বন্ধ' : 'Exness সাপ্তাহিক ছুটি — মার্কেট বন্ধ' });
+    } else if (exSession.state === 'ROLLOVER') {
+      if (confidence === 'high') confidence = 'medium';
+      factors.unshift({ side: 'NEUTRAL', weight: 0, labelEn: 'Exness rollover — spreads widen around 21:00/22:00 UTC; confidence reduced', labelBn: 'Exness রোলওভার — ২১:০০/২২:০০ UTC-এর কাছে স্প্রেড বাড়ে; আস্থা কমানো হলো' });
+    }
+  }
+
   // Setup-quality checklist (also gates "high" confidence for honesty).
   const checkDir: 'BUY' | 'SELL' = signal !== 'NEUTRAL' ? signal : net >= 0 ? 'BUY' : 'SELL';
   const checks = buildSetupChecks(snap, checkDir);
@@ -1677,6 +1874,14 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
   } else if (riskBrake) {
     plainBn = `টানা ${lossStreak}টি ট্রেড লস হয়েছে — এখন নতুন ট্রেড না করে বিরতি নিন। মূলধন বাঁচানোই এখন সবচেয়ে জরুরি; প্রতিশোধমূলক ট্রেড ক্ষতি আরও বাড়ায়। কয়েকটি ভালো সেটআপে ছোট পজিশনে ফিরে আসুন।`;
     plainEn = `${lossStreak} trades in a row have lost — pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.`;
+  } else if (exnessBreak) {
+    if (exSession?.state === 'DAILY_BREAK') {
+      plainBn = `${asset.symbol}-এ এখন Exness দৈনিক বিরতি চলছে (প্রায় ১ ঘণ্টা) — এই সময়ে অর্ডার নেওয়া হয় না। বিরতি শেষে মার্কেট খুললে তাজা দামে সিগন্যাল দেখুন।`;
+      plainEn = `${asset.symbol} is in the Exness daily break (~1 hour) — orders are not accepted now. Check the signal on fresh prices after the market reopens.`;
+    } else {
+      plainBn = `${asset.symbol} মার্কেট এখন Exness-এ সাপ্তাহিক ছুটিতে বন্ধ। রবিবার রিওপেনের পর তাজা ডেটায় সিগন্যাল দেখুন — ছুটির শেষে দাম গ্যাপ করতে পারে।`;
+      plainEn = `${asset.symbol} is closed for the weekend on Exness. Check the signal on fresh data after the Sunday reopen — prices can gap at the reopen.`;
+    }
   }
 
   const score = Math.max(0, Math.min(100, Math.round(50 + (net / 10) * 50)));
@@ -2001,6 +2206,8 @@ interface FullAnalysis {
   fundamental: FundamentalInfo;
   /** Sentiment pillar: crypto Fear & Greed + risk-on/off gauge. */
   sentiment: SentimentInfo;
+  /** Exness broker layer: MT symbols, contract spec, lot math + session state. */
+  exness: { info: ExnessInfo; session: ExnessSessionState };
 }
 
 const analysisCache = new Map<string, { analysis: FullAnalysis; at: number }>();
@@ -2593,6 +2800,7 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string): Promise<FullAna
     nextCandleAt,
     fundamental: ctx.fundamental,
     sentiment: ctx.sentiment,
+    exness: { info: exnessInfo(asset, tfKey, snapshot.price), session: ctx.exness },
   };
   pushHistory(analysis);
   return analysis;
@@ -2693,6 +2901,27 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
       // TWELVE_DATA_API_KEY is an optional quality upgrade, not a requirement.
       forexLiveEnabled: true,
     });
+  });
+
+  // Exness instrument spec + session + optional risk-based lot calculation.
+  app.get('/api/analysis/exness/spec', requireAnalysisAdmin, (req, res) => {
+    const asset = resolveAsset(req, res);
+    if (!asset) return;
+    const tf = resolveTf(req, res);
+    if (!tf) return;
+    const num = (v: unknown): number | null => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const price = num(req.query.price) ?? asset.basePrice;
+    const info = exnessInfo(asset, tf, price);
+    const session = exnessSession(asset, Date.now());
+    const balance = num(req.query.balance);
+    const risk = num(req.query.risk);
+    const entry = num(req.query.entry);
+    const sl = num(req.query.sl);
+    const lot = balance != null && risk != null && entry != null && sl != null ? exnessLotSuggestion(balance, risk, entry, sl, info) : null;
+    res.json({ status: 'success', spec: { assetId: asset.id, info, session, lot } });
   });
 
   app.get('/api/analysis/analyze', requireAnalysisAdmin, async (req, res) => {

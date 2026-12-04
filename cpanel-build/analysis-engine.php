@@ -692,6 +692,129 @@ function tb_compute_currency_strength($pairs) {
 }
 
 /** Build the fundamental + sentiment context for an asset from cached data. */
+/* ---------------- Exness broker layer ---------------- */
+
+function tb_exness_symbol($asset, $account) {
+    if ($asset['category'] === 'crypto') {
+        $parts = explode('-', $asset['id']);
+        $base = strtoupper($parts[0]) . 'USD';
+    } else {
+        $base = strtoupper(str_replace('-', '', $asset['id']));
+    }
+    if ($account === 'standard') return $base . 'm';
+    if ($account === 'cent') return $base . 'c';
+    return $base;
+}
+
+function tb_exness_contract($asset) {
+    if ($asset['category'] === 'crypto') return ['contractSize' => 1, 'pipSize' => 0.01, 'maxLotDay' => 200, 'maxLotNight' => 60, 'cent' => true];
+    if ($asset['id'] === 'xau-usd') return ['contractSize' => 100, 'pipSize' => 0.01, 'maxLotDay' => 200, 'maxLotNight' => 20, 'cent' => true];
+    if ($asset['id'] === 'xag-usd') return ['contractSize' => 5000, 'pipSize' => 0.01, 'maxLotDay' => 200, 'maxLotNight' => 20, 'cent' => true];
+    return ['contractSize' => 100000, 'pipSize' => $asset['precision'] >= 4 ? 0.0001 : 0.01, 'maxLotDay' => 200, 'maxLotNight' => 60, 'cent' => true];
+}
+
+function tb_exness_quote_to_usd($asset, $tfKey, $price, $cacheFile) {
+    if ($asset['category'] === 'crypto') return 1;
+    $parts = array_map('strtoupper', explode('-', $asset['id']));
+    $base = $parts[0]; $quote = $parts[1];
+    if ($quote === 'USD') return 1;
+    if ($base === 'USD') return $price > 0 ? 1 / $price : null;
+    $assets = tb_assets();
+    $direct = null; $inverse = null;
+    foreach ($assets as $a) {
+        if ($a['id'] === strtolower($quote) . '-usd') $direct = $a;
+        if ($a['id'] === 'usd-' . strtolower($quote)) $inverse = $a;
+    }
+    if ($direct) {
+        $c = tb_cached_candles_only($direct, $tfKey, $cacheFile);
+        if ($c && count($c)) return $c[count($c) - 1]['close'];
+        return $direct['basePrice'];
+    }
+    if ($inverse) {
+        $c = tb_cached_candles_only($inverse, $tfKey, $cacheFile);
+        $p = ($c && count($c)) ? $c[count($c) - 1]['close'] : $inverse['basePrice'];
+        return $p > 0 ? 1 / $p : null;
+    }
+    return null;
+}
+
+function tb_exness_info($asset, $tfKey, $price, $cacheFile) {
+    $spec = tb_exness_contract($asset);
+    $q = tb_exness_quote_to_usd($asset, $tfKey, $price, $cacheFile);
+    return [
+        'symbolStandard' => tb_exness_symbol($asset, 'standard'),
+        'symbolCent' => $spec['cent'] ? tb_exness_symbol($asset, 'cent') : null,
+        'symbolPro' => tb_exness_symbol($asset, 'pro'),
+        'contractSize' => $spec['contractSize'],
+        'pipSize' => $spec['pipSize'],
+        'minLot' => 0.01,
+        'lotStep' => 0.01,
+        'pipValueUsd' => $q !== null ? tb_num($spec['pipSize'] * $spec['contractSize'] * $q, 4) : null,
+        'quoteToUsd' => $q !== null ? tb_num($q, 6) : null,
+        'maxLotDay' => $spec['maxLotDay'],
+        'maxLotNight' => $spec['maxLotNight'],
+        'centNote' => $spec['cent'],
+    ];
+}
+
+function tb_exness_lot($balanceUsd, $riskPct, $entry, $stopLoss, $info) {
+    if (!($balanceUsd > 0) || !($riskPct > 0) || !($entry > 0) || !($stopLoss > 0) || $info['quoteToUsd'] === null) return null;
+    $dist = abs($entry - $stopLoss);
+    if ($dist <= 0) return null;
+    $usdPerLot = $dist * $info['contractSize'] * $info['quoteToUsd'];
+    if ($usdPerLot <= 0) return null;
+    $riskUsd = $balanceUsd * $riskPct / 100;
+    // +1e-9 counters float error at exact lot boundaries (e.g. 1.10-1.095).
+    $lots = floor(($riskUsd / $usdPerLot) / $info['lotStep'] + 1e-9) * $info['lotStep'];
+    $lots = tb_num($lots, 2);
+    $cappedByNight = $lots > $info['maxLotNight'];
+    if ($lots < $info['minLot']) $lots = 0;
+    return ['lots' => $lots, 'riskUsd' => tb_num($riskUsd, 2), 'usdPerLot' => tb_num($usdPerLot, 2), 'cappedByNight' => $cappedByNight];
+}
+
+function tb_exness_is_summer($nowMs) {
+    $y = (int) gmdate('Y', (int) floor($nowMs / 1000));
+    $nthSunday = function ($month, $n) use ($y) {
+        $first = gmmktime(0, 0, 0, $month, 1, $y);
+        $offset = (7 - (int) gmdate('w', $first)) % 7;
+        return ($first + ($offset + ($n - 1) * 7) * 86400) * 1000;
+    };
+    $start = $nthSunday(3, 2);
+    $end = $nthSunday(11, 1);
+    return $nowMs >= $start && $nowMs < $end;
+}
+
+function tb_exness_session($asset, $now) {
+    $summer = tb_exness_is_summer($now);
+    if ($asset['category'] === 'crypto') {
+        return ['state' => 'OPEN', 'summer' => $summer, 'noteEn' => 'Exness crypto CFDs trade 24/7.', 'noteBn' => 'Exness ক্রিপ্টো CFD ২৪/৭ খোলা থাকে।'];
+    }
+    $ts = (int) floor($now / 1000);
+    $day = (int) gmdate('w', $ts);
+    $mins = (int) gmdate('G', $ts) * 60 + (int) gmdate('i', $ts);
+    $isMetal = $asset['id'] === 'xau-usd' || $asset['id'] === 'xag-usd';
+    $friClose = $summer ? 1259 : 1319;
+    $sunOpen = $summer ? 1265 : 1325;
+    $metalFriClose = $summer ? 1258 : 1318;
+    $metalSunOpen = $summer ? 1321 : 1381;
+    $weeklyClosed = $day === 6 || ($day === 5 && $mins >= ($isMetal ? $metalFriClose : $friClose)) || ($day === 0 && $mins < ($isMetal ? $metalSunOpen : $sunOpen));
+    if ($weeklyClosed) {
+        return ['state' => 'CLOSED', 'summer' => $summer, 'noteEn' => 'Exness market closed for the weekend — no new trades until Sunday reopen (UTC).', 'noteBn' => 'Exness মার্কেট সাপ্তাহিক ছুটিতে বন্ধ — রবিবার রিওপেন (UTC) পর্যন্ত নতুন ট্রেড নয়।'];
+    }
+    if ($isMetal) {
+        $breakStart = $summer ? 1258 : 1318;
+        $breakEnd = $summer ? 1321 : 1381;
+        if ($mins >= $breakStart && $mins < $breakEnd) {
+            return ['state' => 'DAILY_BREAK', 'summer' => $summer, 'noteEn' => 'Gold/silver daily break on Exness — trading paused ~1 hour; wait for reopen.', 'noteBn' => 'Exness-এ সোনা/রূপার দৈনিক বিরতি — প্রায় ১ ঘণ্টা ট্রেড বন্ধ; রিওপেনের জন্য অপেক্ষা করুন।'];
+        }
+    }
+    $rollStart = $summer ? 1260 : 1320;
+    if ($mins >= $rollStart && $mins < $rollStart + 60) {
+        return ['state' => 'ROLLOVER', 'summer' => $summer, 'noteEn' => 'Exness rollover window — spreads widen and liquidity thins; avoid new entries.', 'noteBn' => 'Exness রোলওভার উইন্ডো — স্প্রেড বাড়ে ও লিকুইডিটি কমে; নতুন এন্ট্রি এড়িয়ে চলুন।'];
+    }
+    return ['state' => 'OPEN', 'summer' => $summer, 'noteEn' => 'Exness market open.', 'noteBn' => 'Exness মার্কেট খোলা।'];
+}
+
 function tb_build_context($asset, $tfKey, $now, $events, $fng, $cacheFile) {
     $currencies = tb_asset_currencies($asset);
     $nb = tb_news_blackout($currencies, $now, $events);
@@ -735,6 +858,7 @@ function tb_build_context($asset, $tfKey, $now, $events, $fng, $cacheFile) {
     return [
         'fundamental' => ['newsBlackout' => $nb, 'currencyStrength' => $strength],
         'sentiment' => ['fearGreed' => $asset['category'] === 'crypto' ? $fng : null, 'risk' => $risk],
+        'exness' => tb_exness_session($asset, $now),
     ];
 }
 
@@ -1344,6 +1468,21 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null,
         array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'High-impact news window — standing aside until volatility settles', 'labelBn' => 'বড় খবরের উইন্ডো — অস্থিরতা কমলে তবেই ট্রেড, এখন বিরত থাকা হচ্ছে']);
     }
 
+    // Exness broker-session guard: daily break (metals), weekend closure, rollover.
+    $exnessBreak = false;
+    $exSession = isset($ctx['exness']) ? $ctx['exness'] : null;
+    if ($exSession && $signal !== 'NEUTRAL') {
+        if ($exSession['state'] === 'CLOSED' || $exSession['state'] === 'DAILY_BREAK') {
+            $signal = 'NEUTRAL';
+            $confidence = 'low';
+            $exnessBreak = true;
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => $exSession['state'] === 'DAILY_BREAK' ? 'Exness daily break — trading paused for this instrument' : 'Exness weekend closure — market closed', 'labelBn' => $exSession['state'] === 'DAILY_BREAK' ? 'Exness দৈনিক বিরতি — এই ইনস্ট্রুমেন্টে ট্রেড এখন বন্ধ' : 'Exness সাপ্তাহিক ছুটি — মার্কেট বন্ধ']);
+        } elseif ($exSession['state'] === 'ROLLOVER') {
+            if ($confidence === 'high') $confidence = 'medium';
+            array_unshift($factors, ['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'Exness rollover — spreads widen around 21:00/22:00 UTC; confidence reduced', 'labelBn' => 'Exness রোলওভার — ২১:০০/২২:০০ UTC-এর কাছে স্প্রেড বাড়ে; আস্থা কমানো হলো']);
+        }
+    }
+
     // Setup-quality checklist (also gates "high" confidence for honesty).
     $checkDir = $signal !== 'NEUTRAL' ? $signal : ($net >= 0 ? 'BUY' : 'SELL');
     $checks = tb_build_setup_checks($snap, $checkDir);
@@ -1478,6 +1617,14 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null,
     } elseif ($riskBrake) {
         $plainBn = 'টানা ' . $lossStreak . 'টি ট্রেড লস হয়েছে — এখন নতুন ট্রেড না করে বিরতি নিন। মূলধন বাঁচানোই এখন সবচেয়ে জরুরি; প্রতিশোধমূলক ট্রেড ক্ষতি আরও বাড়ায়। কয়েকটি ভালো সেটআপে ছোট পজিশনে ফিরে আসুন।';
         $plainEn = $lossStreak . ' trades in a row have lost — pause new trades now. Protecting capital matters most; revenge trading deepens the drawdown. Return with smaller size on a few clean setups.';
+    } elseif ($exnessBreak) {
+        if ($exSession && $exSession['state'] === 'DAILY_BREAK') {
+            $plainBn = $asset['symbol'] . '-এ এখন Exness দৈনিক বিরতি চলছে (প্রায় ১ ঘণ্টা) — এই সময়ে অর্ডার নেওয়া হয় না। বিরতি শেষে মার্কেট খুললে তাজা দামে সিগন্যাল দেখুন।';
+            $plainEn = $asset['symbol'] . ' is in the Exness daily break (~1 hour) — orders are not accepted now. Check the signal on fresh prices after the market reopens.';
+        } else {
+            $plainBn = $asset['symbol'] . ' মার্কেট এখন Exness-এ সাপ্তাহিক ছুটিতে বন্ধ। রবিবার রিওপেনের পর তাজা ডেটায় সিগন্যাল দেখুন — ছুটির শেষে দাম গ্যাপ করতে পারে।';
+            $plainEn = $asset['symbol'] . ' is closed for the weekend on Exness. Check the signal on fresh data after the Sunday reopen — prices can gap at the reopen.';
+        }
     }
 
     $score = max(0, min(100, (int) round(50 + ($net / 10) * 50)));

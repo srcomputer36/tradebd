@@ -57,6 +57,7 @@ import {
   type FibInfo,
   type MarketRegime,
   type TradeSuggestion,
+  type ExnessAccount,
 } from './types';
 
 const AUTO_SCAN_SECONDS = 300; // 5 minutes
@@ -623,7 +624,7 @@ const ChangePasswordModal: React.FC<{ auth: AnalysisAuth; onClose: () => void }>
 /* Position size calculator (risk-based)                               */
 /* ------------------------------------------------------------------ */
 
-const PositionCalculator: React.FC<{ analysis: FullAnalysis }> = ({ analysis }) => {
+const PositionCalculator: React.FC<{ analysis: FullAnalysis; account: ExnessAccount }> = ({ analysis, account }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const sug = analysis.suggestion;
@@ -659,6 +660,31 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis }> = ({ analysis }) 
   const units = distance > 0 ? riskAmount / distance : 0;
   const notional = units * entryMid;
   const p = analysis.asset.precision;
+
+  // Exness risk-based lot size (contract size × quote→USD × stop distance).
+  const exInfo = analysis.exness?.info ?? null;
+  const exSymbol = exInfo
+    ? account === 'standard'
+      ? exInfo.symbolStandard
+      : account === 'cent'
+        ? exInfo.symbolCent ?? exInfo.symbolPro
+        : exInfo.symbolPro
+    : '';
+  const exCrossApprox =
+    analysis.asset.category !== 'crypto' &&
+    !analysis.asset.id.endsWith('-usd') &&
+    !analysis.asset.id.startsWith('usd-');
+  let exLots: number | null = null;
+  let exUsdPerLot = 0;
+  let exCappedNight = false;
+  if (exInfo && exInfo.quoteToUsd != null && distance > 0) {
+    exUsdPerLot = distance * exInfo.contractSize * exInfo.quoteToUsd;
+    if (exUsdPerLot > 0) {
+      exLots = Number((Math.floor(riskAmount / exUsdPerLot / exInfo.lotStep) * exInfo.lotStep).toFixed(2));
+      exCappedNight = exLots > exInfo.maxLotNight;
+      if (exLots < exInfo.minLot) exLots = 0;
+    }
+  }
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-4">
@@ -704,6 +730,61 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis }> = ({ analysis }) 
           <div className="text-xs font-mono font-bold text-slate-100">${notional > 0 ? notional.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'}</div>
         </div>
       </div>
+
+      {exInfo && (
+        <div className="mt-2.5 rounded-lg border border-[#155e75] bg-[#082f3a] px-3 py-2.5">
+          <div className="text-[10px] font-extrabold text-[#06b6d4] flex items-center gap-1 mb-1">
+            <Ruler className="w-3 h-3" />
+            {isBn ? `Exness লট সাইজ — ${exSymbol}` : `Exness lot size — ${exSymbol}`}
+          </div>
+          {exLots != null ? (
+            <>
+              <div className="flex items-baseline gap-2">
+                <span className="text-xl font-mono font-extrabold text-slate-100">{exLots.toFixed(2)}</span>
+                <span className="text-[10px] font-bold text-slate-400">lot</span>
+                <span className="ml-auto text-[9px] font-mono text-slate-400">
+                  {isBn ? '১ lot-এ ঝুঁকি' : 'risk / 1 lot'}: ${exUsdPerLot.toFixed(2)}
+                </span>
+              </div>
+              {exLots === 0 && (
+                <p className="mt-1 text-[9px] font-bold text-amber-300">
+                  {isBn
+                    ? 'এই রিস্কে ন্যূনতম 0.01 lot-ও বেশি হয়ে যায় — ব্যালেন্স/রিস্ক বাড়ান অথবা স্টপ-লস কাছে আনুন। জোর করে বড় lot নেবেন না।'
+                    : 'Even the minimum 0.01 lot exceeds this risk — raise balance/risk or tighten the stop. Do not force a bigger lot.'}
+                </p>
+              )}
+              {exCappedNight && (
+                <p className="mt-1 text-[9px] font-bold text-amber-300">
+                  {isBn
+                    ? `রাতে (21:00–06:59 UTC) সর্বোচ্চ অর্ডার ${exInfo.maxLotNight} lot — অর্ডার ছোট করুন বা দিনের সময়ে ট্রেড করুন।`
+                    : `Night window (21:00–06:59 UTC) caps orders at ${exInfo.maxLotNight} lots — split the order or trade in the day window.`}
+                </p>
+              )}
+              {account === 'cent' && (
+                <p className="mt-1 text-[9px] text-slate-400">
+                  {isBn
+                    ? 'সেন্ট অ্যাকাউন্ট: MT5 ব্যালেন্স সেন্টে (USC) দেখায় — উপরে USD ব্যালেন্স দিন (সেন্ট ÷ ১০০)। এখানে lot-ই মূল হিসাব।'
+                    : 'Cent account: MT5 shows the balance in cents (USC) — enter the USD balance above (cents ÷ 100). The lot figure is what matters.'}
+                </p>
+              )}
+              {exCrossApprox && (
+                <p className="mt-1 text-[9px] text-slate-500">
+                  {isBn ? 'ক্রস পেয়ার — quote→USD রেট আনুমানিক; অর্ডারের আগে MT5-এ মার্জিন/লট যাচাই করুন।' : 'Cross pair — quote→USD rate is approximate; verify margin/lot in MT5 before ordering.'}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="text-[9px] text-slate-400">
+              {isBn ? 'এই পেয়ারের quote→USD রেট এখন অজানা — MT5-এর ক্যালকুলেটরে লট যাচাই করুন।' : 'Quote→USD rate unavailable for this pair — verify the lot in the MT5 calculator.'}
+            </p>
+          )}
+          <div className="mt-1.5 text-[8px] font-mono text-slate-500">
+            {isBn ? '১ lot' : '1 lot'} = {exInfo.contractSize.toLocaleString()} {analysis.asset.category === 'crypto' ? (isBn ? 'কয়েন' : 'coin') : analysis.asset.id === 'xau-usd' || analysis.asset.id === 'xag-usd' ? (isBn ? 'ট্রয় আউন্স' : 'troy oz') : (isBn ? 'ইউনিট (বেস)' : 'units (base)')}
+            {' · '}pip {exInfo.pipSize}{exInfo.pipValueUsd != null ? ` ≈ $${exInfo.pipValueUsd}/lot` : ''} · min {exInfo.minLot}
+          </div>
+        </div>
+      )}
+
       <p className="mt-2 text-[9px] text-slate-500 leading-relaxed">
         {isBn
           ? `এন্ট্রি ${fmt(entryMid, p)} থেকে স্টপ-লস ${fmt(sug.stopLoss, p)} পর্যন্ত দূরত্বের ভিত্তিতে হিসাব। লিভারেজ/ফি হিসাবে ধরা হয়নি — শিক্ষামূলক।`
@@ -744,6 +825,21 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [performance, setPerformance] = useState<PerformanceStats | null>(null);
   const [learning, setLearning] = useState<LearningSummary | null>(null);
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'BUY' | 'SELL' | 'NEUTRAL'>('ALL');
+  const [exnessAccount, setExnessAccount] = useState<ExnessAccount>(() => {
+    try {
+      const v = localStorage.getItem('tb_exness_account');
+      return v === 'cent' || v === 'pro' ? v : 'standard';
+    } catch {
+      return 'standard';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('tb_exness_account', exnessAccount);
+    } catch {
+      // ignore
+    }
+  }, [exnessAccount]);
   const [showChangePw, setShowChangePw] = useState(false);
   const [sessionLeft, setSessionLeft] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -1671,6 +1767,57 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 </div>
               )}
 
+              {/* Exness broker panel — MT symbol, session state, contract spec */}
+              {detail.exness && (
+                <div className="rounded-lg border border-[#155e75] bg-[#082f3a] px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[10px] font-extrabold text-[#06b6d4] flex items-center gap-1">
+                      <Ruler className="w-3 h-3" /> Exness
+                    </span>
+                    <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border ${
+                      detail.exness.session.state === 'OPEN' ? 'bg-[#052e16] border-emerald-500/50 text-emerald-300'
+                      : detail.exness.session.state === 'ROLLOVER' ? 'bg-[#451a03] border-amber-500/50 text-amber-300'
+                      : 'bg-[#4c0519] border-rose-500/50 text-rose-300'
+                    }`}>
+                      {detail.exness.session.state === 'OPEN' ? (isBn ? 'খোলা' : 'OPEN')
+                        : detail.exness.session.state === 'ROLLOVER' ? (isBn ? 'রোলওভার' : 'ROLLOVER')
+                        : detail.exness.session.state === 'DAILY_BREAK' ? (isBn ? 'দৈনিক বিরতি' : 'DAILY BREAK')
+                        : (isBn ? 'বন্ধ' : 'CLOSED')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <select
+                      aria-label={isBn ? 'Exness অ্যাকাউন্ট টাইপ' : 'Exness account type'}
+                      value={exnessAccount}
+                      onChange={(e) => setExnessAccount(e.target.value as ExnessAccount)}
+                      className="min-h-[28px] bg-slate-900 border border-slate-700 rounded-md px-2 py-0.5 text-[10px] font-bold text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+                    >
+                      <option value="standard">Standard (m)</option>
+                      <option value="cent">Standard Cent (c)</option>
+                      <option value="pro">Pro / Raw / Zero</option>
+                    </select>
+                    <span className="font-mono text-xs font-extrabold text-slate-100">
+                      {exnessAccount === 'standard' ? detail.exness.info.symbolStandard : exnessAccount === 'cent' ? (detail.exness.info.symbolCent ?? detail.exness.info.symbolPro) : detail.exness.info.symbolPro}
+                    </span>
+                    <button
+                      onClick={() => {
+                        const sym = exnessAccount === 'standard' ? detail.exness!.info.symbolStandard : exnessAccount === 'cent' ? (detail.exness!.info.symbolCent ?? detail.exness!.info.symbolPro) : detail.exness!.info.symbolPro;
+                        navigator.clipboard?.writeText(sym).catch(() => {});
+                      }}
+                      title={isBn ? 'সিম্বল কপি করুন' : 'Copy symbol'}
+                      className="p-1 rounded text-slate-500 hover:text-cyan-300 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[9px] leading-relaxed text-slate-400">{isBn ? detail.exness.session.noteBn : detail.exness.session.noteEn}</p>
+                  <div className="mt-1 text-[8px] font-mono text-slate-500">
+                    {isBn ? '১ lot' : '1 lot'} = {detail.exness.info.contractSize.toLocaleString()} · min {detail.exness.info.minLot} · {isBn ? 'সর্বোচ্চ দিনে' : 'max day'} {detail.exness.info.maxLotDay} / {isBn ? 'রাতে' : 'night'} {detail.exness.info.maxLotNight}
+                    {detail.exness.session.summer ? (isBn ? ' · গ্রীষ্মকালীন সময়সূচি' : ' · summer schedule') : (isBn ? ' · শীতকালীন সময়সূচি' : ' · winter schedule')}
+                  </div>
+                </div>
+              )}
+
               {/* Break-even reminder once TP1 has been reached on this signal */}
               {feedbackEntry?.outcome === 'TP1' && (
                 <div className="rounded-lg border border-[#155e75] bg-[#083344] px-3 py-2.5 text-[11px] leading-relaxed text-[#06b6d4] flex items-start gap-2">
@@ -2104,7 +2251,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         )}
 
         {/* Position calculator */}
-        {detail && <PositionCalculator analysis={detail} />}
+        {detail && <PositionCalculator analysis={detail} account={exnessAccount} />}
 
         {/* Plain-language indicator guide */}
         {detail && <IndicatorGlossary isBn={isBn} />}
