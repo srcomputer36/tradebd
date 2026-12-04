@@ -704,6 +704,35 @@ $histLS = [
 ];
 $out['loss_streak'] = tb_current_loss_streak($histLS);
 
+// 18) Candlestick pattern detection feeds the suggestion (candles -> snapshot -> factor)
+$mkSeries = function () {
+  $pc = [];
+  for ($i = 0; $i < 60; $i++) {
+    $pc[] = ['time' => 1700000000000 + $i * 3600000, 'open' => 100, 'high' => 101, 'low' => 99, 'close' => 100.2, 'volume' => 100];
+  }
+  return $pc;
+};
+// Bullish engulfing: prev bearish small body, current bullish body swallows it.
+$pcB = $mkSeries();
+$pcB[58] = ['time' => 1700000000000 + 58 * 3600000, 'open' => 100.5, 'high' => 100.6, 'low' => 99.9, 'close' => 100.0, 'volume' => 100];
+$pcB[59] = ['time' => 1700000000000 + 59 * 3600000, 'open' => 99.9, 'high' => 101.0, 'low' => 99.8, 'close' => 100.8, 'volume' => 100];
+$dqPB = tb_assess_data_quality($pcB, 3600000, 'crypto', 1700000000000 + 60 * 3600000);
+$snapPB = tb_build_snapshot($pcB, 2, null, $dqPB);
+$out['pattern_bull_id'] = isset($snapPB['pattern']['id']) ? $snapPB['pattern']['id'] : null;
+$sgPB = tb_rule_suggestion($btc, $snapPB, $pcB);
+$patB = false; foreach ($sgPB['factors'] as $f) { if ($f['side'] === 'BUY' && strpos($f['labelEn'], 'Candlestick pattern') !== false) $patB = true; }
+$out['pattern_bull_factor'] = $patB;
+// Bearish engulfing: prev bullish small body, current bearish body swallows it.
+$pcS = $mkSeries();
+$pcS[58] = ['time' => 1700000000000 + 58 * 3600000, 'open' => 100.0, 'high' => 100.6, 'low' => 99.9, 'close' => 100.5, 'volume' => 100];
+$pcS[59] = ['time' => 1700000000000 + 59 * 3600000, 'open' => 100.6, 'high' => 100.7, 'low' => 99.8, 'close' => 99.9, 'volume' => 100];
+$dqPS = tb_assess_data_quality($pcS, 3600000, 'crypto', 1700000000000 + 60 * 3600000);
+$snapPS = tb_build_snapshot($pcS, 2, null, $dqPS);
+$out['pattern_bear_id'] = isset($snapPS['pattern']['id']) ? $snapPS['pattern']['id'] : null;
+$sgPS = tb_rule_suggestion($btc, $snapPS, $pcS);
+$patS = false; foreach ($sgPS['factors'] as $f) { if ($f['side'] === 'SELL' && strpos($f['labelEn'], 'Candlestick pattern') !== false) $patS = true; }
+$out['pattern_bear_factor'] = $patS;
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -749,6 +778,8 @@ echo json_encode($out);
   check('performance byAsset breakdown correct', u.byasset_present === true && u.byasset_eur === true, JSON.stringify({ present: u.byasset_present, eur: u.byasset_eur }));
   check('signal cooldown dedups same open signal, allows after cooldown / direction change', u.dd_dedup === true && u.dd_after_cooldown === true && u.dd_direction_change === true, JSON.stringify({ dedup: u.dd_dedup, after: u.dd_after_cooldown, dir: u.dd_direction_change }));
   check('current loss streak counts consecutive losses (skips pending)', u.loss_streak === 2, String(u.loss_streak));
+  check('candlestick pattern: bullish engulfing detected -> BUY factor', u.pattern_bull_id === 'bullish-engulfing' && u.pattern_bull_factor === true, JSON.stringify({ id: u.pattern_bull_id, factor: u.pattern_bull_factor }));
+  check('candlestick pattern: bearish engulfing detected -> SELL factor', u.pattern_bear_id === 'bearish-engulfing' && u.pattern_bear_factor === true, JSON.stringify({ id: u.pattern_bear_id, factor: u.pattern_bear_factor }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }
