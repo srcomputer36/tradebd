@@ -47,8 +47,12 @@ cPanel → **Setup Node.js App** → **Create Application** (বা আগের
 |------|-------|-----|
 | `NODE_ENV` | `production` | সার্ভার প্রোডাকশন মোডে চালায় |
 | `BLOG_ADMIN_PASSWORD` | আপনার পাসওয়ার্ড | ব্লগ + AI Analysis দুটোর পাসওয়ার্ড |
-| `GEMINI_API_KEY` | (ঐচ্ছিক) | AI রিফাইনমেন্টের জন্য |
+| `GEMINI_API_KEY` | (ঐচ্ছিক) | ফ্রি AI প্যানেল — [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| `OPENROUTER_API_KEY` | (ঐচ্ছিক) | ফ্রি AI প্যানেল — [openrouter.ai/keys](https://openrouter.ai/keys) (`:free` মডেল) |
+| `GROQ_API_KEY` | (ঐচ্ছিক) | ফ্রি AI প্যানেল — [console.groq.com/keys](https://console.groq.com/keys) |
 | `TWELVE_DATA_API_KEY` | (ঐচ্ছিক) | লাইভ ফরেক্স ডেটার জন্য |
+
+> **ফ্রি AI কনসেনসাস প্যানেল:** উপরের তিনটি কী-র যেকোনো একটি (বা একাধিক) দিলে একাধিক AI মডেল স্বাধীনভাবে BUY/SELL/NEUTRAL ভোট দেয়। বেশিরভাগ মডেল দ্বিমত করলে ট্রেড **ভেটো** হয়; সর্বসম্মত শক্তিশালী সম্মতিতে কনফিডেন্স এক ধাপ বাড়তে পারে। সব লেভেল/স্কোর রুল ইঞ্জিন থেকেই থাকে। কী না দিলে শুধু রুল ইঞ্জিন চলে। ঐতিহাসিক **ব্যাকটেস্ট এজ** (উইন রেট/এক্সপেক্টেন্সি) কী ছাড়াই দেখায়।
 
 > `BLOG_ADMIN_PASSWORD` না দিলে ডিফল্ট `Tradebd@2026` থাকে — নিরাপত্তার জন্য বদলান।
 

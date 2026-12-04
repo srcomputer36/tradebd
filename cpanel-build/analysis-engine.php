@@ -1925,6 +1925,207 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
     return ['suggestion' => tb_apply_ai_review($parsed, $fallback), 'engine' => 'gemini', 'review' => $parsed];
 }
 
+/* ---------------- Free multi-model AI consensus panel ---------------- */
+
+function tb_ai_providers() {
+    $list = [];
+    if (tb_env('GEMINI_API_KEY')) $list[] = ['id' => 'gemini', 'model' => tb_env('GEMINI_MODEL') ?: 'gemini-2.5-flash', 'key' => tb_env('GEMINI_API_KEY')];
+    if (tb_env('OPENROUTER_API_KEY')) $list[] = ['id' => 'openrouter', 'model' => tb_env('OPENROUTER_MODEL') ?: 'meta-llama/llama-3.3-70b-instruct:free', 'key' => tb_env('OPENROUTER_API_KEY')];
+    if (tb_env('GROQ_API_KEY')) $list[] = ['id' => 'groq', 'model' => tb_env('GROQ_MODEL') ?: 'llama-3.3-70b-versatile', 'key' => tb_env('GROQ_API_KEY')];
+    return $list;
+}
+
+function tb_valid_ai_vote($s, $snap, $fallback) {
+    if (!is_array($s) || !isset($s['signal']) || !in_array($s['signal'], ['BUY', 'SELL', 'NEUTRAL'], true)) return false;
+    if (!isset($s['confidence']) || !in_array($s['confidence'], ['low', 'medium', 'high'], true)) return false;
+    if (!isset($s['reasonEn']) || !is_string($s['reasonEn']) || !isset($s['reasonBn']) || !is_string($s['reasonBn'])) return false;
+    if (mb_strlen(trim($s['reasonEn']), 'UTF-8') < 20 || mb_strlen(trim($s['reasonBn']), 'UTF-8') < 20) return false;
+    if (!preg_match('/[\x{0980}-\x{09FF}]/u', $s['reasonBn'])) return false;
+    if ($snap['rsi'] !== null) {
+        if ($s['signal'] === 'BUY' && $snap['rsi'] > 80) return false;
+        if ($s['signal'] === 'SELL' && $snap['rsi'] < 20) return false;
+    }
+    if ($snap['htf'] && $snap['htf']['trend'] !== 'MIXED') {
+        if ($s['signal'] === 'BUY' && $snap['htf']['trend'] === 'DOWN' && $s['confidence'] === 'high') return false;
+        if ($s['signal'] === 'SELL' && $snap['htf']['trend'] === 'UP' && $s['confidence'] === 'high') return false;
+    }
+    if (!tb_ai_numbers_allowed($s['reasonEn'], $snap, $fallback)) return false;
+    if (!tb_ai_numbers_allowed($s['reasonBn'], $snap, $fallback)) return false;
+    return true;
+}
+
+function tb_ai_consensus_apply($votes, $fallback, $okCount) {
+    $rank = ['low' => 0, 'medium' => 1, 'high' => 2];
+    $order = ['low', 'medium', 'high'];
+    $confBn = ['high' => 'উচ্চ', 'medium' => 'মাঝারি', 'low' => 'কম'];
+    if (!count($votes)) {
+        return ['suggestion' => $fallback, 'panel' => ['votes' => [], 'consensus' => 'NONE', 'applied' => false, 'noteEn' => 'No free AI providers configured — deterministic rule engine only. Set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY to enable the AI panel.', 'noteBn' => 'কোনো ফ্রি AI প্রোভাইডার সেট করা নেই — শুধু রুল ইঞ্জিন। AI প্যানেল চালু করতে GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY দিন।']];
+    }
+    $agree = array_values(array_filter($votes, function ($v) use ($fallback) { return $v['signal'] === $fallback['signal']; }));
+    $against = array_values(array_filter($votes, function ($v) use ($fallback) { return $v['signal'] !== $fallback['signal']; }));
+    if ($fallback['signal'] !== 'NEUTRAL' && count($against) > count($votes) / 2) {
+        $sug = array_merge($fallback, [
+            'signal' => 'NEUTRAL', 'confidence' => 'low',
+            'entryLow' => null, 'entryHigh' => null, 'stopLoss' => null, 'takeProfit1' => null, 'takeProfit2' => null, 'riskReward' => null, 'rr2' => null,
+            'reasonEn' => 'AI panel veto: ' . count($against) . '/' . count($votes) . ' models disagree with the ' . $fallback['signal'] . ' setup — standing aside.',
+            'reasonBn' => 'AI প্যানেল ভেটো: ' . count($votes) . 'টির মধ্যে ' . count($against) . 'টি মডেল ' . $fallback['signal'] . ' সেটআপের সাথে দ্বিমত — এখন ট্রেড নয়।',
+            'plainEn' => 'The AI panel disagrees with this trade, so the engine stands aside. Wait for clearer agreement.',
+            'plainBn' => 'AI প্যানেল এই ট্রেডের সাথে দ্বিমত করেছে, তাই ইঞ্জিন এখন ট্রেড করছে না। পরিষ্কার সম্মতির জন্য অপেক্ষা করুন।',
+            'factors' => array_merge([['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'AI panel veto — majority of models disagree', 'labelBn' => 'AI প্যানেল ভেটো — বেশিরভাগ মডেল দ্বিমত']], $fallback['factors']),
+        ]);
+        return ['suggestion' => $sug, 'panel' => ['votes' => $votes, 'consensus' => 'VETO', 'applied' => true, 'noteEn' => 'AI panel vetoed the trade.', 'noteBn' => 'AI প্যানেল ট্রেডটি ভেটো করেছে।']];
+    }
+    $conf = $fallback['confidence']; $applied = false;
+    if ($fallback['signal'] !== 'NEUTRAL' && count($agree)) {
+        $minRank = min(array_map(function ($v) use ($rank) { return $rank[$v['confidence']]; }, $agree));
+        if (count($agree) === count($votes) && count($votes) >= 2 && $okCount >= 5 && $minRank >= $rank[$fallback['confidence']] && $rank[$conf] < 2) {
+            $conf = $order[$rank[$conf] + 1]; $applied = true;
+        } elseif ($minRank < $rank[$conf]) {
+            $conf = $order[$minRank]; $applied = true;
+        }
+    }
+    $pool = count($agree) ? $agree : $votes;
+    usort($pool, function ($a, $b) use ($rank) { return $rank[$b['confidence']] - $rank[$a['confidence']]; });
+    $best = $pool[0];
+    $plainBn = $fallback['plainBn']; $plainEn = $fallback['plainEn'];
+    if ($conf !== $fallback['confidence']) {
+        $plainEn = str_replace(', ' . $fallback['confidence'] . ' confidence)', ', ' . $conf . ' confidence)', $plainEn);
+        $plainBn = str_replace('আস্থা ' . $confBn[$fallback['confidence']] . ')', 'আস্থা ' . $confBn[$conf] . ')', $plainBn);
+    }
+    $consensus = count($against) === 0 ? 'AGREE' : (count($agree) > count($against) ? 'AGREE' : 'MIXED');
+    $sug = array_merge($fallback, ['confidence' => $conf, 'reasonEn' => mb_substr($best['reasonEn'], 0, 600, 'UTF-8'), 'reasonBn' => mb_substr($best['reasonBn'], 0, 600, 'UTF-8'), 'plainBn' => $plainBn, 'plainEn' => $plainEn]);
+    return ['suggestion' => $sug, 'panel' => ['votes' => $votes, 'consensus' => $consensus, 'applied' => $applied, 'noteEn' => 'AI panel: ' . count($agree) . '/' . count($votes) . ' agree (' . $consensus . ').', 'noteBn' => 'AI প্যানেল: ' . count($votes) . 'টির মধ্যে ' . count($agree) . 'টি একমত (' . $consensus . ')।']];
+}
+
+function tb_ai_call_provider($prov, $prompt, $httpPostJson) {
+    if ($prov['id'] === 'gemini') {
+        $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . $prov['model'] . ':generateContent';
+        $body = ['contents' => [['parts' => [['text' => $prompt]]]], 'generationConfig' => ['responseMimeType' => 'application/json', 'temperature' => 0.2]];
+        $response = $httpPostJson($url, ['x-goog-api-key: ' . $prov['key'], 'Content-Type: application/json'], $body, 9);
+        return isset($response['candidates'][0]['content']['parts'][0]['text']) ? $response['candidates'][0]['content']['parts'][0]['text'] : null;
+    }
+    $url = $prov['id'] === 'openrouter' ? 'https://openrouter.ai/api/v1/chat/completions' : 'https://api.groq.com/openai/v1/chat/completions';
+    $headers = ['Authorization: Bearer ' . $prov['key'], 'Content-Type: application/json'];
+    if ($prov['id'] === 'openrouter') { $headers[] = 'HTTP-Referer: https://tradebd.app'; $headers[] = 'X-Title: Tradebd'; }
+    $body = ['model' => $prov['model'], 'temperature' => 0.2, 'messages' => [['role' => 'user', 'content' => $prompt]]];
+    $response = $httpPostJson($url, $headers, $body, 9);
+    return isset($response['choices'][0]['message']['content']) ? $response['choices'][0]['message']['content'] : null;
+}
+
+function tb_build_independent_prompt($asset, $tfKey, $snap, $candles, $fallback) {
+    $tfs = tb_timeframes();
+    $p = $asset['precision'];
+    $f = function ($v, $d) { return $v !== null ? tb_fixed($v, $d) : 'n/a'; };
+    $levelsStr = implode(', ', array_map(function ($l) use ($p) { return $l['type'] . ' ' . tb_round($l['price'], $p) . ' (strength ' . $l['strength'] . ')'; }, $snap['levels']));
+    if ($levelsStr === '') $levelsStr = 'none';
+    $last20 = implode(', ', array_map(function ($c) use ($p) { return tb_round($c['close'], $p); }, array_slice($candles, -20)));
+    $patternStr = $snap['pattern'] ? $snap['pattern']['nameEn'] . ' (' . $snap['pattern']['bias'] . ')' : 'none';
+    $htfTf = $snap['htf'] ? $snap['htf']['timeframe'] : 'n/a';
+    $htfTrend = $snap['htf'] ? $snap['htf']['trend'] : 'n/a';
+    $htfRsi = $snap['htf'] ? $f($snap['htf']['rsi'], 1) : 'n/a';
+    $st = $snap['supertrend'] ? $snap['supertrend']['direction'] . ' @ ' . $snap['supertrend']['value'] : 'n/a';
+    return "You are a disciplined, conservative technical analyst on the Tradebd educational platform. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL) on this setup. Prefer NEUTRAL when the data is mixed or risky. Do not hype.\n\n"
+        . 'Asset: ' . $asset['symbol'] . ' (' . $asset['category'] . ")\n"
+        . 'Timeframe: ' . $tfs[$tfKey]['label'] . "\n"
+        . 'Last price: ' . tb_round($snap['price'], $p) . "\n"
+        . '24-candle change: ' . tb_fixed($snap['changePct'], 2) . "%\n"
+        . 'RSI(14): ' . $f($snap['rsi'], 2) . "\n"
+        . 'MACD histogram: ' . $f($snap['macdHist'], 6) . ' (prev ' . $f($snap['macdHistPrev'], 6) . ")\n"
+        . 'EMA20/50/200: ' . $f($snap['ema20'], $p) . ' / ' . $f($snap['ema50'], $p) . ' / ' . $f($snap['ema200'], $p) . "\n"
+        . 'ATR(14): ' . $f($snap['atr'], 6) . "\n"
+        . 'EMA trend: ' . $snap['trend'] . "\n"
+        . 'ADX(14): ' . $f($snap['adx'], 1) . ' (+DI ' . $f($snap['plusDI'], 1) . ', -DI ' . $f($snap['minusDI'], 1) . ")\n"
+        . 'Volume ratio: ' . $f($snap['volumeRatio'], 2) . "\n"
+        . 'Candlestick pattern: ' . $patternStr . "\n"
+        . 'Higher timeframe (' . $htfTf . '): trend ' . $htfTrend . ', RSI ' . $htfRsi . "\n"
+        . 'Support/Resistance: ' . $levelsStr . "\n"
+        . 'Market regime: ' . $snap['regime'] . ' (BB-width percentile ' . ($snap['bbWidthPct'] !== null ? $snap['bbWidthPct'] : 'n/a') . ")\n"
+        . 'Session: ' . $snap['session']['nameEn'] . ' (liquidity ' . $snap['session']['quality'] . ")\n"
+        . 'Supertrend: ' . $st . "\n"
+        . 'VWAP(50): ' . $f($snap['vwap'], $p) . "\n"
+        . 'Rule-engine lean (for reference, you may disagree): ' . $fallback['signal'] . ' (' . $fallback['confidence'] . ")\n"
+        . 'Last 20 closes: ' . $last20 . "\n\n"
+        . "Rules:\n- Return signal BUY, SELL or NEUTRAL based on YOUR assessment of the data.\n- confidence: low, medium or high. Be conservative.\n- reasonEn: exactly 2 short sentences citing the strongest indicators. reasonBn: the same meaning in natural Bengali (বাংলা). Keep RSI/MACD/EMA/Stop Loss in English script.\n- Use ONLY numbers present in the data above; prefer no numbers. Never invent prices/targets.\n- Educational, not financial advice.\n\n"
+        . 'Return ONLY JSON: {"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}';
+}
+
+function tb_run_ai_panel($asset, $tfKey, $snap, $candles, $fallback, $httpPostJson, $cachedPanel = null) {
+    $providers = tb_ai_providers();
+    $okCount = count(array_filter($fallback['checks'], function ($c) { return $c['ok']; }));
+    if (!count($providers) || !is_callable($httpPostJson)) {
+        $r = tb_ai_consensus_apply([], $fallback, $okCount);
+        return ['suggestion' => $r['suggestion'], 'panel' => $r['panel'], 'engine' => 'rules', 'cache' => null];
+    }
+    if (is_array($cachedPanel) && isset($cachedPanel['panel'], $cachedPanel['at']) && tb_now_ms() - $cachedPanel['at'] < 600000) {
+        $valid = array_values(array_filter($cachedPanel['panel']['votes'], function ($v) use ($snap, $fallback) { return tb_valid_ai_vote($v, $snap, $fallback); }));
+        if (count($valid)) {
+            $r = tb_ai_consensus_apply($valid, $fallback, $okCount);
+            return ['suggestion' => $r['suggestion'], 'panel' => $r['panel'], 'engine' => 'ai', 'cache' => null];
+        }
+    }
+    $prompt = tb_build_independent_prompt($asset, $tfKey, $snap, $candles, $fallback);
+    $votes = [];
+    foreach ($providers as $prov) {
+        $text = tb_ai_call_provider($prov, $prompt, $httpPostJson);
+        if (!is_string($text) || trim($text) === '') continue;
+        $cleaned = trim(preg_replace('/^```json\s*/i', '', preg_replace('/^```\s*/', '', preg_replace('/```\s*$/', '', trim($text)))));
+        $parsed = json_decode($cleaned, true);
+        if (tb_valid_ai_vote($parsed, $snap, $fallback)) {
+            $votes[] = ['provider' => $prov['id'], 'model' => $prov['model'], 'signal' => $parsed['signal'], 'confidence' => $parsed['confidence'], 'reasonEn' => $parsed['reasonEn'], 'reasonBn' => $parsed['reasonBn']];
+        }
+    }
+    $r = tb_ai_consensus_apply($votes, $fallback, $okCount);
+    return ['suggestion' => $r['suggestion'], 'panel' => $r['panel'], 'engine' => count($votes) ? 'ai' : 'rules', 'cache' => count($votes) ? $r['panel'] : null];
+}
+
+
+/* ---------------- Walk-forward backtest (empirical edge) ---------------- */
+
+function tb_run_backtest($asset, $tfKey, $candles, $dataSource) {
+    $startIdx = 200; $step = 5; $horizon = 40;
+    $empty = tb_learning_empty();
+    $trades = 0; $wins = 0; $losses = 0; $sumR = 0.0; $grossWin = 0.0; $grossLoss = 0.0; $peak = 0.0; $maxDD = 0.0;
+    $bySide = ['BUY' => ['trades' => 0, 'wins' => 0, 'sumR' => 0.0], 'SELL' => ['trades' => 0, 'wins' => 0, 'sumR' => 0.0]];
+    $n = count($candles);
+    for ($i = $startIdx; $i < $n - $horizon; $i += $step) {
+        $win = array_slice($candles, 0, $i + 1);
+        $snap = tb_build_snapshot($win, $asset['precision'], null, null);
+        $sug = tb_rule_suggestion($asset, $snap, $win, null, $tfKey, $empty, 0);
+        if ($sug['signal'] === 'NEUTRAL' || $sug['stopLoss'] === null || $sug['takeProfit1'] === null || $sug['entryLow'] === null || $sug['entryHigh'] === null) continue;
+        $rr = $sug['riskReward'] !== null ? $sug['riskReward'] : 2;
+        $outcomeR = null;
+        for ($j = $i + 1; $j <= min($i + $horizon, $n - 1); $j++) {
+            $c = $candles[$j];
+            if ($sug['signal'] === 'BUY') {
+                if ($c['low'] <= $sug['stopLoss']) { $outcomeR = -1; break; }
+                if ($c['high'] >= $sug['takeProfit1']) { $outcomeR = $rr; break; }
+            } else {
+                if ($c['high'] >= $sug['stopLoss']) { $outcomeR = -1; break; }
+                if ($c['low'] <= $sug['takeProfit1']) { $outcomeR = $rr; break; }
+            }
+        }
+        if ($outcomeR === null) continue;
+        $trades++; $sumR += $outcomeR;
+        $bySide[$sug['signal']]['trades']++; $bySide[$sug['signal']]['sumR'] += $outcomeR;
+        if ($outcomeR > 0) { $wins++; $grossWin += $outcomeR; $bySide[$sug['signal']]['wins']++; } else { $losses++; $grossLoss += abs($outcomeR); }
+        $peak = max($peak, $sumR); $maxDD = max($maxDD, $peak - $sumR);
+    }
+    $winRate = $trades > 0 ? $wins / $trades : 0;
+    $expectancyR = $trades > 0 ? $sumR / $trades : 0;
+    $profitFactor = $grossLoss > 0 ? $grossWin / $grossLoss : null;
+    $verdictEn = $trades < 20 ? 'Not enough historical trades yet to judge the edge.' : ($expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : ($expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.'));
+    $verdictBn = $trades < 20 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : ($expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : ($expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।'));
+    return [
+        'assetId' => $asset['id'], 'timeframe' => $tfKey, 'bars' => $n,
+        'from' => $n ? $candles[0]['time'] : 0, 'to' => $n ? $candles[$n - 1]['time'] : 0,
+        'trades' => $trades, 'wins' => $wins, 'losses' => $losses,
+        'winRate' => tb_num($winRate, 4), 'expectancyR' => tb_num($expectancyR, 3),
+        'profitFactor' => $profitFactor !== null ? tb_num($profitFactor, 2) : null, 'maxDrawdownR' => tb_num($maxDD, 2),
+        'bySide' => $bySide, 'dataSource' => $dataSource, 'noteEn' => $verdictEn, 'noteBn' => $verdictBn,
+    ];
+}
+
+
 /* ------------------------------------------------------------------ */
 /* History outcomes + performance math                                 */
 /* ------------------------------------------------------------------ */

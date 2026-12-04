@@ -58,6 +58,8 @@ import {
   type MarketRegime,
   type TradeSuggestion,
   type BrokerSettings,
+  type BacktestResult,
+  type AiPanel,
   type BrokerMode,
   type ExnessAccount,
   DEFAULT_BROKER_SETTINGS,
@@ -827,6 +829,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [countdown, setCountdown] = useState(AUTO_SCAN_SECONDS);
 
   const [detail, setDetail] = useState<FullAnalysis | null>(null);
+  const [backtest, setBacktest] = useState<BacktestResult | null>(null);
   const [detailLoading, setDetailLoading] = useState(true);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
@@ -931,6 +934,11 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         }
         setDetail(json.analysis);
         if (!json.cached) loadHistory();
+        // Best-effort empirical edge (walk-forward backtest), never blocks the analysis.
+        authFetch(`/api/analysis/backtest?asset=${encodeURIComponent(assetId)}&tf=${encodeURIComponent(tf)}`)
+          .then((r) => r.json())
+          .then((b) => { if (seq === requestSeq.current && b.backtest) setBacktest(b.backtest); })
+          .catch(() => {});
       } catch (err: any) {
         if (seq !== requestSeq.current || err?.message === 'AUTH_REQUIRED') return;
         setDetailError(
@@ -1720,6 +1728,37 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 {sug && <ScoreGauge score={sug.score} signal={sug.signal} isBn={isBn} />}
               </div>
 
+              {/* Free AI consensus panel badge */}
+              {detail?.aiPanel && detail.aiPanel.consensus !== 'NONE' && (
+                <div
+                  className={`flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1.5 rounded-lg w-fit ${
+                    detail.aiPanel.consensus === 'VETO'
+                      ? 'bg-rose-500/15 text-rose-300 border border-rose-500/40'
+                      : detail.aiPanel.consensus === 'AGREE'
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
+                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/40'
+                  }`}
+                  title={isBn ? detail.aiPanel.noteBn : detail.aiPanel.noteEn}
+                >
+                  <Brain className="w-3 h-3" />
+                  {isBn ? 'AI প্যানেল' : 'AI panel'} · {detail.aiPanel.votes.length} {isBn ? 'মডেল' : 'models'} ·{' '}
+                  {detail.aiPanel.consensus === 'VETO' ? (isBn ? 'ভেটো' : 'VETO') : detail.aiPanel.consensus === 'AGREE' ? (isBn ? 'একমত' : 'AGREE') : (isBn ? 'মিশ্র' : 'MIXED')}
+                </div>
+              )}
+              {detail?.aiPanel && detail.aiPanel.votes.length > 0 && (
+                <div className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-[#0d0d0d] p-2">
+                  {detail.aiPanel.votes.map((v, i) => (
+                    <div key={i} className="flex items-center justify-between gap-2 text-[9px]">
+                      <span className="font-mono text-slate-400 capitalize">{v.provider}</span>
+                      <span className={`font-bold ${v.signal === 'BUY' ? 'text-emerald-300' : v.signal === 'SELL' ? 'text-rose-300' : 'text-slate-400'}`}>
+                        {v.signal} · {isBn ? (v.confidence === 'high' ? 'উচ্চ' : v.confidence === 'medium' ? 'মাঝারি' : 'কম') : v.confidence}
+                      </span>
+                    </div>
+                  ))}
+                  <p className="text-[8px] text-slate-500 mt-0.5">{isBn ? detail.aiPanel.noteBn : detail.aiPanel.noteEn}</p>
+                </div>
+              )}
+
               {/* Regime + live session badges */}
               {snap && (
                 <div className="flex flex-wrap gap-1.5 text-[9px] font-bold">
@@ -2048,8 +2087,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-400">{isBn ? 'AI ব্যাখ্যা' : 'AI explanation'}</span>
-                      <span className={`font-bold ${detail?.engine === 'gemini' ? 'text-[#22c55e]' : 'text-slate-400'}`}>
-                        {detail?.engine === 'gemini'
+                      <span className={`font-bold ${(detail?.engine === 'gemini' || detail?.engine === 'ai') ? 'text-[#22c55e]' : 'text-slate-400'}`}>
+                        {(detail?.engine === 'gemini' || detail?.engine === 'ai')
                           ? isBn
                             ? 'সংখ্যা মিলিয়ে যাচাই করা ✓'
                             : 'Fact-checked ✓'
@@ -2242,10 +2281,10 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
               )}
 
               <p className="text-[9px] text-slate-500 mt-auto">
-                {detail.engine === 'gemini'
+                {(detail.engine === 'gemini' || detail.engine === 'ai')
                   ? isBn
-                    ? 'ব্যাখ্যা: জেমিনি AI (যাচাইকৃত) · গণনা: রুল ইঞ্জিন · শিক্ষামূলক'
-                    : 'Explanation: Gemini AI (verified) · Math: rule engine · Educational'
+                    ? 'AI প্যানেল (যাচাইকৃত) · গণনা: রুল ইঞ্জিন · শিক্ষামূলক'
+                    : 'AI panel (verified) · Math: rule engine · Educational'
                   : isBn
                     ? 'রুল-বেসড ইঞ্জিন দ্বারা বিশ্লেষিত · শিক্ষামূলক'
                     : 'Analyzed by rule-based engine · Educational'}
@@ -2256,6 +2295,51 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
         {/* Visual trade map — price ladder */}
         {sug && <TradeLadder sug={sug} precision={precision} isBn={isBn} />}
+
+        {/* Empirical edge — walk-forward backtest of the rule engine */}
+        {backtest && (
+          <div className="rounded-xl border border-slate-800 bg-[#0d0d0d] p-3">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-[#38bdf8]" />
+                {isBn ? 'ব্যাকটেস্ট এজ (ওয়াক-ফরওয়ার্ড)' : 'Backtest edge (walk-forward)'}
+              </span>
+              <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${backtest.dataSource === 'simulated' ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
+                {backtest.dataSource === 'simulated' ? (isBn ? 'ডেমো ডেটা' : 'DEMO data') : (isBn ? 'লাইভ ডেটা' : 'LIVE data')}
+              </span>
+            </div>
+            {backtest.trades < 20 ? (
+              <p className="text-[10px] text-slate-500">{isBn ? backtest.noteBn : backtest.noteEn}</p>
+            ) : (
+              <>
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div>
+                    <div className={`text-sm font-bold ${backtest.winRate >= 0.5 ? 'text-emerald-300' : 'text-rose-300'}`}>{(backtest.winRate * 100).toFixed(0)}%</div>
+                    <div className="text-[8px] text-slate-500">{isBn ? 'উইন রেট' : 'Win rate'}</div>
+                  </div>
+                  <div>
+                    <div className={`text-sm font-bold ${backtest.expectancyR > 0 ? 'text-emerald-300' : 'text-rose-300'}`}>{backtest.expectancyR > 0 ? '+' : ''}{backtest.expectancyR.toFixed(2)}R</div>
+                    <div className="text-[8px] text-slate-500">{isBn ? 'এক্সপেক্টেন্সি' : 'Expectancy'}</div>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-200">{backtest.profitFactor != null ? backtest.profitFactor.toFixed(2) : '—'}</div>
+                    <div className="text-[8px] text-slate-500">{isBn ? 'প্রফিট ফ্যাক্টর' : 'Profit factor'}</div>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-200">{backtest.trades}</div>
+                    <div className="text-[8px] text-slate-500">{isBn ? 'ট্রেড' : 'Trades'}</div>
+                  </div>
+                </div>
+                <p className={`text-[10px] mt-2 ${backtest.expectancyR > 0.15 ? 'text-emerald-300' : backtest.expectancyR < -0.15 ? 'text-rose-300' : 'text-amber-300'}`}>
+                  {isBn ? backtest.noteBn : backtest.noteEn}
+                </p>
+              </>
+            )}
+            <p className="text-[8px] text-slate-600 mt-1.5">
+              {isBn ? 'ঐতিহাসিক রিপ্লে — ভবিষ্যতের নিশ্চয়তা নয়। SL-ফার্স্ট, TP1 গ্রেডিং।' : 'Historical replay — not a guarantee. SL-first, TP1 grading.'}
+            </p>
+          </div>
+        )}
 
         {/* Multi-timeframe alignment matrix */}
         {detail && detail.mtf && detail.mtf.length > 0 && (

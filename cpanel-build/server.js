@@ -2293,34 +2293,47 @@ function aiNumbersAllowed(text, snap, fallback) {
   return true;
 }
 var AI_REVIEW_TTL_MS = 10 * 6e4;
-var aiReviewCache = /* @__PURE__ */ new Map();
-function applyAiReview(parsed, fallback) {
-  const conf = CONF_RANK[parsed.confidence] < CONF_RANK[fallback.confidence] ? parsed.confidence : fallback.confidence;
-  let plainBn = fallback.plainBn;
-  let plainEn = fallback.plainEn;
-  if (conf !== fallback.confidence) {
-    plainEn = plainEn.replace(`, ${fallback.confidence} confidence)`, `, ${conf} confidence)`);
-    plainBn = plainBn.replace(`\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[fallback.confidence]})`, `\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[conf]})`);
-  }
-  return {
-    ...fallback,
-    confidence: conf,
-    reasonEn: parsed.reasonEn.slice(0, 600),
-    reasonBn: parsed.reasonBn.slice(0, 600),
-    plainBn,
-    plainEn
-  };
+async function openAiCompatVote(url, key, model, prompt, extraHeaders) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, ...extraHeaders || {} },
+    body: JSON.stringify({ model, temperature: 0.2, messages: [{ role: "user", content: prompt }] })
+  });
+  if (!res.ok) return null;
+  const j = await res.json();
+  return j?.choices?.[0]?.message?.content ?? null;
 }
-function validAiReview(s, snap, fallback) {
+function configuredAiProviders() {
+  const list = [];
+  const gem = getGeminiClient();
+  if (gem) {
+    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    list.push({ id: "gemini", model, call: async (prompt) => {
+      const r = await gem.models.generateContent({ model, contents: prompt, config: { responseMimeType: "application/json", temperature: 0.2 } });
+      return r?.text ?? null;
+    } });
+  }
+  const orKey = process.env.OPENROUTER_API_KEY;
+  if (orKey) {
+    const model = process.env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
+    list.push({ id: "openrouter", model, call: (prompt) => openAiCompatVote("https://openrouter.ai/api/v1/chat/completions", orKey, model, prompt, { "HTTP-Referer": "https://tradebd.app", "X-Title": "Tradebd" }) });
+  }
+  const groqKey = process.env.GROQ_API_KEY;
+  if (groqKey) {
+    const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+    list.push({ id: "groq", model, call: (prompt) => openAiCompatVote("https://api.groq.com/openai/v1/chat/completions", groqKey, model, prompt) });
+  }
+  return list;
+}
+function validAiVote(s, snap, fallback) {
   if (!s || !["BUY", "SELL", "NEUTRAL"].includes(s.signal)) return false;
-  if (s.signal !== fallback.signal) return false;
   if (!["low", "medium", "high"].includes(s.confidence)) return false;
   if (typeof s.reasonEn !== "string" || typeof s.reasonBn !== "string") return false;
   if (s.reasonEn.trim().length < 20 || s.reasonBn.trim().length < 20) return false;
   if (!/[ঀ-৿]/.test(s.reasonBn)) return false;
   if (snap.rsi !== null) {
-    if (s.signal === "BUY" && snap.rsi > 78) return false;
-    if (s.signal === "SELL" && snap.rsi < 22) return false;
+    if (s.signal === "BUY" && snap.rsi > 80) return false;
+    if (s.signal === "SELL" && snap.rsi < 20) return false;
   }
   if (snap.htf && snap.htf.trend !== "MIXED") {
     if (s.signal === "BUY" && snap.htf.trend === "DOWN" && s.confidence === "high") return false;
@@ -2330,88 +2343,209 @@ function validAiReview(s, snap, fallback) {
   if (!aiNumbersAllowed(s.reasonBn, snap, fallback)) return false;
   return true;
 }
-async function geminiSuggestion(asset, tfKey, snap, candles, fallback) {
-  const client = getGeminiClient();
-  if (!client) return { suggestion: fallback, engine: "rules" };
-  const reviewKey = `${asset.id}|${tfKey}|${fallback.signal}|${fallback.confidence}`;
-  const cachedReview = aiReviewCache.get(reviewKey);
-  if (cachedReview && Date.now() - cachedReview.at < AI_REVIEW_TTL_MS && validAiReview(cachedReview.review, snap, fallback)) {
-    return { suggestion: applyAiReview(cachedReview.review, fallback), engine: "gemini" };
+var CONF_ORDER = ["low", "medium", "high"];
+function aiConsensusApply(votes, fallback, okCount) {
+  if (!votes.length) {
+    return { suggestion: fallback, panel: { votes: [], consensus: "NONE", applied: false, noteEn: "No free AI providers configured \u2014 deterministic rule engine only. Set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY to enable the AI panel.", noteBn: "\u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09B8\u09C7\u099F \u0995\u09B0\u09BE \u09A8\u09C7\u0987 \u2014 \u09B6\u09C1\u09A7\u09C1 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u0964 AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09A4\u09C7 GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY \u09A6\u09BF\u09A8\u0964" } };
   }
+  const agree = votes.filter((v) => v.signal === fallback.signal);
+  const against = votes.filter((v) => v.signal !== fallback.signal);
+  if (fallback.signal !== "NEUTRAL" && against.length > votes.length / 2) {
+    const sug2 = {
+      ...fallback,
+      signal: "NEUTRAL",
+      confidence: "low",
+      entryLow: null,
+      entryHigh: null,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      riskReward: null,
+      rr2: null,
+      reasonEn: `AI panel veto: ${against.length}/${votes.length} models disagree with the ${fallback.signal} setup \u2014 standing aside.`,
+      reasonBn: `AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u09AD\u09C7\u099F\u09CB: ${votes.length}\u099F\u09BF\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 ${against.length}\u099F\u09BF \u09AE\u09A1\u09C7\u09B2 ${fallback.signal} \u09B8\u09C7\u099F\u0986\u09AA\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09A6\u09CD\u09AC\u09BF\u09AE\u09A4 \u2014 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964`,
+      plainEn: "The AI panel disagrees with this trade, so the engine stands aside. Wait for clearer agreement.",
+      plainBn: "AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u098F\u0987 \u099F\u09CD\u09B0\u09C7\u09A1\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09A6\u09CD\u09AC\u09BF\u09AE\u09A4 \u0995\u09B0\u09C7\u099B\u09C7, \u09A4\u09BE\u0987 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u099B\u09C7 \u09A8\u09BE\u0964 \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u09B8\u09AE\u09CD\u09AE\u09A4\u09BF\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+      factors: [{ side: "NEUTRAL", weight: 0, labelEn: "AI panel veto \u2014 majority of models disagree", labelBn: "AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u09AD\u09C7\u099F\u09CB \u2014 \u09AC\u09C7\u09B6\u09BF\u09B0\u09AD\u09BE\u0997 \u09AE\u09A1\u09C7\u09B2 \u09A6\u09CD\u09AC\u09BF\u09AE\u09A4" }, ...fallback.factors]
+    };
+    return { suggestion: sug2, panel: { votes, consensus: "VETO", applied: true, noteEn: "AI panel vetoed the trade.", noteBn: "AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u099F\u09CD\u09B0\u09C7\u09A1\u099F\u09BF \u09AD\u09C7\u099F\u09CB \u0995\u09B0\u09C7\u099B\u09C7\u0964" } };
+  }
+  let conf = fallback.confidence;
+  let applied = false;
+  if (fallback.signal !== "NEUTRAL" && agree.length) {
+    const minRank = Math.min(...agree.map((v) => CONF_RANK[v.confidence]));
+    if (agree.length === votes.length && votes.length >= 2 && okCount >= 5 && minRank >= CONF_RANK[fallback.confidence] && CONF_RANK[conf] < 2) {
+      conf = CONF_ORDER[CONF_RANK[conf] + 1];
+      applied = true;
+    } else if (minRank < CONF_RANK[conf]) {
+      conf = CONF_ORDER[minRank];
+      applied = true;
+    }
+  }
+  const best = (agree.length ? agree : votes).slice().sort((a, b) => CONF_RANK[b.confidence] - CONF_RANK[a.confidence])[0];
+  let plainBn = fallback.plainBn;
+  let plainEn = fallback.plainEn;
+  if (conf !== fallback.confidence) {
+    plainEn = plainEn.replace(`, ${fallback.confidence} confidence)`, `, ${conf} confidence)`);
+    plainBn = plainBn.replace(`\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[fallback.confidence]})`, `\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[conf]})`);
+  }
+  const consensus = against.length === 0 ? "AGREE" : agree.length > against.length ? "AGREE" : "MIXED";
+  const sug = { ...fallback, confidence: conf, reasonEn: best.reasonEn.slice(0, 600), reasonBn: best.reasonBn.slice(0, 600), plainBn, plainEn };
+  return { suggestion: sug, panel: { votes, consensus, applied, noteEn: `AI panel: ${agree.length}/${votes.length} agree (${consensus}).`, noteBn: `AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2: ${votes.length}\u099F\u09BF\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 ${agree.length}\u099F\u09BF \u098F\u0995\u09AE\u09A4 (${consensus})\u0964` } };
+}
+function buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback) {
   const p = asset.precision;
-  const okCount = fallback.checks.filter((c) => c.ok).length;
-  const decisionBlock = fallback.signal === "NEUTRAL" ? `Signal: NEUTRAL (no trade \u2014 wait)
-Confidence: ${fallback.confidence}
-Setup checks passed: ${okCount}/6` : `Signal: ${fallback.signal}
-Confidence: ${fallback.confidence}
-Entry zone: ${fallback.entryLow} \u2013 ${fallback.entryHigh}
-Stop-loss: ${fallback.stopLoss}
-Take-profit 1: ${fallback.takeProfit1}
-Take-profit 2: ${fallback.takeProfit2}
-Setup checks passed: ${okCount}/6`;
-  const prompt = `You are a disciplined technical analyst for the Tradebd educational platform.
-A deterministic rule engine has ALREADY decided the signal and computed every trade level from the data below. Your job is ONLY to explain that decision honestly in plain language \u2014 you must not change it.
-
-Rule-engine decision (FINAL):
-${decisionBlock}
+  return `You are a disciplined, conservative technical analyst on the Tradebd educational platform. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL) on this setup. Prefer NEUTRAL when the data is mixed or risky. Do not hype.
 
 Asset: ${asset.symbol} (${asset.category})
 Timeframe: ${TIMEFRAMES[tfKey].label}
 Last price: ${round(snap.price, p)}
 24-candle change: ${snap.changePct.toFixed(2)}%
 RSI(14): ${snap.rsi?.toFixed(2) ?? "n/a"}
-MACD(12,26,9): line ${snap.macd?.toFixed(6) ?? "n/a"}, signal ${snap.macdSignal?.toFixed(6) ?? "n/a"}, histogram ${snap.macdHist?.toFixed(6) ?? "n/a"} (prev ${snap.macdHistPrev?.toFixed(6) ?? "n/a"})
-EMA20: ${snap.ema20?.toFixed(p) ?? "n/a"}, EMA50: ${snap.ema50?.toFixed(p) ?? "n/a"}, EMA200: ${snap.ema200?.toFixed(p) ?? "n/a"}
-Bollinger(20,2): upper ${snap.bbUpper?.toFixed(p) ?? "n/a"}, middle ${snap.bbMiddle?.toFixed(p) ?? "n/a"}, lower ${snap.bbLower?.toFixed(p) ?? "n/a"}
+MACD histogram: ${snap.macdHist?.toFixed(6) ?? "n/a"} (prev ${snap.macdHistPrev?.toFixed(6) ?? "n/a"})
+EMA20/50/200: ${snap.ema20?.toFixed(p) ?? "n/a"} / ${snap.ema50?.toFixed(p) ?? "n/a"} / ${snap.ema200?.toFixed(p) ?? "n/a"}
 ATR(14): ${snap.atr?.toFixed(6) ?? "n/a"}
 EMA trend: ${snap.trend}
 ADX(14): ${snap.adx?.toFixed(1) ?? "n/a"} (+DI ${snap.plusDI?.toFixed(1) ?? "n/a"}, -DI ${snap.minusDI?.toFixed(1) ?? "n/a"})
-Volume ratio (last vs 20-avg): ${snap.volumeRatio?.toFixed(2) ?? "n/a"}
+Volume ratio: ${snap.volumeRatio?.toFixed(2) ?? "n/a"}
 Candlestick pattern: ${snap.pattern ? `${snap.pattern.nameEn} (${snap.pattern.bias})` : "none"}
 Higher timeframe (${snap.htf?.timeframe ?? "n/a"}): trend ${snap.htf?.trend ?? "n/a"}, RSI ${snap.htf?.rsi?.toFixed(1) ?? "n/a"}
-Support/Resistance: ${snap.levels.map((l) => `${l.type} ${round(l.price, p)} (strength ${l.strength})`).join(", ") || "none detected"}
+Support/Resistance: ${snap.levels.map((l) => `${l.type} ${round(l.price, p)} (strength ${l.strength})`).join(", ") || "none"}
 Market regime: ${snap.regime} (BB-width percentile ${snap.bbWidthPct ?? "n/a"})
-Trading session: ${snap.session.nameEn} (liquidity ${snap.session.quality})
-Fibonacci (${snap.fib ? snap.fib.direction + " swing " + snap.fib.swingLow + "\u2192" + snap.fib.swingHigh : "n/a"}): ${snap.fib ? snap.fib.levels.map((l) => `${l.ratio}=${l.price}`).join(", ") : "n/a"}
+Session: ${snap.session.nameEn} (liquidity ${snap.session.quality})
+Supertrend: ${snap.supertrend ? `${snap.supertrend.direction} @ ${snap.supertrend.value}` : "n/a"}
+VWAP(50): ${snap.vwap?.toFixed(p) ?? "n/a"}
+Rule-engine lean (for reference, you may disagree): ${fallback.signal} (${fallback.confidence})
 Last 20 closes: ${candles.slice(-20).map((c) => round(c.close, p)).join(", ")}
 
 Rules:
-- Return the SAME signal: "${fallback.signal}". Never invent a different one.
-- confidence may be equal to or LOWER than "${fallback.confidence}" \u2014 never higher.
-- reasonEn: exactly 2 short sentences explaining WHY this decision fits the data (cite the strongest indicators). reasonBn: the same meaning in natural Bengali (\u09AC\u09BE\u0982\u09B2\u09BE). Keep terms like RSI, MACD, EMA, Stop Loss in English script.
-- Use ONLY numbers that appear in the data above (indicator values, prices, levels). Never invent prices, targets or percentages. Prefer using no numbers at all.
-- If the data is mixed or risky, say so honestly \u2014 do not hype the trade.
-- This is educational, not financial advice.
+- Return signal BUY, SELL or NEUTRAL based on YOUR assessment of the data.
+- confidence: low, medium or high. Be conservative.
+- reasonEn: exactly 2 short sentences citing the strongest indicators. reasonBn: the same meaning in natural Bengali (\u09AC\u09BE\u0982\u09B2\u09BE). Keep RSI/MACD/EMA/Stop Loss in English script.
+- Use ONLY numbers present in the data above; prefer no numbers. Never invent prices/targets.
+- Educational, not financial advice.
 
-Return ONLY JSON:
-{"signal":"${fallback.signal}","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}`;
-  let timer;
-  try {
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("AI timeout")), 9e3);
-    });
-    const response = await Promise.race([
-      client.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
-        config: { responseMimeType: "application/json", temperature: 0.2 }
-      }),
-      timeout
-    ]);
-    const text = response?.text;
-    if (text) {
-      const parsed = JSON.parse(text);
-      if (validAiReview(parsed, snap, fallback)) {
-        aiReviewCache.set(reviewKey, { review: parsed, at: Date.now() });
-        return { suggestion: applyAiReview(parsed, fallback), engine: "gemini" };
+Return ONLY JSON: {"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}`;
+}
+var aiPanelCache = /* @__PURE__ */ new Map();
+async function runAiPanel(asset, tfKey, snap, candles, fallback) {
+  const providers = configuredAiProviders();
+  const okCount = fallback.checks.filter((c) => c.ok).length;
+  if (!providers.length) return { suggestion: fallback, panel: aiConsensusApply([], fallback, okCount).panel, engine: "rules" };
+  const key = `${asset.id}|${tfKey}|${fallback.signal}|${fallback.confidence}|${okCount}`;
+  const cached = aiPanelCache.get(key);
+  if (cached && Date.now() - cached.at < AI_REVIEW_TTL_MS) {
+    const valid = cached.panel.votes.filter((v) => validAiVote(v, snap, fallback));
+    if (valid.length) {
+      const r2 = aiConsensusApply(valid, fallback, okCount);
+      return { suggestion: r2.suggestion, panel: r2.panel, engine: "ai" };
+    }
+  }
+  const prompt = buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback);
+  const votes = [];
+  await Promise.all(providers.map(async (prov) => {
+    let timer;
+    try {
+      const timeout = new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error("AI timeout")), 9e3);
+      });
+      const text = await Promise.race([prov.call(prompt), timeout]);
+      if (typeof text === "string" && text.trim()) {
+        const cleaned = text.replace(/^```json\s*/i, "").replace(/^```\s*/, "").replace(/```\s*$/, "").trim();
+        const parsed = JSON.parse(cleaned);
+        if (validAiVote(parsed, snap, fallback)) {
+          votes.push({ provider: prov.id, model: prov.model, signal: parsed.signal, confidence: parsed.confidence, reasonEn: parsed.reasonEn, reasonBn: parsed.reasonBn });
+        }
+      }
+    } catch {
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }));
+  const r = aiConsensusApply(votes, fallback, okCount);
+  if (votes.length) aiPanelCache.set(key, { panel: r.panel, at: Date.now() });
+  return { suggestion: r.suggestion, panel: r.panel, engine: votes.length ? "ai" : "rules" };
+}
+function runBacktest(asset, tfKey, candles, dataSource) {
+  const startIdx = 200;
+  const step = 5;
+  const horizon = 40;
+  const empty = emptyLearning();
+  let trades = 0, wins = 0, losses = 0, sumR = 0, grossWin = 0, grossLoss = 0, peak = 0, maxDD = 0;
+  const bySide = { BUY: { trades: 0, wins: 0, sumR: 0 }, SELL: { trades: 0, wins: 0, sumR: 0 } };
+  for (let i = startIdx; i < candles.length - horizon; i += step) {
+    const win = candles.slice(0, i + 1);
+    const snap = buildSnapshot(win, asset.precision, null, null);
+    const sug = ruleBasedSuggestion(asset, snap, win, null, tfKey, empty, 0);
+    if (sug.signal === "NEUTRAL" || sug.stopLoss == null || sug.takeProfit1 == null || sug.entryLow == null || sug.entryHigh == null) continue;
+    const entry = (sug.entryLow + sug.entryHigh) / 2;
+    const rr = sug.riskReward ?? 2;
+    let outcomeR2 = null;
+    for (let j = i + 1; j <= Math.min(i + horizon, candles.length - 1); j++) {
+      const c = candles[j];
+      if (sug.signal === "BUY") {
+        if (c.low <= sug.stopLoss) {
+          outcomeR2 = -1;
+          break;
+        }
+        if (c.high >= sug.takeProfit1) {
+          outcomeR2 = rr;
+          break;
+        }
+      } else {
+        if (c.high >= sug.stopLoss) {
+          outcomeR2 = -1;
+          break;
+        }
+        if (c.low <= sug.takeProfit1) {
+          outcomeR2 = rr;
+          break;
+        }
       }
     }
-  } catch {
-  } finally {
-    if (timer) clearTimeout(timer);
+    if (outcomeR2 == null) continue;
+    trades++;
+    sumR += outcomeR2;
+    const side = bySide[sug.signal];
+    side.trades++;
+    side.sumR += outcomeR2;
+    if (outcomeR2 > 0) {
+      wins++;
+      grossWin += outcomeR2;
+      side.wins++;
+    } else {
+      losses++;
+      grossLoss += Math.abs(outcomeR2);
+    }
+    peak = Math.max(peak, sumR);
+    maxDD = Math.max(maxDD, peak - sumR);
   }
-  return { suggestion: fallback, engine: "rules" };
+  const winRate = trades > 0 ? wins / trades : 0;
+  const expectancyR = trades > 0 ? sumR / trades : 0;
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? null : null;
+  const verdictEn = trades < 20 ? "Not enough historical trades yet to judge the edge." : expectancyR > 0.15 ? "Positive historical edge on this asset/timeframe." : expectancyR < -0.15 ? "Negative historical edge \u2014 be cautious or skip this pair." : "Roughly break-even historically \u2014 trade small and selective.";
+  const verdictBn = trades < 20 ? "\u098F\u099C \u09AC\u09BF\u099A\u09BE\u09B0 \u0995\u09B0\u09BE\u09B0 \u09AE\u09A4\u09CB \u09AA\u09B0\u09CD\u09AF\u09BE\u09AA\u09CD\u09A4 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u0996\u09A8\u0993 \u09A8\u09C7\u0987\u0964" : expectancyR > 0.15 ? "\u098F\u0987 \u0985\u09CD\u09AF\u09BE\u09B8\u09C7\u099F/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE\u09C7 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u0987\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C\u0964" : expectancyR < -0.15 ? "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09A8\u09C7\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C \u2014 \u09B8\u09A4\u09B0\u09CD\u0995 \u09B9\u09A8 \u09AC\u09BE \u098F\u0987 \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 \u098F\u09A1\u09BC\u09BE\u09A8\u0964" : "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09AA\u09CD\u09B0\u09BE\u09AF\u09BC \u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8 \u2014 \u099B\u09CB\u099F \u0993 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09C1\u09A8\u0964";
+  return {
+    assetId: asset.id,
+    timeframe: tfKey,
+    bars: candles.length,
+    from: candles[0]?.time ?? 0,
+    to: candles[candles.length - 1]?.time ?? 0,
+    trades,
+    wins,
+    losses,
+    winRate: Number(winRate.toFixed(4)),
+    expectancyR: Number(expectancyR.toFixed(3)),
+    profitFactor: profitFactor != null ? Number(profitFactor.toFixed(2)) : null,
+    maxDrawdownR: Number(maxDD.toFixed(2)),
+    bySide,
+    dataSource,
+    noteEn: verdictEn,
+    noteBn: verdictBn
+  };
 }
+var backtestCache = /* @__PURE__ */ new Map();
+var BACKTEST_TTL_MS = 6 * 60 * 6e4;
 var analysisCache = /* @__PURE__ */ new Map();
 var inflight = /* @__PURE__ */ new Map();
 var historyFile = path2.resolve(__dirname2, "market-analysis-history.json");
@@ -2804,13 +2938,13 @@ async function runAnalysis(asset, tfKey, mode) {
   const ctx = buildContext(asset, tfKey, Date.now(), events, fng, mode);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
   const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey, learning, currentLossStreak());
-  const { suggestion, engine } = await geminiSuggestion(asset, tfKey, snapshot, allCandles, fallback);
-  if (engine === "gemini") {
+  const { suggestion, engine, panel } = await runAiPanel(asset, tfKey, snapshot, allCandles, fallback);
+  if (engine === "ai") {
     suggestion.factors.unshift({
       side: "NEUTRAL",
       weight: 0,
-      labelEn: "Explanation written by Gemini AI and fact-checked against the engine data \u2014 all levels & the score come from the rule engine",
-      labelBn: "\u09AC\u09CD\u09AF\u09BE\u0996\u09CD\u09AF\u09BE Gemini AI-\u098F\u09B0 \u09B2\u09C7\u0996\u09BE \u0993 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u09C7\u09B0 \u09A1\u09C7\u099F\u09BE\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09AE\u09BF\u09B2\u09BF\u09AF\u09BC\u09C7 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u2014 \u09B8\u09AC \u09B2\u09C7\u09AD\u09C7\u09B2 \u0993 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09A5\u09C7\u0995\u09C7"
+      labelEn: "Free AI panel (Gemini / OpenRouter / Groq) reviewed the setup \u2014 levels & score stay from the rule engine",
+      labelBn: "\u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 (Gemini / OpenRouter / Groq) \u09B8\u09C7\u099F\u0986\u09AA \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C7\u099B\u09C7 \u2014 \u09B2\u09C7\u09AD\u09C7\u09B2 \u0993 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09A5\u09C7\u0995\u09C7"
     });
   }
   const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
@@ -2849,6 +2983,7 @@ async function runAnalysis(asset, tfKey, mode) {
       plusDI: adxRes.plusDI.slice(-CHART_CANDLES),
       minusDI: adxRes.minusDI.slice(-CHART_CANDLES)
     },
+    aiPanel: panel,
     mtf,
     nextCandleAt,
     fundamental: ctx.fundamental,
@@ -2934,7 +3069,8 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
       })),
       timeframes: Object.keys(TIMEFRAMES).filter((t) => t !== "1w"),
       scanAssets: SCAN_ASSET_IDS,
-      aiEnabled: Boolean(getGeminiClient()),
+      aiEnabled: configuredAiProviders().length > 0,
+      aiProviders: configuredAiProviders().map((p) => p.id),
       // Forex/metals are live out-of-the-box via keyless Yahoo Finance;
       // TWELVE_DATA_API_KEY is an optional quality upgrade, not a requirement.
       forexLiveEnabled: true
@@ -2971,6 +3107,28 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
     const lot = balance != null && risk != null && entry != null && sl != null ? brokerLotSuggestion(balance, risk, entry, sl, info) : null;
     res.json({ status: "success", spec: { assetId: asset.id, settings, info, session, lot } });
   });
+  app2.get("/api/analysis/backtest", requireAnalysisAdmin, async (req, res) => {
+    const asset = resolveAsset(req, res);
+    if (!asset) return;
+    const tf = resolveTf(req, res);
+    if (!tf) return;
+    const bars = Math.min(1e3, Math.max(260, Number(req.query.bars) || 500));
+    const key = `${asset.id}|${tf}|${bars}`;
+    const hit = backtestCache.get(key);
+    if (hit && Date.now() - hit.at < BACKTEST_TTL_MS) {
+      res.json({ status: "success", cached: true, backtest: hit.result });
+      return;
+    }
+    try {
+      const { candles, dataSource } = await fetchCandles(asset, tf);
+      const result = runBacktest(asset, tf, candles.slice(-bars), dataSource);
+      backtestCache.set(key, { result, at: Date.now() });
+      res.json({ status: "success", cached: false, backtest: result });
+    } catch (err) {
+      console.error("Backtest failed:", err);
+      res.status(500).json({ status: "error", error: "Backtest failed. Please try again." });
+    }
+  });
   app2.get("/api/analysis/analyze", requireAnalysisAdmin, async (req, res) => {
     if (!analyzeLimiter(req, res)) return;
     const asset = resolveAsset(req, res);
@@ -3004,7 +3162,8 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
         status: "success",
         timeframe: tf,
         at: Date.now(),
-        aiEnabled: Boolean(getGeminiClient()),
+        aiEnabled: configuredAiProviders().length > 0,
+        aiProviders: configuredAiProviders().map((p) => p.id),
         items: results.map(({ analysis, cached }) => ({
           asset: {
             id: analysis.asset.id,
