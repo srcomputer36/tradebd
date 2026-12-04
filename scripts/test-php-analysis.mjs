@@ -863,6 +863,33 @@ $out['bt_winrate_range'] = $bt['winRate'] >= 0 && $bt['winRate'] <= 1;
 $out['bt_sides'] = isset($bt['bySide']['BUY'], $bt['bySide']['SELL']);
 $out['bt_source'] = $bt['dataSource'];
 
+// 21) P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate
+$fbQ = ['signal' => 'BUY', 'confidence' => 'high', 'entryLow' => 100, 'entryHigh' => 100.2, 'stopLoss' => 99, 'takeProfit1' => 102.5, 'takeProfit2' => 104, 'riskReward' => 2.5, 'rr2' => 4, 'reasonEn' => 'Rule BUY.', 'reasonBn' => 'রুল BUY।', 'plainEn' => 'p', 'plainBn' => 'প', 'managementEn' => 'm', 'managementBn' => 'ম', 'factors' => []];
+$out['q_spread_xau'] = tb_estimate_spread_price($assetXau, 2400);
+$out['q_spread_eur'] = tb_estimate_spread_price($asset, 1.1);
+$out['q_spread_jpy'] = tb_estimate_spread_price($assetUsdJpy, 150);
+$qDemo = tb_apply_quality_gates($fbQ, $asset, 'simulated', null);
+$out['q_demo_signal'] = $qDemo['suggestion']['signal'];
+$out['q_demo_flag'] = $qDemo['quality']['demoBlocked'];
+$out['q_demo_levels_null'] = $qDemo['suggestion']['stopLoss'] === null;
+$fbCost = array_merge($fbQ, ['takeProfit1' => 101.3]); // reward 1.2 / risk 1.1 -> RR < 1.5 after cost
+$qCost = tb_apply_quality_gates($fbCost, $asset, 'live', null);
+$out['q_cost_signal'] = $qCost['suggestion']['signal'];
+$out['q_cost_rr'] = $qCost['quality']['cost']['rrAfterCost'];
+$qBlock = tb_apply_quality_gates($fbQ, $asset, 'live', ['trades' => 40, 'expectancyR' => -0.3]);
+$out['q_block_signal'] = $qBlock['suggestion']['signal'];
+$out['q_block_gate'] = $qBlock['quality']['edge']['gate'];
+$qCaution = tb_apply_quality_gates($fbQ, $asset, 'live', ['trades' => 40, 'expectancyR' => 0.05]);
+$out['q_caution_signal'] = $qCaution['suggestion']['signal'];
+$out['q_caution_conf'] = $qCaution['suggestion']['confidence'];
+$qPass = tb_apply_quality_gates($fbQ, $asset, 'live', ['trades' => 40, 'expectancyR' => 0.5]);
+$out['q_pass_signal'] = $qPass['suggestion']['signal'];
+$out['q_pass_conf'] = $qPass['suggestion']['confidence'];
+$out['q_pass_rr'] = $qPass['quality']['cost']['rrAfterCost'];
+$qInsuff = tb_apply_quality_gates($fbQ, $asset, 'live', ['trades' => 10, 'expectancyR' => -0.5]);
+$out['q_insuff_signal'] = $qInsuff['suggestion']['signal'];
+$out['q_insuff_gate'] = $qInsuff['quality']['edge']['gate'];
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -926,6 +953,11 @@ echo json_encode($out);
   check('AI panel no providers -> NONE; NEUTRAL never upgraded', u.ai_none_consensus === 'NONE' && u.ai_neutral_stays === true, JSON.stringify({ none: u.ai_none_consensus, neu: u.ai_neutral_stays }));
   check('AI panel NEUTRAL keeps rule reason (no dissenting text borrowed)', u.ai_neutral_reason_kept === true, String(u.ai_neutral_reason_kept));
   check('walk-forward backtest: deterministic shape + bounded win-rate', u.bt_bars === 400 && u.bt_winrate_range === true && u.bt_sides === true && u.bt_source === 'simulated' && typeof u.bt_expectancy === 'number', JSON.stringify({ bars: u.bt_bars, trades: u.bt_trades, wr: u.bt_winrate, exp: u.bt_expectancy }));
+  check('quality: spread estimates (gold 0.2 / fx 0.00012 / JPY 0.015)', Math.abs(u.q_spread_xau - 0.2) < 1e-9 && Math.abs(u.q_spread_eur - 0.00012) < 1e-9 && Math.abs(u.q_spread_jpy - 0.015) < 1e-9, JSON.stringify({ xau: u.q_spread_xau, eur: u.q_spread_eur, jpy: u.q_spread_jpy }));
+  check('quality: DEMO data suppresses trade -> NEUTRAL + levels cleared', u.q_demo_signal === 'NEUTRAL' && u.q_demo_flag === true && u.q_demo_levels_null === true, JSON.stringify({ s: u.q_demo_signal, f: u.q_demo_flag }));
+  check('quality: cost-adjusted RR < 1.5 blocks trade', u.q_cost_signal === 'NEUTRAL' && u.q_cost_rr < 1.5, JSON.stringify({ s: u.q_cost_signal, rr: u.q_cost_rr }));
+  check('quality: negative edge (>=30 trades) BLOCKS; weak edge CAUTION caps confidence', u.q_block_signal === 'NEUTRAL' && u.q_block_gate === 'BLOCK' && u.q_caution_signal === 'BUY' && u.q_caution_conf === 'medium', JSON.stringify({ block: u.q_block_signal, gate: u.q_block_gate, caut: u.q_caution_conf }));
+  check('quality: positive edge PASS keeps signal; insufficient sample does not block', u.q_pass_signal === 'BUY' && u.q_pass_conf === 'high' && u.q_pass_rr >= 1.5 && u.q_insuff_signal === 'BUY' && u.q_insuff_gate === 'INSUFFICIENT', JSON.stringify({ pass: u.q_pass_signal, rr: u.q_pass_rr, insuff: u.q_insuff_gate }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }

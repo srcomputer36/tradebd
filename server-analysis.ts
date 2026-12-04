@@ -2523,6 +2523,119 @@ const backtestCache = new Map<string, { result: BacktestResult; at: number }>();
 const BACKTEST_TTL_MS = 6 * 60 * 60_000;
 
 /* ------------------------------------------------------------------ */
+/* P0 quality gates: DEMO protection + cost model + expectancy gate    */
+/* ------------------------------------------------------------------ */
+
+export interface QualityInfo {
+  demoBlocked: boolean;
+  cost: { spreadPrice: number; costR: number | null; rrAfterCost: number | null };
+  edge: { trades: number; expectancyR: number; gate: 'PASS' | 'CAUTION' | 'BLOCK' | 'INSUFFICIENT' } | null;
+  blocked: boolean;
+  reasonsEn: string[];
+  reasonsBn: string[];
+}
+
+/** Broker-agnostic spread estimate in price units (dominant trading cost). */
+function estimateSpreadPrice(asset: AnalysisAsset, price: number): number {
+  if (asset.category === 'crypto') return price * 0.0005; // ~0.05%
+  if (asset.id === 'xau-usd') return 0.01 * 20;            // gold ~20 pips
+  if (asset.id === 'xag-usd') return 0.001 * 20;           // silver ~20 pips
+  if (asset.id.includes('jpy')) return 0.01 * 1.5;         // JPY pip 0.01
+  return 0.0001 * 1.2;                                     // fx major ~1.2 pip
+}
+
+const EDGE_MIN_SAMPLES = 30;
+
+/** Cached walk-forward edge per asset|tf (6h TTL) used by the expectancy gate. */
+const edgeCache = new Map<string, { edge: BacktestResult; at: number }>();
+function getEdge(asset: AnalysisAsset, tfKey: string, candles: Candle[], dataSource: 'live' | 'simulated'): BacktestResult {
+  const key = `${asset.id}|${tfKey}`;
+  const hit = edgeCache.get(key);
+  if (hit && Date.now() - hit.at < BACKTEST_TTL_MS) return hit.edge;
+  const edge = runBacktest(asset, tfKey, candles, dataSource);
+  edgeCache.set(key, { edge, at: Date.now() });
+  return edge;
+}
+
+/**
+ * Final correctness overlay applied AFTER the rule engine + AI panel:
+ *  - DEMO data never yields an actionable trade suggestion (educational only).
+ *  - Cost-adjusted reward:risk must be >= 1.5 after spread.
+ *  - A sufficiently-sampled negative historical edge blocks the trade; a weak
+ *    edge only caps confidence. Levels/score otherwise stay rule-engine.
+ */
+export function applyQualityGates(
+  sug: TradeSuggestion, asset: AnalysisAsset, dataSource: 'live' | 'simulated', edge: BacktestResult | null,
+): { suggestion: TradeSuggestion; quality: QualityInfo } {
+  const reasonsEn: string[] = []; const reasonsBn: string[] = [];
+  let costR: number | null = null; let rrAfterCost: number | null = null;
+  const actionable = sug.signal !== 'NEUTRAL' && sug.entryLow != null && sug.entryHigh != null && sug.stopLoss != null && sug.takeProfit1 != null;
+  const entryMid = actionable ? (sug.entryLow! + sug.entryHigh!) / 2 : null;
+  const spread = estimateSpreadPrice(asset, entryMid ?? 1);
+  if (actionable && entryMid != null) {
+    const riskPrice = Math.abs(entryMid - sug.stopLoss!);
+    const rewardPrice = Math.abs(sug.takeProfit1! - entryMid);
+    if (riskPrice > 0) {
+      costR = spread / riskPrice;
+      rrAfterCost = (rewardPrice - spread) / (riskPrice + spread);
+    }
+  }
+  let edgeGate: QualityInfo['edge'] = null;
+  if (edge) {
+    const g = edge.trades < EDGE_MIN_SAMPLES ? 'INSUFFICIENT' : edge.expectancyR < 0 ? 'BLOCK' : edge.expectancyR < 0.15 ? 'CAUTION' : 'PASS';
+    edgeGate = { trades: edge.trades, expectancyR: edge.expectancyR, gate: g };
+  }
+  let out = sug; let blocked = false; let demoBlocked = false;
+  const forceNeutral = (en: string, bn: string) => {
+    blocked = true;
+    out = {
+      ...out, signal: 'NEUTRAL', confidence: 'low',
+      entryLow: null, entryHigh: null, stopLoss: null, takeProfit1: null, takeProfit2: null, riskReward: null, rr2: null,
+      reasonEn: en, reasonBn: bn,
+      plainEn: en, plainBn: bn,
+      managementEn: 'No position. Wait for a clearer setup; re-check after the next auto-scan.',
+      managementBn: 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।',
+      factors: [{ side: 'NEUTRAL', weight: 0, labelEn: en, labelBn: bn }, ...out.factors],
+    };
+  };
+  // 1) DEMO protection — simulated data is educational only.
+  if (dataSource === 'simulated' && sug.signal !== 'NEUTRAL') {
+    demoBlocked = true;
+    forceNeutral(
+      'Demo data: live market feed unreachable, so no real trade suggestion is given. This preview is educational only.',
+      'ডেমো ডেটা: লাইভ মার্কেট ফিড পাওয়া যায়নি, তাই প্রকৃত ট্রেড সাজেশন দেওয়া হচ্ছে না। এই প্রিভিউ শুধু শিক্ষামূলক।',
+    );
+    reasonsEn.push('Demo data — trade suggestion suppressed'); reasonsBn.push('ডেমো ডেটা — ট্রেড সাজেশন বন্ধ');
+  }
+  // 2) Cost gate — cost-adjusted RR must be >= 1.5.
+  else if (actionable && rrAfterCost != null && rrAfterCost < 1.5) {
+    forceNeutral(
+      `After spread cost the reward:risk is only ${rrAfterCost.toFixed(2)} (< 1.5) — not worth the risk. Standing aside.`,
+      `স্প্রেড খরচের পর রিওয়ার্ড:রিস্ক মাত্র ${rrAfterCost.toFixed(2)} (< ১.৫) — ঝুঁকির তুলনায় লাভজনক নয়। এখন ট্রেড নয়।`,
+    );
+    reasonsEn.push('Cost-adjusted RR < 1.5'); reasonsBn.push('কস্ট-পরবর্তী RR < ১.৫');
+  }
+  // 3) Expectancy gate — block negative edge, caution on weak edge.
+  else if (actionable && edgeGate && edgeGate.gate === 'BLOCK') {
+    forceNeutral(
+      `Historical edge is negative (${edgeGate.expectancyR.toFixed(2)}R over ${edgeGate.trades} trades) — this pair/timeframe has not been profitable. Standing aside.`,
+      `ঐতিহাসিক এজ নেতিবাচক (${edgeGate.trades} ট্রেডে ${edgeGate.expectancyR.toFixed(2)}R) — এই পেয়ার/টাইমফ্রেম লাভজনক ছিল না। এখন ট্রেড নয়।`,
+    );
+    reasonsEn.push('Negative historical edge'); reasonsBn.push('নেতিবাচক ঐতিহাসিক এজ');
+  } else if (actionable && edgeGate && edgeGate.gate === 'CAUTION' && out.confidence === 'high') {
+    out = { ...out, confidence: 'medium' };
+    reasonsEn.push('Weak historical edge — confidence capped'); reasonsBn.push('দুর্বল ঐতিহাসিক এজ — আস্থা কমানো হলো');
+  }
+  const quality: QualityInfo = {
+    demoBlocked,
+    cost: { spreadPrice: Number(spread.toFixed(6)), costR: costR != null ? Number(costR.toFixed(3)) : null, rrAfterCost: rrAfterCost != null ? Number(rrAfterCost.toFixed(2)) : null },
+    edge: edgeGate, blocked, reasonsEn, reasonsBn,
+  };
+  return { suggestion: out, quality };
+}
+
+
+/* ------------------------------------------------------------------ */
 /* Analysis pipeline + cache + history                                 */
 /* ------------------------------------------------------------------ */
 
@@ -2535,6 +2648,7 @@ interface FullAnalysis {
   dataNote?: string;
   engine: 'gemini' | 'rules' | 'ai';
   aiPanel: AiPanel;
+  quality: QualityInfo;
   snapshot: IndicatorSnapshot;
   suggestion: TradeSuggestion;
   candles: Candle[];
@@ -3111,6 +3225,9 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
       labelBn: 'ফ্রি AI প্যানেল (Gemini / OpenRouter / Groq) সেটআপ যাচাই করেছে — লেভেল ও স্কোর রুল ইঞ্জিন থেকে',
     });
   }
+  // P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate.
+  const edge = getEdge(asset, tfKey, allCandles, dataSource);
+  const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
   const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
   const nextCandleAt = allCandles[allCandles.length - 1].time + tfMs;
 
@@ -3134,7 +3251,8 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
     dataNote: note,
     engine,
     snapshot,
-    suggestion,
+    suggestion: gated,
+    quality,
     candles: chartCandles,
     series: {
       ema20,

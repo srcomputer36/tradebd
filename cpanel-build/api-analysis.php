@@ -664,6 +664,20 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
         ]);
     }
 
+    // P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate.
+    $dataSource = $fetch['dataSource'];
+    $edgeKey = $asset['id'] . '|' . $tfKey;
+    if (isset($cache['edges'][$edgeKey]) && tb_now_ms() - $cache['edges'][$edgeKey]['at'] < 21600000) {
+        $edge = $cache['edges'][$edgeKey]['edge'];
+    } else {
+        $edge = tb_run_backtest($asset, $tfKey, $allCandles, $dataSource);
+        if (!isset($cache['edges']) || !is_array($cache['edges'])) $cache['edges'] = [];
+        $cache['edges'][$edgeKey] = ['edge' => $edge, 'at' => tb_now_ms()];
+    }
+    $qg = tb_apply_quality_gates($suggestion, $asset, $dataSource, $edge);
+    $suggestion = $qg['suggestion'];
+    $quality = $qg['quality'];
+
     // Multi-timeframe matrix: crypto fetches freely; forex reads cache only.
     $mtf = [];
     foreach (['5m', '15m', '1h', '4h', '1d'] as $tf) {
@@ -716,6 +730,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
             'minusDI' => $tail($adxRes['minusDI']),
         ],
         'aiPanel' => $aiPanel,
+        'quality' => $quality,
         'mtf' => $mtf,
         'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
         'fundamental' => $ctx['fundamental'],

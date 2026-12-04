@@ -267,6 +267,15 @@ export interface AiPanel {
   noteBn: string;
 }
 
+export interface QualityInfo {
+  demoBlocked: boolean;
+  cost: { spreadPrice: number; costR: number | null; rrAfterCost: number | null };
+  edge: { trades: number; expectancyR: number; gate: 'PASS' | 'CAUTION' | 'BLOCK' | 'INSUFFICIENT' } | null;
+  blocked: boolean;
+  reasonsEn: string[];
+  reasonsBn: string[];
+}
+
 export interface FullAnalysis {
   id: string;
   at: number;
@@ -276,6 +285,7 @@ export interface FullAnalysis {
   dataNote?: string;
   engine: 'gemini' | 'rules' | 'ai';
   aiPanel?: AiPanel;
+  quality?: QualityInfo;
   snapshot: IndicatorSnapshot;
   suggestion: TradeSuggestion;
   candles: Candle[];

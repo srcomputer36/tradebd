@@ -1759,6 +1759,33 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
                 </div>
               )}
 
+              {/* P0 quality gate: DEMO protection + cost-adjusted RR + historical edge */}
+              {detail?.quality && (
+                <div className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-[#0d0d0d] p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[9px] font-bold text-slate-400">{isBn ? 'মান-গেট (সততা)' : 'Quality gate'}</span>
+                    {detail.quality.demoBlocked ? (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">{isBn ? 'ডেমো — ট্রেড নয়' : 'DEMO — no trade'}</span>
+                    ) : detail.quality.blocked ? (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300">{isBn ? 'ব্লকড' : 'BLOCKED'}</span>
+                    ) : (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">{isBn ? 'উত্তীর্ণ' : 'PASS'}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[8px] text-slate-500">
+                    {detail.quality.cost.rrAfterCost != null && (
+                      <span>{isBn ? 'কস্ট-পরবর্তী RR' : 'RR after cost'}: <b className={detail.quality.cost.rrAfterCost >= 1.5 ? 'text-emerald-300' : 'text-rose-300'}>{detail.quality.cost.rrAfterCost.toFixed(2)}</b></span>
+                    )}
+                    {detail.quality.edge && (
+                      <span>{isBn ? 'ঐতিহাসিক এজ' : 'Hist. edge'}: <b className={detail.quality.edge.expectancyR > 0 ? 'text-emerald-300' : 'text-rose-300'}>{detail.quality.edge.expectancyR > 0 ? '+' : ''}{detail.quality.edge.expectancyR.toFixed(2)}R</b> ({detail.quality.edge.trades} {isBn ? 'ট্রেড' : 'trades'}, {detail.quality.edge.gate})</span>
+                    )}
+                  </div>
+                  {detail.quality.reasonsBn.length > 0 && (
+                    <p className="text-[8px] text-slate-500">{isBn ? detail.quality.reasonsBn.join(' · ') : detail.quality.reasonsEn.join(' · ')}</p>
+                  )}
+                </div>
+              )}
+
               {/* Regime + live session badges */}
               {snap && (
                 <div className="flex flex-wrap gap-1.5 text-[9px] font-bold">
