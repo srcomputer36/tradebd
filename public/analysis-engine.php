@@ -1971,6 +1971,8 @@ function tb_ai_consensus_apply($votes, $fallback, $okCount) {
             'reasonBn' => 'AI প্যানেল ভেটো: ' . count($votes) . 'টির মধ্যে ' . count($against) . 'টি মডেল ' . $fallback['signal'] . ' সেটআপের সাথে দ্বিমত — এখন ট্রেড নয়।',
             'plainEn' => 'The AI panel disagrees with this trade, so the engine stands aside. Wait for clearer agreement.',
             'plainBn' => 'AI প্যানেল এই ট্রেডের সাথে দ্বিমত করেছে, তাই ইঞ্জিন এখন ট্রেড করছে না। পরিষ্কার সম্মতির জন্য অপেক্ষা করুন।',
+            'managementEn' => 'No position. Wait for a clearer setup; re-check after the next auto-scan.',
+            'managementBn' => 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।',
             'factors' => array_merge([['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => 'AI panel veto — majority of models disagree', 'labelBn' => 'AI প্যানেল ভেটো — বেশিরভাগ মডেল দ্বিমত']], $fallback['factors']),
         ]);
         return ['suggestion' => $sug, 'panel' => ['votes' => $votes, 'consensus' => 'VETO', 'applied' => true, 'noteEn' => 'AI panel vetoed the trade.', 'noteBn' => 'AI প্যানেল ট্রেডটি ভেটো করেছে।']];
@@ -1978,22 +1980,29 @@ function tb_ai_consensus_apply($votes, $fallback, $okCount) {
     $conf = $fallback['confidence']; $applied = false;
     if ($fallback['signal'] !== 'NEUTRAL' && count($agree)) {
         $minRank = min(array_map(function ($v) use ($rank) { return $rank[$v['confidence']]; }, $agree));
-        if (count($agree) === count($votes) && count($votes) >= 2 && $okCount >= 5 && $minRank >= $rank[$fallback['confidence']] && $rank[$conf] < 2) {
+        if (count($agree) === count($votes) && count($votes) >= 2 && $okCount >= 5 && $minRank === 2 && $rank[$conf] < 2) {
             $conf = $order[$rank[$conf] + 1]; $applied = true;
         } elseif ($minRank < $rank[$conf]) {
             $conf = $order[$minRank]; $applied = true;
         }
     }
-    $pool = count($agree) ? $agree : $votes;
-    usort($pool, function ($a, $b) use ($rank) { return $rank[$b['confidence']] - $rank[$a['confidence']]; });
-    $best = $pool[0];
+    // Only borrow reasoning from models that AGREE with the final signal; if
+    // none agree, keep the rule engine's own text so it never contradicts the signal.
+    $reasonEn = $fallback['reasonEn']; $reasonBn = $fallback['reasonBn'];
+    if (count($agree)) {
+        $pool = $agree;
+        usort($pool, function ($a, $b) use ($rank) { return $rank[$b['confidence']] - $rank[$a['confidence']]; });
+        $best = $pool[0];
+        $reasonEn = mb_substr($best['reasonEn'], 0, 600, 'UTF-8');
+        $reasonBn = mb_substr($best['reasonBn'], 0, 600, 'UTF-8');
+    }
     $plainBn = $fallback['plainBn']; $plainEn = $fallback['plainEn'];
     if ($conf !== $fallback['confidence']) {
         $plainEn = str_replace(', ' . $fallback['confidence'] . ' confidence)', ', ' . $conf . ' confidence)', $plainEn);
         $plainBn = str_replace('আস্থা ' . $confBn[$fallback['confidence']] . ')', 'আস্থা ' . $confBn[$conf] . ')', $plainBn);
     }
     $consensus = count($against) === 0 ? 'AGREE' : (count($agree) > count($against) ? 'AGREE' : 'MIXED');
-    $sug = array_merge($fallback, ['confidence' => $conf, 'reasonEn' => mb_substr($best['reasonEn'], 0, 600, 'UTF-8'), 'reasonBn' => mb_substr($best['reasonBn'], 0, 600, 'UTF-8'), 'plainBn' => $plainBn, 'plainEn' => $plainEn]);
+    $sug = array_merge($fallback, ['confidence' => $conf, 'reasonEn' => $reasonEn, 'reasonBn' => $reasonBn, 'plainBn' => $plainBn, 'plainEn' => $plainEn]);
     return ['suggestion' => $sug, 'panel' => ['votes' => $votes, 'consensus' => $consensus, 'applied' => $applied, 'noteEn' => 'AI panel: ' . count($agree) . '/' . count($votes) . ' agree (' . $consensus . ').', 'noteBn' => 'AI প্যানেল: ' . count($votes) . 'টির মধ্যে ' . count($agree) . 'টি একমত (' . $consensus . ')।']];
 }
 
@@ -2092,10 +2101,18 @@ function tb_run_backtest($asset, $tfKey, $candles, $dataSource) {
         $snap = tb_build_snapshot($win, $asset['precision'], null, null);
         $sug = tb_rule_suggestion($asset, $snap, $win, null, $tfKey, $empty, 0);
         if ($sug['signal'] === 'NEUTRAL' || $sug['stopLoss'] === null || $sug['takeProfit1'] === null || $sug['entryLow'] === null || $sug['entryHigh'] === null) continue;
+        $entry = ($sug['entryLow'] + $sug['entryHigh']) / 2;
         $rr = $sug['riskReward'] !== null ? $sug['riskReward'] : 2;
         $outcomeR = null;
+        $filled = false;
         for ($j = $i + 1; $j <= min($i + $horizon, $n - 1); $j++) {
             $c = $candles[$j];
+            if (!$filled) {
+                // Limit entry at the zone mid: BUY fills when price dips to it,
+                // SELL when price rallies to it. Unfilled setups are not trades.
+                if ($sug['signal'] === 'BUY' ? $c['low'] <= $entry : $c['high'] >= $entry) $filled = true;
+                else continue;
+            }
             if ($sug['signal'] === 'BUY') {
                 if ($c['low'] <= $sug['stopLoss']) { $outcomeR = -1; break; }
                 if ($c['high'] >= $sug['takeProfit1']) { $outcomeR = $rr; break; }

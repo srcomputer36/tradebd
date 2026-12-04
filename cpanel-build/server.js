@@ -2366,6 +2366,8 @@ function aiConsensusApply(votes, fallback, okCount) {
       reasonBn: `AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u09AD\u09C7\u099F\u09CB: ${votes.length}\u099F\u09BF\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 ${against.length}\u099F\u09BF \u09AE\u09A1\u09C7\u09B2 ${fallback.signal} \u09B8\u09C7\u099F\u0986\u09AA\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09A6\u09CD\u09AC\u09BF\u09AE\u09A4 \u2014 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964`,
       plainEn: "The AI panel disagrees with this trade, so the engine stands aside. Wait for clearer agreement.",
       plainBn: "AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u098F\u0987 \u099F\u09CD\u09B0\u09C7\u09A1\u09C7\u09B0 \u09B8\u09BE\u09A5\u09C7 \u09A6\u09CD\u09AC\u09BF\u09AE\u09A4 \u0995\u09B0\u09C7\u099B\u09C7, \u09A4\u09BE\u0987 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u099B\u09C7 \u09A8\u09BE\u0964 \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u09B8\u09AE\u09CD\u09AE\u09A4\u09BF\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+      managementEn: "No position. Wait for a clearer setup; re-check after the next auto-scan.",
+      managementBn: "\u0995\u09CB\u09A8\u09CB \u09AA\u099C\u09BF\u09B6\u09A8 \u09A8\u09AF\u09BC\u0964 \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u09B8\u09C7\u099F\u0986\u09AA\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8; \u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 \u0985\u099F\u09CB-\u09B8\u09CD\u0995\u09CD\u09AF\u09BE\u09A8\u09C7 \u0986\u09AC\u09BE\u09B0 \u09A6\u09C7\u0996\u09C1\u09A8\u0964",
       factors: [{ side: "NEUTRAL", weight: 0, labelEn: "AI panel veto \u2014 majority of models disagree", labelBn: "AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u09AD\u09C7\u099F\u09CB \u2014 \u09AC\u09C7\u09B6\u09BF\u09B0\u09AD\u09BE\u0997 \u09AE\u09A1\u09C7\u09B2 \u09A6\u09CD\u09AC\u09BF\u09AE\u09A4" }, ...fallback.factors]
     };
     return { suggestion: sug2, panel: { votes, consensus: "VETO", applied: true, noteEn: "AI panel vetoed the trade.", noteBn: "AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u099F\u09CD\u09B0\u09C7\u09A1\u099F\u09BF \u09AD\u09C7\u099F\u09CB \u0995\u09B0\u09C7\u099B\u09C7\u0964" } };
@@ -2374,7 +2376,7 @@ function aiConsensusApply(votes, fallback, okCount) {
   let applied = false;
   if (fallback.signal !== "NEUTRAL" && agree.length) {
     const minRank = Math.min(...agree.map((v) => CONF_RANK[v.confidence]));
-    if (agree.length === votes.length && votes.length >= 2 && okCount >= 5 && minRank >= CONF_RANK[fallback.confidence] && CONF_RANK[conf] < 2) {
+    if (agree.length === votes.length && votes.length >= 2 && okCount >= 5 && minRank === CONF_RANK.high && CONF_RANK[conf] < 2) {
       conf = CONF_ORDER[CONF_RANK[conf] + 1];
       applied = true;
     } else if (minRank < CONF_RANK[conf]) {
@@ -2382,7 +2384,13 @@ function aiConsensusApply(votes, fallback, okCount) {
       applied = true;
     }
   }
-  const best = (agree.length ? agree : votes).slice().sort((a, b) => CONF_RANK[b.confidence] - CONF_RANK[a.confidence])[0];
+  let reasonEn = fallback.reasonEn;
+  let reasonBn = fallback.reasonBn;
+  if (agree.length) {
+    const best = agree.slice().sort((a, b) => CONF_RANK[b.confidence] - CONF_RANK[a.confidence])[0];
+    reasonEn = best.reasonEn.slice(0, 600);
+    reasonBn = best.reasonBn.slice(0, 600);
+  }
   let plainBn = fallback.plainBn;
   let plainEn = fallback.plainEn;
   if (conf !== fallback.confidence) {
@@ -2390,7 +2398,7 @@ function aiConsensusApply(votes, fallback, okCount) {
     plainBn = plainBn.replace(`\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[fallback.confidence]})`, `\u0986\u09B8\u09CD\u09A5\u09BE ${CONF_BN[conf]})`);
   }
   const consensus = against.length === 0 ? "AGREE" : agree.length > against.length ? "AGREE" : "MIXED";
-  const sug = { ...fallback, confidence: conf, reasonEn: best.reasonEn.slice(0, 600), reasonBn: best.reasonBn.slice(0, 600), plainBn, plainEn };
+  const sug = { ...fallback, confidence: conf, reasonEn, reasonBn, plainBn, plainEn };
   return { suggestion: sug, panel: { votes, consensus, applied, noteEn: `AI panel: ${agree.length}/${votes.length} agree (${consensus}).`, noteBn: `AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2: ${votes.length}\u099F\u09BF\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 ${agree.length}\u099F\u09BF \u098F\u0995\u09AE\u09A4 (${consensus})\u0964` } };
 }
 function buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback) {
@@ -2481,8 +2489,13 @@ function runBacktest(asset, tfKey, candles, dataSource) {
     const entry = (sug.entryLow + sug.entryHigh) / 2;
     const rr = sug.riskReward ?? 2;
     let outcomeR2 = null;
+    let filled = false;
     for (let j = i + 1; j <= Math.min(i + horizon, candles.length - 1); j++) {
       const c = candles[j];
+      if (!filled) {
+        if (sug.signal === "BUY" ? c.low <= entry : c.high >= entry) filled = true;
+        else continue;
+      }
       if (sug.signal === "BUY") {
         if (c.low <= sug.stopLoss) {
           outcomeR2 = -1;
@@ -2522,7 +2535,7 @@ function runBacktest(asset, tfKey, candles, dataSource) {
   }
   const winRate = trades > 0 ? wins / trades : 0;
   const expectancyR = trades > 0 ? sumR / trades : 0;
-  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? null : null;
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
   const verdictEn = trades < 20 ? "Not enough historical trades yet to judge the edge." : expectancyR > 0.15 ? "Positive historical edge on this asset/timeframe." : expectancyR < -0.15 ? "Negative historical edge \u2014 be cautious or skip this pair." : "Roughly break-even historically \u2014 trade small and selective.";
   const verdictBn = trades < 20 ? "\u098F\u099C \u09AC\u09BF\u099A\u09BE\u09B0 \u0995\u09B0\u09BE\u09B0 \u09AE\u09A4\u09CB \u09AA\u09B0\u09CD\u09AF\u09BE\u09AA\u09CD\u09A4 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u0996\u09A8\u0993 \u09A8\u09C7\u0987\u0964" : expectancyR > 0.15 ? "\u098F\u0987 \u0985\u09CD\u09AF\u09BE\u09B8\u09C7\u099F/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE\u09C7 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u0987\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C\u0964" : expectancyR < -0.15 ? "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09A8\u09C7\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C \u2014 \u09B8\u09A4\u09B0\u09CD\u0995 \u09B9\u09A8 \u09AC\u09BE \u098F\u0987 \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 \u098F\u09A1\u09BC\u09BE\u09A8\u0964" : "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09AA\u09CD\u09B0\u09BE\u09AF\u09BC \u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8 \u2014 \u099B\u09CB\u099F \u0993 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09C1\u09A8\u0964";
   return {

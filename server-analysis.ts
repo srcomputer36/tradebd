@@ -2322,6 +2322,8 @@ export function aiConsensusApply(votes: AiVote[], fallback: TradeSuggestion, okC
       reasonBn: `AI প্যানেল ভেটো: ${votes.length}টির মধ্যে ${against.length}টি মডেল ${fallback.signal} সেটআপের সাথে দ্বিমত — এখন ট্রেড নয়।`,
       plainEn: 'The AI panel disagrees with this trade, so the engine stands aside. Wait for clearer agreement.',
       plainBn: 'AI প্যানেল এই ট্রেডের সাথে দ্বিমত করেছে, তাই ইঞ্জিন এখন ট্রেড করছে না। পরিষ্কার সম্মতির জন্য অপেক্ষা করুন।',
+      managementEn: 'No position. Wait for a clearer setup; re-check after the next auto-scan.',
+      managementBn: 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।',
       factors: [{ side: 'NEUTRAL', weight: 0, labelEn: 'AI panel veto — majority of models disagree', labelBn: 'AI প্যানেল ভেটো — বেশিরভাগ মডেল দ্বিমত' }, ...fallback.factors],
     };
     return { suggestion: sug, panel: { votes, consensus: 'VETO', applied: true, noteEn: 'AI panel vetoed the trade.', noteBn: 'AI প্যানেল ট্রেডটি ভেটো করেছে।' } };
@@ -2330,13 +2332,22 @@ export function aiConsensusApply(votes: AiVote[], fallback: TradeSuggestion, okC
   let applied = false;
   if (fallback.signal !== 'NEUTRAL' && agree.length) {
     const minRank = Math.min(...agree.map((v) => CONF_RANK[v.confidence]));
-    if (agree.length === votes.length && votes.length >= 2 && okCount >= 5 && minRank >= CONF_RANK[fallback.confidence] && CONF_RANK[conf] < 2) {
+    if (agree.length === votes.length && votes.length >= 2 && okCount >= 5 && minRank === CONF_RANK.high && CONF_RANK[conf] < 2) {
       conf = CONF_ORDER[CONF_RANK[conf] + 1]; applied = true;
     } else if (minRank < CONF_RANK[conf]) {
       conf = CONF_ORDER[minRank]; applied = true;
     }
   }
-  const best = (agree.length ? agree : votes).slice().sort((a, b) => CONF_RANK[b.confidence] - CONF_RANK[a.confidence])[0];
+  // Only borrow reasoning from models that AGREE with the final signal. If none
+  // agree (e.g. a NEUTRAL rule signal that every model wants to trade), keep the
+  // rule engine's own explanation so the text never contradicts the signal.
+  let reasonEn = fallback.reasonEn;
+  let reasonBn = fallback.reasonBn;
+  if (agree.length) {
+    const best = agree.slice().sort((a, b) => CONF_RANK[b.confidence] - CONF_RANK[a.confidence])[0];
+    reasonEn = best.reasonEn.slice(0, 600);
+    reasonBn = best.reasonBn.slice(0, 600);
+  }
   let plainBn = fallback.plainBn;
   let plainEn = fallback.plainEn;
   if (conf !== fallback.confidence) {
@@ -2344,7 +2355,7 @@ export function aiConsensusApply(votes: AiVote[], fallback: TradeSuggestion, okC
     plainBn = plainBn.replace(`আস্থা ${CONF_BN[fallback.confidence]})`, `আস্থা ${CONF_BN[conf]})`);
   }
   const consensus: AiPanel['consensus'] = against.length === 0 ? 'AGREE' : (agree.length > against.length ? 'AGREE' : 'MIXED');
-  const sug: TradeSuggestion = { ...fallback, confidence: conf, reasonEn: best.reasonEn.slice(0, 600), reasonBn: best.reasonBn.slice(0, 600), plainBn, plainEn };
+  const sug: TradeSuggestion = { ...fallback, confidence: conf, reasonEn, reasonBn, plainBn, plainEn };
   return { suggestion: sug, panel: { votes, consensus, applied, noteEn: `AI panel: ${agree.length}/${votes.length} agree (${consensus}).`, noteBn: `AI প্যানেল: ${votes.length}টির মধ্যে ${agree.length}টি একমত (${consensus})।` } };
 }
 
@@ -2449,9 +2460,10 @@ export interface BacktestResult {
 
 /**
  * Replay the rule engine over historical candles with NO lookahead: each
- * snapshot uses only candles up to bar i; the outcome is graded on the bars
- * that follow (SL-first, then TP1). Uses an empty learning store so past
- * feedback cannot leak into the historical decision.
+ * snapshot uses only candles up to bar i. The entry is a limit order at the
+ * zone mid — it must actually be touched (BUY dips to it / SELL rallies to it)
+ * before the trade counts; the outcome is then graded SL-first, then TP1.
+ * Uses an empty learning store so past feedback cannot leak into the decision.
  */
 export function runBacktest(asset: AnalysisAsset, tfKey: string, candles: Candle[], dataSource: 'live' | 'simulated'): BacktestResult {
   const startIdx = 200;
@@ -2468,8 +2480,15 @@ export function runBacktest(asset: AnalysisAsset, tfKey: string, candles: Candle
     const entry = (sug.entryLow + sug.entryHigh) / 2;
     const rr = sug.riskReward ?? 2;
     let outcomeR: number | null = null;
+    let filled = false;
     for (let j = i + 1; j <= Math.min(i + horizon, candles.length - 1); j++) {
       const c = candles[j];
+      if (!filled) {
+        // Limit entry at the zone mid: a BUY fills only when price dips to it,
+        // a SELL only when price rallies to it. Unfilled setups are not trades.
+        if (sug.signal === 'BUY' ? c.low <= entry : c.high >= entry) filled = true;
+        else continue;
+      }
       if (sug.signal === 'BUY') {
         if (c.low <= sug.stopLoss) { outcomeR = -1; break; }
         if (c.high >= sug.takeProfit1) { outcomeR = rr; break; }
@@ -2488,7 +2507,7 @@ export function runBacktest(asset: AnalysisAsset, tfKey: string, candles: Candle
   }
   const winRate = trades > 0 ? wins / trades : 0;
   const expectancyR = trades > 0 ? sumR / trades : 0;
-  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? null : null);
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
   const verdictEn = trades < 20 ? 'Not enough historical trades yet to judge the edge.' : expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.';
   const verdictBn = trades < 20 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।';
   return {
