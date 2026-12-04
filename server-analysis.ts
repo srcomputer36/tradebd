@@ -2634,6 +2634,76 @@ export function applyQualityGates(
   return { suggestion: out, quality };
 }
 
+/* ------------------------------------------------------------------ */
+/* High-chance pair ranking — surface the best pairs on every scan     */
+/* ------------------------------------------------------------------ */
+
+export interface OpportunityItem {
+  asset: { id: string; symbol: string; name: string; nameBn: string; category: string; precision: number };
+  timeframe: string;
+  signal: 'BUY' | 'SELL';
+  confidence: TradeSuggestion['confidence'];
+  chance: number;
+  score: number;
+  price: number;
+  changePct: number;
+  riskReward: number | null;
+  rrAfterCost: number | null;
+  edge: { trades: number; expectancyR: number; gate: string } | null;
+  entryLow: number | null; entryHigh: number | null; stopLoss: number | null;
+  takeProfit1: number | null; takeProfit2: number | null;
+  reasonBn: string; reasonEn: string;
+  dataSource: 'live' | 'simulated';
+}
+
+const clampN = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/**
+ * 0–100 "chance" that this is a worthwhile trade: blends setup quality, the
+ * cost-adjusted reward:risk, the historical edge and confidence. Returns 0 for
+ * NEUTRAL or quality-blocked suggestions so they never rank as opportunities.
+ */
+export function chanceScore(an: { suggestion: TradeSuggestion; quality?: QualityInfo }): number {
+  const s = an.suggestion; const q = an.quality;
+  if (s.signal === 'NEUTRAL' || q?.blocked) return 0;
+  const scoreC = clampN(s.score, 0, 100);
+  const edge = q?.edge ?? null;
+  const edgeC = edge && edge.trades >= EDGE_MIN_SAMPLES ? clampN(50 + edge.expectancyR * 50, 0, 100) : 50;
+  const rr = q?.cost?.rrAfterCost ?? s.riskReward ?? 2;
+  const rrC = clampN((rr / 3) * 100, 0, 100);
+  const confC = s.confidence === 'high' ? 100 : s.confidence === 'medium' ? 60 : 30;
+  return Math.round(0.35 * scoreC + 0.30 * edgeC + 0.20 * rrC + 0.15 * confC);
+}
+
+/** Whether an analysis qualifies as a high-chance opportunity worth surfacing. */
+export function isHighChance(an: { suggestion: TradeSuggestion; quality?: QualityInfo }, chance: number): boolean {
+  const q = an.quality;
+  return an.suggestion.signal !== 'NEUTRAL'
+    && !q?.blocked
+    && (q?.cost?.rrAfterCost ?? an.suggestion.riskReward ?? 2) >= 1.5
+    && q?.edge?.gate !== 'BLOCK'
+    && chance >= 60;
+}
+
+export function toOpportunity(an: FullAnalysis, chance: number): OpportunityItem {
+  const s = an.suggestion; const q = an.quality;
+  return {
+    asset: { id: an.asset.id, symbol: an.asset.symbol, name: an.asset.name, nameBn: an.asset.nameBn, category: an.asset.category, precision: an.asset.precision },
+    timeframe: an.timeframe,
+    signal: s.signal as 'BUY' | 'SELL',
+    confidence: s.confidence,
+    chance, score: s.score,
+    price: round(an.snapshot.price, an.asset.precision),
+    changePct: Number(an.snapshot.changePct.toFixed(2)),
+    riskReward: s.riskReward,
+    rrAfterCost: q?.cost?.rrAfterCost ?? null,
+    edge: q?.edge ? { trades: q.edge.trades, expectancyR: q.edge.expectancyR, gate: q.edge.gate } : null,
+    entryLow: s.entryLow, entryHigh: s.entryHigh, stopLoss: s.stopLoss, takeProfit1: s.takeProfit1, takeProfit2: s.takeProfit2,
+    reasonBn: s.reasonBn, reasonEn: s.reasonEn,
+    dataSource: an.dataSource,
+  };
+}
+
 
 /* ------------------------------------------------------------------ */
 /* Analysis pipeline + cache + history                                 */
@@ -3498,6 +3568,35 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
     } catch (err) {
       console.error('Market scan failed:', err);
       res.status(500).json({ status: 'error', error: 'Market scan failed. Please try again.' });
+    }
+  });
+
+  // High-chance pairs: scan the whole universe, rank by chance, surface the best.
+  const topCache = new Map<string, { payload: unknown; at: number }>();
+  app.get('/api/analysis/top', requireAnalysisAdmin, async (req, res) => {
+    if (!scanLimiter(req, res)) return;
+    const tf = resolveTf(req, res);
+    if (!tf) return;
+    const limit = Math.min(10, Math.max(1, Number(req.query.limit) || 5));
+    const key = `${tf}|${limit}`;
+    const hit = topCache.get(key);
+    if (hit && Date.now() - hit.at < 60_000) { res.json(hit.payload); return; }
+    try {
+      const assets = ANALYSIS_ASSETS.slice();
+      await prewarmForexCache(assets.filter((a) => a.category === 'forex'), tf);
+      const results = await Promise.all(assets.map((a) => getAnalysis(a, tf, false, DEFAULT_BROKER_SETTINGS.broker)));
+      const ranked = results
+        .map(({ analysis }) => ({ analysis, chance: chanceScore(analysis) }))
+        .filter((x) => isHighChance(x.analysis, x.chance))
+        .sort((a, b) => b.chance - a.chance || b.analysis.suggestion.score - a.analysis.suggestion.score)
+        .slice(0, limit)
+        .map((x) => toOpportunity(x.analysis, x.chance));
+      const payload = { status: 'success', timeframe: tf, at: Date.now(), scanned: assets.length, opportunities: ranked };
+      topCache.set(key, { payload, at: Date.now() });
+      res.json(payload);
+    } catch (err) {
+      console.error('Top opportunities failed:', err);
+      res.status(500).json({ status: 'error', error: 'Could not rank opportunities. Please try again.' });
     }
   });
 

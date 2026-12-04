@@ -52,6 +52,7 @@ import {
   type PerformanceStats,
   type LearningSummary,
   type ScanItem,
+  type OpportunityItem,
   type SignalFactor,
   type MtfCell,
   type FibInfo,
@@ -823,6 +824,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
   const [assetFilter, setAssetFilter] = useState('');
 
   const [scanItems, setScanItems] = useState<ScanItem[]>([]);
+  const [opportunities, setOpportunities] = useState<OpportunityItem[]>([]);
   const [scanLoading, setScanLoading] = useState(true);
   const [scanError, setScanError] = useState<string | null>(null);
   const [lastScanAt, setLastScanAt] = useState<number | null>(null);
@@ -968,13 +970,30 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     loadHistory();
   }, [loadHistory, authFetch]);
 
+  // High-chance pairs: refresh on mount + every auto-scan so the best pairs are
+  // always surfaced ("প্রতিবার সাজেস্ট").
+  const loadTop = useCallback(
+    async (tf: string) => {
+      try {
+        const res = await authFetch(`/api/analysis/top?tf=${encodeURIComponent(tf)}&limit=5`);
+        const json = await res.json();
+        if (res.ok && json.status === 'success') setOpportunities(json.opportunities || []);
+      } catch {
+        // non-critical: keep the previous list
+      }
+    },
+    [authFetch]
+  );
+
   // Auto-scan on mount + every 5 minutes; also refresh the open detail
   useEffect(() => {
     loadScan(timeframe);
     loadDetail(selectedAssetId, timeframe, false);
+    loadTop(timeframe);
     const timer = setInterval(() => {
       loadScan(timeframe);
       loadDetail(selectedAssetId, timeframe, false);
+      loadTop(timeframe);
     }, AUTO_SCAN_SECONDS * 1000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1337,6 +1356,66 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             {isBn ? 'লগআউট' : 'Logout'}
           </button>
         </div>
+      </div>
+
+      {/* High-chance pairs — the best-ranked opportunities, refreshed every scan */}
+      <div className="rounded-xl border border-[#2a2a2a] bg-[#0d0d0d] p-3">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <span className="flex items-center gap-1.5 text-xs font-extrabold text-slate-100">
+            <Target className="w-4 h-4 text-[#f59e0b]" />
+            {isBn ? 'উচ্চ-সম্ভাবনা পেয়ার' : 'High-Chance Pairs'}
+            {opportunities.length > 0 && (
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#f59e0b]/15 text-[#f59e0b] border border-[#f59e0b]/40">{opportunities.length}</span>
+            )}
+          </span>
+          <span className="text-[9px] text-slate-500 flex items-center gap-1">
+            <RefreshCw className="w-2.5 h-2.5" />
+            {isBn ? 'প্রতি স্ক্যানে আপডেট' : 'updated every scan'}
+          </span>
+        </div>
+        {opportunities.length === 0 ? (
+          <p className="text-[11px] text-slate-500">
+            {isBn
+              ? anySimulated
+                ? 'এই মুহূর্তে কোনো উচ্চ-সম্ভাবনা পেয়ার নেই। লাইভ মার্কেট ডেটা এলে সেরা সুযোগগুলো এখানে স্বয়ংক্রিয়ভাবে দেখাবে।'
+                : 'এই মুহূর্তে কোনো উচ্চ-সম্ভাবনা সেটআপ নেই — ইঞ্জিন অপেক্ষা করছে। ভালো সুযোগ এলেই এখানে দেখাবে।'
+              : anySimulated
+                ? 'No high-chance pair right now. Once live market data arrives, the best opportunities will appear here automatically.'
+                : 'No high-chance setup right now — the engine is waiting. The best opportunities will appear here as they form.'}
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {opportunities.map((o) => (
+              <button
+                key={o.asset.id}
+                onClick={() => handleSelectScanCard(o.asset.id)}
+                className="text-left rounded-lg border border-[#2a2a2a] bg-[#121212] hover:border-[#f59e0b]/50 p-2.5 transition-colors cursor-pointer"
+                title={isBn ? o.reasonBn : o.reasonEn}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-100">{o.asset.symbol}</span>
+                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${o.signal === 'BUY' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40' : 'bg-rose-500/15 text-rose-300 border border-rose-500/40'}`}>
+                    {o.signal === 'BUY' ? (isBn ? 'কিনুন' : 'BUY') : (isBn ? 'বেচুন' : 'SELL')}
+                  </span>
+                </div>
+                <div className="flex items-end justify-between gap-2 mt-1.5">
+                  <div>
+                    <div className={`text-lg font-extrabold leading-none ${o.chance >= 75 ? 'text-emerald-300' : 'text-[#f59e0b]'}`}>{o.chance}%</div>
+                    <div className="text-[8px] text-slate-500 mt-0.5">{isBn ? 'সম্ভাবনা' : 'chance'} · {isBn ? (o.confidence === 'high' ? 'উচ্চ' : o.confidence === 'medium' ? 'মাঝারি' : 'কম') : o.confidence}</div>
+                  </div>
+                  <div className="text-right text-[9px] text-slate-400">
+                    <div>{isBn ? 'দাম' : 'price'} <b className="text-slate-200">{o.price}</b></div>
+                    {o.rrAfterCost != null && <div>RR <b className="text-emerald-300">{o.rrAfterCost.toFixed(2)}</b></div>}
+                    {o.edge && <div className={o.edge.expectancyR > 0 ? 'text-emerald-300' : 'text-rose-300'}>{o.edge.expectancyR > 0 ? '+' : ''}{o.edge.expectancyR.toFixed(2)}R</div>}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+        <p className="text-[8px] text-slate-600 mt-2">
+          {isBn ? 'চান্স-স্কোর = সেটআপ মান + কস্ট-পরবর্তী RR + ঐতিহাসিক এজ + আস্থা। শুধু গেট-উত্তীর্ণ সেটআপ। শিক্ষামূলক।' : 'Chance score = setup quality + cost-adjusted RR + historical edge + confidence. Only gate-passing setups. Educational.'}
+        </p>
       </div>
 
       {/* Timeframe selector */}

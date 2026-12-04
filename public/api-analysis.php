@@ -1058,6 +1058,48 @@ if ($route === '/scan' && $method === 'GET') {
     }
 }
 
+/* ---------------- data: high-chance opportunities ---------------- */
+if ($route === '/top' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $guard = tb_guard_load($TB_GUARD_FILE);
+    if (!tb_rate_limit($guard, tb_client_ip(), 'scan', 6)) {
+        tb_store_save($TB_GUARD_FILE, $guard);
+        tb_json_out(['status' => 'error', 'error' => 'Too many analysis requests. Please wait a minute.'], 429);
+    }
+    tb_store_save($TB_GUARD_FILE, $guard);
+    $tf = $resolveTf();
+    $limit = min(10, max(1, (int) (isset($_GET['limit']) ? $_GET['limit'] : 5)));
+    $key = $tf . '|' . $limit;
+    $cache = &tb_cache($TB_CACHE_FILE);
+    if (isset($cache['top'][$key]) && tb_now_ms() - $cache['top'][$key]['at'] < 60000) {
+        tb_json_out($cache['top'][$key]['payload']);
+    }
+    try {
+        $forexAssets = array_values(array_filter($assets, function ($a) { return $a['category'] === 'forex'; }));
+        tb_prewarm_forex($forexAssets, $tf, $TB_CACHE_FILE);
+        $ranked = [];
+        foreach ($assets as $asset) {
+            $res = tb_get_analysis($asset, $tf, false, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE, 'exness');
+            $an = $res['analysis'];
+            $chance = tb_chance_score($an);
+            if (tb_is_high_chance($an, $chance)) $ranked[] = ['an' => $an, 'chance' => $chance];
+        }
+        usort($ranked, function ($a, $b) {
+            if ($a['chance'] !== $b['chance']) return $b['chance'] - $a['chance'];
+            return $b['an']['suggestion']['score'] - $a['an']['suggestion']['score'];
+        });
+        $ranked = array_slice($ranked, 0, $limit);
+        $opps = array_map(function ($x) { return tb_to_opportunity($x['an'], $x['chance']); }, $ranked);
+        $payload = ['status' => 'success', 'timeframe' => $tf, 'at' => tb_now_ms(), 'scanned' => count($assets), 'opportunities' => $opps];
+        if (!isset($cache['top']) || !is_array($cache['top'])) $cache['top'] = [];
+        $cache['top'][$key] = ['payload' => $payload, 'at' => tb_now_ms()];
+        tb_cache_save($TB_CACHE_FILE);
+        tb_json_out($payload);
+    } catch (Throwable $e) {
+        tb_json_out(['status' => 'error', 'error' => 'Could not rank opportunities. Please try again.'], 500);
+    }
+}
+
 /* ---------------- data: history / performance ---------------- */
 if ($route === '/history' && $method === 'GET') {
     tb_require_admin($TB_SESSIONS_FILE);
