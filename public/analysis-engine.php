@@ -2223,6 +2223,51 @@ function tb_apply_quality_gates($sug, $asset, $dataSource, $edge) {
     return ['suggestion' => $out, 'quality' => $quality];
 }
 
+/* ---------------- High-chance pair ranking ---------------- */
+
+function tb_chance_score($an) {
+    $s = $an['suggestion']; $q = isset($an['quality']) ? $an['quality'] : null;
+    if ($s['signal'] === 'NEUTRAL' || ($q && $q['blocked'])) return 0;
+    $clamp = function ($v, $lo, $hi) { return max($lo, min($hi, $v)); };
+    $scoreC = $clamp($s['score'], 0, 100);
+    $edge = $q && isset($q['edge']) ? $q['edge'] : null;
+    $edgeC = ($edge && $edge['trades'] >= 30) ? $clamp(50 + $edge['expectancyR'] * 50, 0, 100) : 50;
+    $rr = ($q && $q['cost']['rrAfterCost'] !== null) ? $q['cost']['rrAfterCost'] : ($s['riskReward'] !== null ? $s['riskReward'] : 2);
+    $rrC = $clamp(($rr / 3) * 100, 0, 100);
+    $confC = $s['confidence'] === 'high' ? 100 : ($s['confidence'] === 'medium' ? 60 : 30);
+    return (int) round(0.35 * $scoreC + 0.30 * $edgeC + 0.20 * $rrC + 0.15 * $confC);
+}
+
+function tb_is_high_chance($an, $chance) {
+    $q = isset($an['quality']) ? $an['quality'] : null;
+    $rr = ($q && $q['cost']['rrAfterCost'] !== null) ? $q['cost']['rrAfterCost'] : ($an['suggestion']['riskReward'] !== null ? $an['suggestion']['riskReward'] : 2);
+    $gate = ($q && isset($q['edge']) && $q['edge']) ? $q['edge']['gate'] : null;
+    return $an['suggestion']['signal'] !== 'NEUTRAL'
+        && !($q && $q['blocked'])
+        && $rr >= 1.5
+        && $gate !== 'BLOCK'
+        && $chance >= 60;
+}
+
+function tb_to_opportunity($an, $chance) {
+    $s = $an['suggestion']; $q = isset($an['quality']) ? $an['quality'] : null;
+    return [
+        'asset' => ['id' => $an['asset']['id'], 'symbol' => $an['asset']['symbol'], 'name' => $an['asset']['name'], 'nameBn' => $an['asset']['nameBn'], 'category' => $an['asset']['category'], 'precision' => $an['asset']['precision']],
+        'timeframe' => $an['timeframe'],
+        'signal' => $s['signal'], 'confidence' => $s['confidence'],
+        'chance' => $chance, 'score' => $s['score'],
+        'price' => tb_round($an['snapshot']['price'], $an['asset']['precision']),
+        'changePct' => tb_num($an['snapshot']['changePct'], 2),
+        'riskReward' => $s['riskReward'],
+        'rrAfterCost' => $q ? $q['cost']['rrAfterCost'] : null,
+        'edge' => ($q && $q['edge']) ? ['trades' => $q['edge']['trades'], 'expectancyR' => $q['edge']['expectancyR'], 'gate' => $q['edge']['gate']] : null,
+        'entryLow' => $s['entryLow'], 'entryHigh' => $s['entryHigh'], 'stopLoss' => $s['stopLoss'], 'takeProfit1' => $s['takeProfit1'], 'takeProfit2' => $s['takeProfit2'],
+        'reasonBn' => $s['reasonBn'], 'reasonEn' => $s['reasonEn'],
+        'dataSource' => $an['dataSource'],
+    ];
+}
+
+
 
 function tb_learning_empty() {
     return ['version' => 1, 'updatedAt' => 0, 'samples' => 0, 'learnedIds' => [], 'factors' => [], 'assets' => [], 'regimes' => [], 'sessions' => []];

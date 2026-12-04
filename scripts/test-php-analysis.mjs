@@ -103,6 +103,11 @@ check('backtest cached on 2nd call', r.status === 200 && r.json.cached === true)
 r = await req('/api/analysis/backtest?asset=nope&tf=1h', { token });
 check('backtest unknown asset 400', r.status === 400);
 
+r = await req('/api/analysis/top?tf=1h&limit=5', { token });
+check('top opportunities route shape', r.status === 200 && r.json.status === 'success' && Array.isArray(r.json.opportunities) && r.json.scanned === 33 && r.json.opportunities.length <= 5 && r.json.opportunities.every(o => o.chance >= 60 && ['BUY', 'SELL'].includes(o.signal)), JSON.stringify(r.json).slice(0, 160));
+r = await req('/api/analysis/top?tf=1h&limit=5', { token });
+check('top opportunities cached on 2nd call', r.status === 200 && r.json.status === 'success');
+
 r = await req('/api/analysis/scan?tf=1h', { token });
 check('scan watchlist 7 items', r.status === 200 && r.json.items.length === 7 && r.json.items.every(i => i.asset && typeof i.score === 'number' && typeof i.reasonBn === 'string'), JSON.stringify(r.json).slice(0, 150));
 
@@ -890,6 +895,23 @@ $qInsuff = tb_apply_quality_gates($fbQ, $asset, 'live', ['trades' => 10, 'expect
 $out['q_insuff_signal'] = $qInsuff['suggestion']['signal'];
 $out['q_insuff_gate'] = $qInsuff['quality']['edge']['gate'];
 
+// 22) High-chance pair ranking
+$mkAn = function ($sig, $conf, $score, $blocked, $rr, $edgeTrades, $edgeExp, $gate) {
+    return ['suggestion' => ['signal' => $sig, 'confidence' => $conf, 'score' => $score, 'riskReward' => 2.5],
+        'quality' => ['blocked' => $blocked, 'cost' => ['rrAfterCost' => $rr], 'edge' => $edgeTrades === null ? null : ['trades' => $edgeTrades, 'expectancyR' => $edgeExp, 'gate' => $gate]]];
+};
+$anHigh = $mkAn('BUY', 'high', 85, false, 2.5, 40, 0.5, 'PASS');
+$out['ch_high'] = tb_chance_score($anHigh);
+$out['ch_high_ok'] = tb_is_high_chance($anHigh, $out['ch_high']);
+$anNeutral = $mkAn('NEUTRAL', 'low', 85, false, 2.5, 40, 0.5, 'PASS');
+$out['ch_neutral'] = tb_chance_score($anNeutral);
+$anBlocked = $mkAn('BUY', 'high', 85, true, 2.5, 40, 0.5, 'PASS');
+$out['ch_blocked'] = tb_chance_score($anBlocked);
+$anLowRR = $mkAn('BUY', 'high', 85, false, 1.0, 40, 0.5, 'PASS');
+$out['ch_lowrr_ok'] = tb_is_high_chance($anLowRR, tb_chance_score($anLowRR));
+$anBlockEdge = $mkAn('BUY', 'high', 85, false, 2.5, 40, -0.3, 'BLOCK');
+$out['ch_blockedge_ok'] = tb_is_high_chance($anBlockEdge, tb_chance_score($anBlockEdge));
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -958,6 +980,8 @@ echo json_encode($out);
   check('quality: cost-adjusted RR < 1.5 blocks trade', u.q_cost_signal === 'NEUTRAL' && u.q_cost_rr < 1.5, JSON.stringify({ s: u.q_cost_signal, rr: u.q_cost_rr }));
   check('quality: negative edge (>=30 trades) BLOCKS; weak edge CAUTION caps confidence', u.q_block_signal === 'NEUTRAL' && u.q_block_gate === 'BLOCK' && u.q_caution_signal === 'BUY' && u.q_caution_conf === 'medium', JSON.stringify({ block: u.q_block_signal, gate: u.q_block_gate, caut: u.q_caution_conf }));
   check('quality: positive edge PASS keeps signal; insufficient sample does not block', u.q_pass_signal === 'BUY' && u.q_pass_conf === 'high' && u.q_pass_rr >= 1.5 && u.q_insuff_signal === 'BUY' && u.q_insuff_gate === 'INSUFFICIENT', JSON.stringify({ pass: u.q_pass_signal, rr: u.q_pass_rr, insuff: u.q_insuff_gate }));
+  check('chance: strong setup scores 84 and qualifies as high-chance', u.ch_high === 84 && u.ch_high_ok === true, JSON.stringify({ chance: u.ch_high, ok: u.ch_high_ok }));
+  check('chance: NEUTRAL / blocked score 0; low RR / BLOCK edge excluded', u.ch_neutral === 0 && u.ch_blocked === 0 && u.ch_lowrr_ok === false && u.ch_blockedge_ok === false, JSON.stringify({ neu: u.ch_neutral, blk: u.ch_blocked, lowrr: u.ch_lowrr_ok, blockedge: u.ch_blockedge_ok }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }

@@ -317,6 +317,24 @@ export interface BacktestResult {
   noteBn: string;
 }
 
+export interface OpportunityItem {
+  asset: AnalysisAssetMeta;
+  timeframe: string;
+  signal: 'BUY' | 'SELL';
+  confidence: 'low' | 'medium' | 'high';
+  chance: number;
+  score: number;
+  price: number;
+  changePct: number;
+  riskReward: number | null;
+  rrAfterCost: number | null;
+  edge: { trades: number; expectancyR: number; gate: string } | null;
+  entryLow: number | null; entryHigh: number | null; stopLoss: number | null;
+  takeProfit1: number | null; takeProfit2: number | null;
+  reasonBn: string; reasonEn: string;
+  dataSource: 'live' | 'simulated';
+}
+
 export interface ScanItem {
   asset: AnalysisAssetMeta;
   at: number;
