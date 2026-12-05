@@ -79,13 +79,23 @@
       "signupUrl": "https://build.nvidia.com/",
       "modelsEndpoint": "/models",
       "freeRule": "declared",
-      "approvedFreeModels": ["meta/llama-3.3-70b-instruct", "meta/llama-3.1-8b-instruct"],
+      "approvedFreeModels": ["meta/llama-3.3-70b-instruct", "meta/llama-3.1-8b-instruct", "nvidia/nemotron-3.5-super-vl-120b-a12b"],
       "limits": { "perMinute": 20, "perDay": 500 },
       "priority": 5,
       "enabled": true,
       "billingWarning": true,
       "extraHeaders": {},
-      "note_bn": "build.nvidia.com থেকে key। ক্রেডিট কিনলে টাকা কাটতে পারে — বিলিং চালু করবেন না।"
+      "modelParams": {
+        "nvidia/nemotron-3.5-super-vl-120b-a12b": {
+          "temperature": 1,
+          "top_p": 0.95,
+          "max_tokens": 16384,
+          "seed": 42,
+          "chat_template_kwargs": { "enable_thinking": true },
+          "timeoutMs": 120000
+        }
+      },
+      "note_bn": "build.nvidia.com থেকে key। ক্রেডিট কিনলে টাকা কাটতে পারে — বিলিং চালু করবেন না। Nemotron reasoning মডেল: ফ্রি ক্রেডিটে চলে, ধীর হতে পারে।"
     },
     {
       "id": "mistral",

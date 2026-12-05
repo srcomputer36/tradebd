@@ -54,6 +54,7 @@ export interface Provider {
   extraHeaders?: Record<string, string>;
   note_bn?: string;
   signupUrl?: string;
+  modelParams?: Record<string, Record<string, any>>;
 }
 
 export interface ModelEntry {
@@ -233,7 +234,7 @@ export function deriveTags(meta: any): string[] {
   const id = String(meta?.id ?? meta?.name ?? '').toLowerCase();
   const ctx = Number(meta?.context_length ?? meta?.contextLength ?? 0);
   const tags: string[] = [];
-  if (/(70b|72b|405b|65b|34b|large)/.test(id) || ctx >= 32000) tags.push('big');
+  if (/(70b|72b|405b|65b|34b|[0-9]{3}b|large)/.test(id) || ctx >= 32000) tags.push('big');
   if (/(r1|reason|qwq|think|o1|o3|deepseek-r)/.test(id)) tags.push('reasoning');
   if (/(flash|mini|small|8b|7b|3b|1b|instant|lite)/.test(id)) tags.push('fast');
   if (ctx >= 100000) tags.push('large-context');
@@ -377,10 +378,15 @@ export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: s
 
 async function callAdapter(p: Provider, key: string, modelId: string, messages: ChatMessage[], transport: Transport, account: string): Promise<string> {
   if (p.adapter === 'openai') {
+    // per-model অতিরিক্ত প্যারামিটার (যেমন NVIDIA Nemotron: enable_thinking, max_tokens)।
+    const mp = { ...((p.modelParams && p.modelParams[modelId]) || {}) };
+    const timeoutMs = typeof mp.timeoutMs === 'number' ? mp.timeoutMs : undefined;
+    delete mp.timeoutMs; // body-তে যায় না — শুধু transport timeout
     const r = await transport(`${p.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, ...(p.extraHeaders || {}) },
-      body: JSON.stringify({ model: modelId, temperature: 0.2, messages }),
+      body: JSON.stringify({ model: modelId, temperature: 0.2, messages, ...mp }),
+      timeoutMs,
     });
     if (!r.ok) throw new Error(`HTTP_${r.status}`);
     const c = r.json?.choices?.[0]?.message?.content;
@@ -469,7 +475,11 @@ export async function discoverProvider(p: Provider, transport: Transport, key: s
   }
   return useIds.map(id => {
     const meta = list.find((m: any) => normId(m) === id) || {};
-    return { modelId: id, name: id, tags: deriveTags({ ...meta, id }), free: true };
+    const tags = deriveTags({ ...meta, id });
+    // কনফিগে thinking চালু থাকলে reasoning ট্যাগ (বিশ্লেষণ র‍্যাঙ্কিংয়ে এগিয়ে)।
+    const mp = (p.modelParams && p.modelParams[id]) || {};
+    if (mp.chat_template_kwargs && mp.chat_template_kwargs.enable_thinking && !tags.includes('reasoning')) tags.push('reasoning');
+    return { modelId: id, name: id, tags, free: true };
   });
 }
 

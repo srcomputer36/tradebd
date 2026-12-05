@@ -939,7 +939,7 @@ function deriveTags(meta) {
   const id = String(meta?.id ?? meta?.name ?? "").toLowerCase();
   const ctx = Number(meta?.context_length ?? meta?.contextLength ?? 0);
   const tags = [];
-  if (/(70b|72b|405b|65b|34b|large)/.test(id) || ctx >= 32e3) tags.push("big");
+  if (/(70b|72b|405b|65b|34b|[0-9]{3}b|large)/.test(id) || ctx >= 32e3) tags.push("big");
   if (/(r1|reason|qwq|think|o1|o3|deepseek-r)/.test(id)) tags.push("reasoning");
   if (/(flash|mini|small|8b|7b|3b|1b|instant|lite)/.test(id)) tags.push("fast");
   if (ctx >= 1e5) tags.push("large-context");
@@ -1067,10 +1067,14 @@ var fetchTransport = async (url, opts) => {
 };
 async function callAdapter(p, key, modelId, messages, transport, account) {
   if (p.adapter === "openai") {
+    const mp = { ...p.modelParams && p.modelParams[modelId] || {} };
+    const timeoutMs = typeof mp.timeoutMs === "number" ? mp.timeoutMs : void 0;
+    delete mp.timeoutMs;
     const r2 = await transport(`${p.baseUrl}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, ...p.extraHeaders || {} },
-      body: JSON.stringify({ model: modelId, temperature: 0.2, messages })
+      body: JSON.stringify({ model: modelId, temperature: 0.2, messages, ...mp }),
+      timeoutMs
     });
     if (!r2.ok) throw new Error(`HTTP_${r2.status}`);
     const c2 = r2.json?.choices?.[0]?.message?.content;
@@ -1153,7 +1157,10 @@ async function discoverProvider(p, transport, key, account) {
   }
   return useIds.map((id) => {
     const meta = list.find((m) => normId(m) === id) || {};
-    return { modelId: id, name: id, tags: deriveTags({ ...meta, id }), free: true };
+    const tags = deriveTags({ ...meta, id });
+    const mp = p.modelParams && p.modelParams[id] || {};
+    if (mp.chat_template_kwargs && mp.chat_template_kwargs.enable_thinking && !tags.includes("reasoning")) tags.push("reasoning");
+    return { modelId: id, name: id, tags, free: true };
   });
 }
 async function probeModel(p, modelId, key, account, transport) {
