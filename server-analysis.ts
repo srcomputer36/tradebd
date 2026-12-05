@@ -2263,18 +2263,13 @@ function ruleBasedSuggestion(asset: AnalysisAsset, snap: IndicatorSnapshot, cand
 // Lazy init: dotenv.config() in server.ts runs after module imports are
 // evaluated, so the key must be read on first use, not at module load.
 let geminiClient: GoogleGenAI | null = null;
-let geminiInitTried = false;
-function getGeminiClient(): GoogleGenAI | null {
-  if (!geminiInitTried) {
-    geminiInitTried = true;
-    if (process.env.GEMINI_API_KEY) {
-      try {
-        geminiClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      } catch {
-        geminiClient = null;
-      }
-    }
-  }
+let geminiClientKey = '';
+// key বদলালে (প্যানেলে নতুন key) client আবার তৈরি হয় — একবারে cache নয়।
+function getGeminiClient(key: string): GoogleGenAI | null {
+  if (!key) return null;
+  if (geminiClient && geminiClientKey === key) return geminiClient;
+  try { geminiClient = new GoogleGenAI({ apiKey: key }); geminiClientKey = key; }
+  catch { geminiClient = null; geminiClientKey = ''; }
   return geminiClient;
 }
 
@@ -2390,7 +2385,7 @@ async function geminiSuggestion(
   candles: Candle[],
   fallback: TradeSuggestion
 ): Promise<{ suggestion: TradeSuggestion; engine: 'gemini' | 'rules' }> {
-  const client = getGeminiClient();
+  const client = getGeminiClient(marketDataKey('gemini', 'GEMINI_API_KEY'));
   if (!client) return { suggestion: fallback, engine: 'rules' };
 
   // Reuse a recent explanation for the SAME rule-engine decision when it still
@@ -2506,23 +2501,28 @@ async function openAiCompatVote(url: string, key: string, model: string, prompt:
   return j?.choices?.[0]?.message?.content ?? null;
 }
 
-/** All configured free-tier AI providers (each optional via its own env key). */
-function configuredAiProviders(): AiProvider[] {
+/** All configured free-tier AI providers — PANEL key first, .env fallback.
+ *  একই স্টোর (.tradebd-ai-keys.php) বট/এজেন্ট ও মার্কেট-ডাটা key-ও পড়ে, তাই
+ *  প্যানেলে পেস্ট করা Gemini/OpenRouter/Groq key মার্কেট অ্যানালাইসিসের AI
+ *  প্যানেলেও যুক্ত হয় (আগে শুধু env পড়ত — বিচ্ছিন্ন ছিল)। */
+export function configuredAiProviders(): AiProvider[] {
   const list: AiProvider[] = [];
-  const gem = getGeminiClient();
-  if (gem) {
+  const gemKey = marketDataKey('gemini', 'GEMINI_API_KEY');
+  if (gemKey) {
     const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
     list.push({ id: 'gemini', model, call: async (prompt) => {
+      const gem = getGeminiClient(gemKey);
+      if (!gem) return null;
       const r: any = await gem.models.generateContent({ model, contents: prompt, config: { responseMimeType: 'application/json', temperature: 0.2 } });
       return r?.text ?? null;
     } });
   }
-  const orKey = process.env.OPENROUTER_API_KEY;
+  const orKey = marketDataKey('openrouter', 'OPENROUTER_API_KEY');
   if (orKey) {
     const model = process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free';
     list.push({ id: 'openrouter', model, call: (prompt) => openAiCompatVote('https://openrouter.ai/api/v1/chat/completions', orKey, model, prompt, { 'HTTP-Referer': 'https://tradebd.app', 'X-Title': 'Tradebd' }) });
   }
-  const groqKey = process.env.GROQ_API_KEY;
+  const groqKey = marketDataKey('groq', 'GROQ_API_KEY');
   if (groqKey) {
     const model = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
     list.push({ id: 'groq', model, call: (prompt) => openAiCompatVote('https://api.groq.com/openai/v1/chat/completions', groqKey, model, prompt) });
@@ -2560,7 +2560,7 @@ const CONF_ORDER: TradeSuggestion['confidence'][] = ['low', 'medium', 'high'];
  */
 export function aiConsensusApply(votes: AiVote[], fallback: TradeSuggestion, okCount: number): { suggestion: TradeSuggestion; panel: AiPanel } {
   if (!votes.length) {
-    return { suggestion: fallback, panel: { votes: [], consensus: 'NONE', applied: false, noteEn: 'No free AI providers configured — deterministic rule engine only. Set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY to enable the AI panel.', noteBn: 'কোনো ফ্রি AI প্রোভাইডার সেট করা নেই — শুধু রুল ইঞ্জিন। AI প্যানেল চালু করতে GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY দিন।' } };
+    return { suggestion: fallback, panel: { votes: [], consensus: 'NONE', applied: false, noteEn: 'No free AI providers configured — deterministic rule engine only. Paste a free Gemini / OpenRouter / Groq key in the admin "API key" tab (or set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY) to enable the AI panel.', noteBn: 'কোনো ফ্রি AI প্রোভাইডার সেট করা নেই — শুধু রুল ইঞ্জিন। AI প্যানেল চালু করতে অ্যাডমিন প্যানেলের "API key" ট্যাবে Gemini / OpenRouter / Groq key দিন (অথবা GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY সেট করুন)।' } };
   }
   const agree = votes.filter((v) => v.signal === fallback.signal);
   const against = votes.filter((v) => v.signal !== fallback.signal);

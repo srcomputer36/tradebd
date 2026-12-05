@@ -1947,10 +1947,21 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
 /* ---------------- Free multi-model AI consensus panel ---------------- */
 
 function tb_ai_providers() {
+    // প্যানেল key আগে (বট/এজেন্ট + মার্কেট-ডাটার একই স্টোর), .env fallback।
+    $store = function_exists('tb_ai_key_store') ? tb_ai_key_store() : [];
+    $pick = function ($id, $envName) use ($store) {
+        $panel = isset($store[$id]) ? trim((string) $store[$id]) : '';
+        $raw = $panel !== '' ? $panel : (tb_env($envName) ?: '');
+        $parts = array_values(array_filter(array_map('trim', explode(',', $raw)), function ($x) { return $x !== ''; }));
+        return isset($parts[0]) ? $parts[0] : '';
+    };
     $list = [];
-    if (tb_env('GEMINI_API_KEY')) $list[] = ['id' => 'gemini', 'model' => tb_env('GEMINI_MODEL') ?: 'gemini-2.5-flash', 'key' => tb_env('GEMINI_API_KEY')];
-    if (tb_env('OPENROUTER_API_KEY')) $list[] = ['id' => 'openrouter', 'model' => tb_env('OPENROUTER_MODEL') ?: 'meta-llama/llama-3.3-70b-instruct:free', 'key' => tb_env('OPENROUTER_API_KEY')];
-    if (tb_env('GROQ_API_KEY')) $list[] = ['id' => 'groq', 'model' => tb_env('GROQ_MODEL') ?: 'llama-3.3-70b-versatile', 'key' => tb_env('GROQ_API_KEY')];
+    $gk = $pick('gemini', 'GEMINI_API_KEY');
+    if ($gk !== '') $list[] = ['id' => 'gemini', 'model' => tb_env('GEMINI_MODEL') ?: 'gemini-2.5-flash', 'key' => $gk];
+    $ok = $pick('openrouter', 'OPENROUTER_API_KEY');
+    if ($ok !== '') $list[] = ['id' => 'openrouter', 'model' => tb_env('OPENROUTER_MODEL') ?: 'meta-llama/llama-3.3-70b-instruct:free', 'key' => $ok];
+    $gq = $pick('groq', 'GROQ_API_KEY');
+    if ($gq !== '') $list[] = ['id' => 'groq', 'model' => tb_env('GROQ_MODEL') ?: 'llama-3.3-70b-versatile', 'key' => $gq];
     return $list;
 }
 
@@ -1978,7 +1989,7 @@ function tb_ai_consensus_apply($votes, $fallback, $okCount) {
     $order = ['low', 'medium', 'high'];
     $confBn = ['high' => 'উচ্চ', 'medium' => 'মাঝারি', 'low' => 'কম'];
     if (!count($votes)) {
-        return ['suggestion' => $fallback, 'panel' => ['votes' => [], 'consensus' => 'NONE', 'applied' => false, 'noteEn' => 'No free AI providers configured — deterministic rule engine only. Set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY to enable the AI panel.', 'noteBn' => 'কোনো ফ্রি AI প্রোভাইডার সেট করা নেই — শুধু রুল ইঞ্জিন। AI প্যানেল চালু করতে GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY দিন।']];
+        return ['suggestion' => $fallback, 'panel' => ['votes' => [], 'consensus' => 'NONE', 'applied' => false, 'noteEn' => 'No free AI providers configured — deterministic rule engine only. Paste a free Gemini / OpenRouter / Groq key in the admin "API key" tab (or set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY) to enable the AI panel.', 'noteBn' => 'কোনো ফ্রি AI প্রোভাইডার সেট করা নেই — শুধু রুল ইঞ্জিন। AI প্যানেল চালু করতে অ্যাডমিন প্যানেলের "API key" ট্যাবে Gemini / OpenRouter / Groq key দিন (অথবা GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY সেট করুন)।']];
     }
     $agree = array_values(array_filter($votes, function ($v) use ($fallback) { return $v['signal'] === $fallback['signal']; }));
     $against = array_values(array_filter($votes, function ($v) use ($fallback) { return $v['signal'] !== $fallback['signal']; }));
