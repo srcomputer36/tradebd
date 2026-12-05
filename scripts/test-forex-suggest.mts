@@ -21,7 +21,7 @@ const eq = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon
 
 const runtime = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 1 } });
 const php = new PHP(runtime); php.mkdir('/www');
-for (const f of ['api-analysis.php', 'analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php', 'forex-suggest-engine.php']) php.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
+for (const f of ['api-analysis.php', 'analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php', 'forex-suggest-engine.php', 'forex-journal-engine.php', 'forex-import-engine.php']) php.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
 php.writeFile('/www/providers.json', fs.readFileSync('providers.json', 'utf8'));
 const phpFn = async (fn: string, args: any[]) => {
   const aj = JSON.stringify(args).replace(/'/g, "\\'");

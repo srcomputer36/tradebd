@@ -9,6 +9,8 @@ import { registerForexBotRoutes } from './server-forex-bot';
 import { registerForexAiRoutes } from './server-ai-routes';
 import { registerForexDataRoutes } from './server-forex-data';
 import { registerForexSuggestRoutes } from './server-forex-suggest';
+import { registerForexJournalRoutes } from './server-forex-journal';
+import { registerForexImportRoutes } from './server-forex-import';
 
 dotenv.config();
 
@@ -511,6 +513,8 @@ registerForexBotRoutes(app);
 registerForexAiRoutes(app);
 registerForexDataRoutes(app);
 registerForexSuggestRoutes(app);
+registerForexJournalRoutes(app);
+registerForexImportRoutes(app);
 
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles
 // Blog storage lives in public/ in the repo layout, but at the deploy root in

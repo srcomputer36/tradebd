@@ -2,9 +2,9 @@
 import express from "express";
 import { GoogleGenAI as GoogleGenAI2 } from "@google/genai";
 import dotenv from "dotenv";
-import fs5 from "fs";
-import path5 from "path";
-import { fileURLToPath as fileURLToPath5 } from "url";
+import fs7 from "fs";
+import path7 from "path";
+import { fileURLToPath as fileURLToPath7 } from "url";
 
 // server-analysis.ts
 import { GoogleGenAI } from "@google/genai";
@@ -333,19 +333,19 @@ function calculatePivots(candles, precision) {
   const n = candles.length;
   if (n < 2) return null;
   const prev = candles[n - 2];
-  const round2 = (v) => {
+  const round3 = (v) => {
     const f = Math.pow(10, precision);
     return Math.round(v * f) / f;
   };
   const p = (prev.high + prev.low + prev.close) / 3;
   return {
-    p: round2(p),
-    r1: round2(2 * p - prev.low),
-    s1: round2(2 * p - prev.high),
-    r2: round2(p + (prev.high - prev.low)),
-    s2: round2(p - (prev.high - prev.low)),
-    r3: round2(prev.high + 2 * (p - prev.low)),
-    s3: round2(prev.low - 2 * (prev.high - p))
+    p: round3(p),
+    r1: round3(2 * p - prev.low),
+    s1: round3(2 * p - prev.high),
+    r2: round3(p + (prev.high - prev.low)),
+    s2: round3(p - (prev.high - prev.low)),
+    r3: round3(prev.high + 2 * (p - prev.low)),
+    s3: round3(prev.low - 2 * (prev.high - p))
   };
 }
 function calculateSupertrend(candles, period = 10, mult = 3) {
@@ -5592,10 +5592,321 @@ function registerForexSuggestRoutes(app2) {
   });
 }
 
+// server-forex-journal.ts
+import fs5 from "fs";
+import path5 from "path";
+import crypto3 from "crypto";
+import { fileURLToPath as fileURLToPath5 } from "url";
+var __dirname5 = path5.dirname(fileURLToPath5(import.meta.url));
+var JOURNAL_FILE = path5.resolve(__dirname5, "forex-bot-journal.json");
+function loadJournal() {
+  try {
+    if (!fs5.existsSync(JOURNAL_FILE)) return [];
+    const parsed = JSON.parse(fs5.readFileSync(JOURNAL_FILE, "utf-8"));
+    if (!parsed || !Array.isArray(parsed.entries)) return [];
+    return parsed.entries.filter((e) => e && typeof e.id === "string");
+  } catch {
+    return [];
+  }
+}
+function saveJournal(entries) {
+  try {
+    fs5.writeFileSync(JOURNAL_FILE, JSON.stringify({ version: 1, entries }, null, 2), "utf-8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+var PERF_BANNER_BN = "\u09AA\u09B0\u09CD\u09AF\u09BE\u09AA\u09CD\u09A4 \u09A4\u09A5\u09CD\u09AF \u09A8\u09C7\u0987; \u09AB\u09B2\u09BE\u09AB\u09B2 \u098F\u0996\u09A8\u09CB \u09A8\u09BF\u09B0\u09CD\u09AD\u09B0\u09AF\u09CB\u0997\u09CD\u09AF \u09A8\u09AF\u09BC\u0964";
+var PERF_MIN_SAMPLE = 100;
+var round2 = (n, d) => {
+  const f = Math.pow(10, d);
+  return Math.round(n * f) / f;
+};
+function coreStats(decided, costPips) {
+  const wins = decided.filter((e) => e.result === "WIN");
+  const losses = decided.filter((e) => e.result === "LOSS");
+  const total = decided.length;
+  const winCount = wins.length, lossCount = losses.length;
+  const P = total > 0 ? winCount / total : 0;
+  const grossWin = wins.reduce((s, e) => s + Math.max(0, e.pips), 0);
+  const grossLoss = losses.reduce((s, e) => s + Math.abs(Math.min(0, e.pips)), 0);
+  const W = winCount > 0 ? grossWin / winCount : 0;
+  const L = lossCount > 0 ? grossLoss / lossCount : 0;
+  const expectancy = P * W - (1 - P) * L - costPips;
+  const totalPips = decided.reduce((s, e) => s + e.pips, 0);
+  const sorted = [...decided].sort((a, b) => a.at - b.at);
+  let cum = 0, peak = 0, maxDD = 0;
+  for (const e of sorted) {
+    cum += e.pips;
+    peak = Math.max(peak, cum);
+    maxDD = Math.max(maxDD, peak - cum);
+  }
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
+  return { total, winCount, lossCount, P, W, L, expectancy, totalPips, maxDD, profitFactor };
+}
+function computePerformance(entries, costPips = 0) {
+  const decided = (entries || []).filter((e) => e.result === "WIN" || e.result === "LOSS");
+  const skipped = (entries || []).filter((e) => e.result === "SKIPPED").length;
+  const c = coreStats(decided, costPips);
+  const byStrat = /* @__PURE__ */ new Map();
+  for (const e of decided) {
+    const key = e.strategy || "(\u0985\u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F)";
+    if (!byStrat.has(key)) byStrat.set(key, []);
+    byStrat.get(key).push(e);
+  }
+  const perStrategy = [...byStrat.entries()].map(([strategy, list]) => {
+    const s = coreStats(list, costPips);
+    return { strategy, trades: s.total, wins: s.winCount, losses: s.lossCount, winRate: round2(s.P, 4), avgPips: round2(s.total > 0 ? s.totalPips / s.total : 0, 1), expectancy: round2(s.expectancy, 2) };
+  }).sort((a, b) => b.trades - a.trades);
+  const reliable = c.total >= PERF_MIN_SAMPLE;
+  return {
+    total: c.total,
+    wins: c.winCount,
+    losses: c.lossCount,
+    skipped,
+    winRate: round2(c.P, 4),
+    avgWinPips: round2(c.W, 1),
+    avgLossPips: round2(c.L, 1),
+    costPips: round2(costPips, 1),
+    expectancy: round2(c.expectancy, 2),
+    totalPips: round2(c.totalPips, 1),
+    maxDrawdownPips: round2(c.maxDD, 1),
+    profitFactor: c.profitFactor != null ? round2(c.profitFactor, 2) : null,
+    perStrategy,
+    reliable,
+    bannerBn: reliable ? null : PERF_BANNER_BN
+  };
+}
+function validateJournalEntry(raw) {
+  if (!raw || typeof raw !== "object") return { ok: false, error: "\u0985\u09AC\u09C8\u09A7 \u0987\u09A8\u09AA\u09C1\u099F\u0964" };
+  const pair = String(raw.pair || "").trim().toUpperCase().slice(0, 20);
+  if (!pair) return { ok: false, error: "\u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 \u09A6\u09BF\u09A8\u0964" };
+  const result = raw.result;
+  if (result !== "WIN" && result !== "LOSS" && result !== "SKIPPED") return { ok: false, error: "\u09AB\u09B2 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C1\u09A8 (\u09B2\u09BE\u09AD/\u09B2\u09B8/\u09A8\u09C7\u0993\u09AF\u09BC\u09BE \u09B9\u09AF\u09BC\u09A8\u09BF)\u0964" };
+  const direction = raw.direction === "BUY" || raw.direction === "SELL" ? raw.direction : "";
+  const pipsNum = Number(raw.pips);
+  let pips = Number.isFinite(pipsNum) ? round2(pipsNum, 1) : 0;
+  if (result === "WIN") pips = Math.abs(pips);
+  if (result === "LOSS") pips = -Math.abs(pips);
+  if (result === "SKIPPED") pips = 0;
+  const strategy = String(raw.strategy || "").trim().slice(0, 100);
+  const tf = String(raw.tf || "").trim().slice(0, 10);
+  const note = String(raw.note || "").trim().slice(0, 500);
+  return { ok: true, value: { pair, direction, strategy, tf, result, pips, note } };
+}
+function newJournalId() {
+  return "j_" + crypto3.randomBytes(9).toString("hex");
+}
+function registerForexJournalRoutes(app2) {
+  const BASE2 = "/api/analysis/bot";
+  app2.get(`${BASE2}/journal`, requireAnalysisAdmin, (_req, res) => {
+    const entries = loadJournal().sort((a, b) => b.at - a.at);
+    res.json({ status: "success", count: entries.length, entries });
+  });
+  app2.post(`${BASE2}/journal`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const v = validateJournalEntry(req.body);
+    if (!v.ok || !v.value) return res.status(400).json({ status: "error", error: v.error });
+    const entries = loadJournal();
+    const entry = { id: newJournalId(), ...v.value, at: Date.now() };
+    entries.push(entry);
+    if (!saveJournal(entries)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", entry });
+  });
+  app2.delete(`${BASE2}/journal/:id`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const entries = loadJournal();
+    const next = entries.filter((e) => e.id !== req.params.id);
+    if (next.length === entries.length) return res.status(404).json({ status: "error", error: "\u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964" });
+    if (!saveJournal(next)) return res.status(500).json({ status: "error", error: "\u09AE\u09C1\u099B\u09C7 \u09AB\u09C7\u09B2\u09BE \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", removed: entries.length - next.length });
+  });
+  app2.get(`${BASE2}/journal/performance`, requireAnalysisAdmin, (req, res) => {
+    const costPips = Number(req.query.cost) || 0;
+    const report = computePerformance(loadJournal(), costPips);
+    res.json({ status: "success", report });
+  });
+}
+
+// server-forex-import.ts
+import fs6 from "fs";
+import path6 from "path";
+import crypto4 from "crypto";
+import { fileURLToPath as fileURLToPath6 } from "url";
+var __dirname6 = path6.dirname(fileURLToPath6(import.meta.url));
+var blogsFile = fs6.existsSync(path6.resolve(__dirname6, "public")) ? path6.resolve(__dirname6, "public", "blogs-data.json") : path6.resolve(__dirname6, "blogs-data.json");
+var SENSITIVE_NOTE_BN = "\u09B8\u0982\u09AC\u09C7\u09A6\u09A8\u09B6\u09C0\u09B2 \u09A4\u09A5\u09CD\u09AF \u09AC\u09BE\u09A6 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7";
+var SENSITIVE_PATTERNS = [
+  /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|access[_-]?key)\s*[:=]\s*\S+/gi,
+  /\bsk-[A-Za-z0-9_-]{10,}\b/g,
+  /\b(?:ghp|github_pat|glpat|xox[baprs]|AIza)[A-Za-z0-9_-]{10,}\b/g,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+  /(?:\+?88)?01[3-9]\d{8}\b/g,
+  /\+\d[\d\s-]{9,}\d/g,
+  /(?:balance|account|a\/c|acct|ব্যালেন্স|অ্যাকাউন্ট)\s*(?:no|number|নম্বর)?\s*[:=]?\s*\d[\d,.]*/gi
+];
+function sanitizeImportText(text) {
+  let out = String(text || "");
+  let removedCount = 0;
+  for (const re of SENSITIVE_PATTERNS) {
+    out = out.replace(re, () => {
+      removedCount++;
+      return "[\u09B8\u0982\u09AC\u09C7\u09A6\u09A8\u09B6\u09C0\u09B2 \u09A4\u09A5\u09CD\u09AF \u09AC\u09BE\u09A6]";
+    });
+  }
+  return { text: out, removedCount };
+}
+function splitBulkPaste(text) {
+  const parts = String(text || "").split(/^\s*---\s*$/m);
+  const out = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const nl = trimmed.indexOf("\n");
+    const title = (nl >= 0 ? trimmed.slice(0, nl) : trimmed).trim().slice(0, 200);
+    const body = (nl >= 0 ? trimmed.slice(nl + 1) : "").trim();
+    if (!title) continue;
+    out.push({ title, body, type: autoType(title, body) });
+  }
+  return out;
+}
+function autoType(title, body) {
+  const hay = `${title} ${body}`.toLowerCase();
+  if (/youtube|youtu\.be|ভিডিও|video|transcript|ট্রান্সক্রিপ্ট/.test(hay)) return "video";
+  if (/strategy|স্ট্র্যাটেজি|কৌশল|নিয়ম|entry|stop[- ]?loss|স্টপ[- ]?লস|ব্রেকআউট|breakout|সেটআপ|setup/.test(hay)) return "strategy";
+  if (/ডেটা|data|সোর্স|source|ফিড|feed|পিপ|pip value/.test(hay)) return "data-note";
+  return "article";
+}
+function stripHtml(html) {
+  return String(html || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+}
+function discoverSiteData(blogs) {
+  const out = [];
+  for (const b of Array.isArray(blogs) ? blogs : []) {
+    const title = String(b?.titleBn || b?.titleEn || b?.title || "").trim();
+    const rawBody = String(b?.contentBn || b?.contentEn || b?.content || b?.body || "");
+    const body = stripHtml(rawBody).slice(0, 5e4);
+    if (!title || !body) continue;
+    const slug = String(b?.slug || b?.id || "").trim();
+    out.push({
+      key: slug || title,
+      title: title.slice(0, 200),
+      body,
+      type: autoType(title, body),
+      source: "site-blog",
+      link: slug ? `https://tradebd.online/blog/${slug}` : "",
+      chars: body.length
+    });
+  }
+  return out;
+}
+function loadBlogs() {
+  try {
+    if (!fs6.existsSync(blogsFile)) return [];
+    const parsed = JSON.parse(fs6.readFileSync(blogsFile, "utf-8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+function isDup(entries, title, body) {
+  const t = title.trim().toLowerCase(), b = body.trim();
+  return entries.some((e) => e.title.trim().toLowerCase() === t && e.body.trim() === b);
+}
+function buildImportBatch(items, existing, source, now) {
+  const batchId = "batch_" + crypto4.randomBytes(6).toString("hex");
+  const added = [];
+  const pool = [...existing];
+  let imported = 0, skipped = 0, duplicates = 0, sensitiveRemoved = 0;
+  for (const item of Array.isArray(items) ? items : []) {
+    const cleanTitle = sanitizeImportText(String(item?.title || ""));
+    const cleanBody = sanitizeImportText(String(item?.body || ""));
+    sensitiveRemoved += cleanTitle.removedCount + cleanBody.removedCount;
+    const raw = { type: item?.type || autoType(cleanTitle.text, cleanBody.text), title: cleanTitle.text, body: cleanBody.text, link: String(item?.link || "").slice(0, 500), tags: Array.isArray(item?.tags) ? item.tags : [], source };
+    const v = validateEntry(raw);
+    if (!v.ok || !v.value) {
+      skipped++;
+      continue;
+    }
+    if (isDup(pool, v.value.title, v.value.body)) {
+      duplicates++;
+      continue;
+    }
+    const entry = { id: newId(), ...v.value, createdAt: now, updatedAt: now, batchId };
+    added.push(entry);
+    pool.push(entry);
+    imported++;
+  }
+  return { entries: added, batchId, imported, skipped, duplicates, sensitiveRemoved, sensitiveNoteBn: sensitiveRemoved > 0 ? SENSITIVE_NOTE_BN : null };
+}
+function undoBatch(entries, batchId) {
+  const next = entries.filter((e) => e.batchId !== batchId);
+  return { entries: next, removed: entries.length - next.length };
+}
+function knowledgeTest(knowledge) {
+  const enabled = knowledge.filter((k) => k.enabled);
+  const rank = (k) => k.type === "system-rules" ? 0 : k.type === "strategy" ? 1 : 2;
+  const sorted = [...enabled].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+  const out = [];
+  for (const k of sorted.slice(0, 5)) {
+    out.push({
+      question: `\u300C${k.title}\u300D \u09B8\u09AE\u09CD\u09AA\u09B0\u09CD\u0995\u09C7 \u09AC\u099F \u0995\u09C0 \u099C\u09BE\u09A8\u09C7? \u098F\u0987 \u09A8\u09BF\u09AF\u09BC\u09AE/\u09A4\u09A5\u09CD\u09AF\u099F\u09BF \u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA\u09C7 \u09AC\u09B2\u09C1\u09A8\u0964`,
+      referenceTitle: k.title,
+      referenceExcerpt: k.body.slice(0, 240)
+    });
+  }
+  return out;
+}
+function registerForexImportRoutes(app2) {
+  const BASE2 = "/api/analysis/bot";
+  app2.get(`${BASE2}/import/discover`, requireAnalysisAdmin, (_req, res) => {
+    const items = discoverSiteData(loadBlogs());
+    res.json({ status: "success", count: items.length, items: items.map((i) => ({ key: i.key, title: i.title, body: i.body, type: i.type, source: i.source, link: i.link, chars: i.chars, excerpt: i.body.slice(0, 160) })) });
+  });
+  app2.post(`${BASE2}/import/preview`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const text = String(req.body?.text || "").slice(0, 2e5);
+    const chunks = splitBulkPaste(text);
+    let sensitive = 0;
+    const preview = chunks.map((c) => {
+      const s = sanitizeImportText(c.body);
+      sensitive += s.removedCount;
+      return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160) };
+    });
+    res.json({ status: "success", count: preview.length, items: preview, sensitiveRemoved: sensitive, sensitiveNoteBn: sensitive > 0 ? SENSITIVE_NOTE_BN : null });
+  });
+  app2.post(`${BASE2}/import`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const items = req.body?.items;
+    if (!Array.isArray(items)) return res.status(400).json({ status: "error", error: "items \u0985\u09CD\u09AF\u09BE\u09B0\u09C7 \u09A6\u09BF\u09A8\u0964" });
+    const source = String(req.body?.source || "bulk-import").slice(0, 60);
+    const existing = loadKnowledge();
+    const report = buildImportBatch(items.slice(0, 500), existing, source, Date.now());
+    if (report.imported > 0 && !saveKnowledge([...existing, ...report.entries])) {
+      return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    }
+    res.json({ status: "success", batchId: report.batchId, imported: report.imported, skipped: report.skipped, duplicates: report.duplicates, sensitiveRemoved: report.sensitiveRemoved, sensitiveNoteBn: report.sensitiveNoteBn, count: existing.length + report.imported });
+  });
+  app2.post(`${BASE2}/import/undo`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const batchId = String(req.body?.batchId || "").slice(0, 60);
+    if (!batchId) return res.status(400).json({ status: "error", error: "batchId \u09A6\u09BF\u09A8\u0964" });
+    const existing = loadKnowledge();
+    const r = undoBatch(existing, batchId);
+    if (r.removed > 0 && !saveKnowledge(r.entries)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", removed: r.removed, count: r.entries.length });
+  });
+  app2.get(`${BASE2}/import/test`, requireAnalysisAdmin, (_req, res) => {
+    const qa = knowledgeTest(loadKnowledge());
+    res.json({ status: "success", count: qa.length, questions: qa });
+  });
+}
+
 // server.ts
 dotenv.config();
-var __filename = fileURLToPath5(import.meta.url);
-var __dirname5 = path5.dirname(__filename);
+var __filename = fileURLToPath7(import.meta.url);
+var __dirname7 = path7.dirname(__filename);
 var app = express();
 var PORT = Number(process.env.PORT) || 3e3;
 app.disable("x-powered-by");
@@ -5970,11 +6281,13 @@ registerForexBotRoutes(app);
 registerForexAiRoutes(app);
 registerForexDataRoutes(app);
 registerForexSuggestRoutes(app);
-var blogsDataFile = fs5.existsSync(path5.resolve(__dirname5, "public")) ? path5.resolve(__dirname5, "public", "blogs-data.json") : path5.resolve(__dirname5, "blogs-data.json");
+registerForexJournalRoutes(app);
+registerForexImportRoutes(app);
+var blogsDataFile = fs7.existsSync(path7.resolve(__dirname7, "public")) ? path7.resolve(__dirname7, "public", "blogs-data.json") : path7.resolve(__dirname7, "blogs-data.json");
 function loadStoredBlogs() {
   try {
-    if (fs5.existsSync(blogsDataFile)) {
-      const raw = fs5.readFileSync(blogsDataFile, "utf-8");
+    if (fs7.existsSync(blogsDataFile)) {
+      const raw = fs7.readFileSync(blogsDataFile, "utf-8");
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
     }
@@ -5984,7 +6297,7 @@ function loadStoredBlogs() {
 }
 function saveStoredBlogs(articles) {
   try {
-    fs5.writeFileSync(blogsDataFile, JSON.stringify(articles, null, 2), "utf-8");
+    fs7.writeFileSync(blogsDataFile, JSON.stringify(articles, null, 2), "utf-8");
   } catch {
   }
 }
@@ -6094,15 +6407,15 @@ app.post(["/api/blogs", "/api-blogs.php"], apiRateLimiter, async (req, res) => {
 app.get(["/.well-known/ai-catalog.json", "/ai-catalog.json"], (_req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Content-Type", "application/json; charset=utf-8");
-  const catalogPath = fs5.existsSync(path5.resolve(__dirname5, "public", "ai-catalog.json")) ? path5.resolve(__dirname5, "public", "ai-catalog.json") : path5.resolve(__dirname5, "ai-catalog.json");
-  if (fs5.existsSync(catalogPath)) {
+  const catalogPath = fs7.existsSync(path7.resolve(__dirname7, "public", "ai-catalog.json")) ? path7.resolve(__dirname7, "public", "ai-catalog.json") : path7.resolve(__dirname7, "ai-catalog.json");
+  if (fs7.existsSync(catalogPath)) {
     return res.sendFile(catalogPath);
   }
   return res.status(404).json({ error: "Not found" });
 });
 async function start() {
   if (process.env.NODE_ENV === "production") {
-    const staticDir = fs5.existsSync(path5.resolve(__dirname5, "dist", "index.html")) ? path5.resolve(__dirname5, "dist") : __dirname5;
+    const staticDir = fs7.existsSync(path7.resolve(__dirname7, "dist", "index.html")) ? path7.resolve(__dirname7, "dist") : __dirname7;
     app.use((req, res, next) => {
       const p = req.path.toLowerCase();
       const blocked = p.endsWith(".php") && p !== "/api-blogs.php" || p.includes(".tradebd-admin-hash") || p === "/blogs-data.json" || p.endsWith("/blogs-data.json") || p === "/.env" || p.includes("/.env") || p.endsWith("analysis-admin.json") || p.endsWith("market-analysis-history.json") || p.endsWith("market-analysis-learning.json");
@@ -6113,17 +6426,17 @@ async function start() {
     app.use((req, res) => {
       const cleanRoute = req.path.replace(/^\/+|\/+$/g, "");
       if (cleanRoute && /^[a-zA-Z0-9\-_/]+$/.test(cleanRoute)) {
-        const prerenderFile = path5.resolve(staticDir, "prerender", `${cleanRoute}.html`);
-        if (fs5.existsSync(prerenderFile)) {
+        const prerenderFile = path7.resolve(staticDir, "prerender", `${cleanRoute}.html`);
+        if (fs7.existsSync(prerenderFile)) {
           return res.sendFile(prerenderFile);
         }
         if (cleanRoute.startsWith("blog/")) {
           const slug = cleanRoute.slice(5);
           const customArt = serverCustomBlogs.find((b) => b && b.slug === slug);
-          const indexHtmlPath = path5.resolve(staticDir, "index.html");
-          if (customArt && fs5.existsSync(indexHtmlPath)) {
+          const indexHtmlPath = path7.resolve(staticDir, "index.html");
+          if (customArt && fs7.existsSync(indexHtmlPath)) {
             try {
-              let html = fs5.readFileSync(indexHtmlPath, "utf-8");
+              let html = fs7.readFileSync(indexHtmlPath, "utf-8");
               const canonicalUrl = `https://tradebd.online/blog/${slug}`;
               const rawTitle = String(customArt.titleEn || customArt.titleBn || "Trading Guide");
               const safeTitle = `${rawTitle} \u2013 Tradebd`.replace(/"/g, "&quot;");
@@ -6141,7 +6454,7 @@ async function start() {
           }
         }
       }
-      res.sendFile(path5.resolve(staticDir, "index.html"));
+      res.sendFile(path7.resolve(staticDir, "index.html"));
     });
   } else {
     const { createServer: createViteServer } = await import("vite");
