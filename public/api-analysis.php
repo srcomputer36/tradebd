@@ -19,6 +19,7 @@ header('X-Robots-Tag: noindex, nofollow');
 header('Cache-Control: no-store');
 
 require __DIR__ . '/analysis-engine.php';
+require __DIR__ . '/forex-bot-engine.php'; // ফরেক্স বটের নলেজ ফাংশন
 
 /* ------------------------------------------------------------------ */
 /* Config + storage paths                                              */
@@ -30,6 +31,7 @@ $TB_GUARD_FILE    = __DIR__ . '/.tradebd-analysis-guard.php';
 $TB_CACHE_FILE    = __DIR__ . '/.tradebd-analysis-cache.php';
 $TB_HISTORY_FILE  = __DIR__ . '/market-analysis-history.json';
 $TB_LEARNING_FILE = __DIR__ . '/market-analysis-learning.json';
+$TB_BOT_KNOWLEDGE_FILE = __DIR__ . '/forex-bot-knowledge.json'; // ফরেক্স বটের নলেজ
 
 define('TB_IDLE_TIMEOUT_MS', 30 * 60000);
 define('TB_ABSOLUTE_TIMEOUT_MS', 12 * 3600000);
@@ -1190,6 +1192,83 @@ if ($route === '/learning/reset' && $method === 'POST') {
     tb_require_csrf($s);
     tb_learning_save($TB_LEARNING_FILE, tb_learning_empty());
     tb_json_out(['status' => 'success', 'message' => 'Learning state reset. The engine will learn again from new outcomes.']);
+}
+
+/* ================================================================== */
+/*  ফরেক্স বট — নলেজ ব্যবস্থাপনা (ধাপ ১–২)। সব রুট অ্যাডমিন-গেটেড।       */
+/* ================================================================== */
+
+// নলেজ তালিকা (নতুনটি উপরে)।
+if ($route === '/bot/knowledge' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $entries = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    usort($entries, function ($a, $b) { return $b['createdAt'] <=> $a['createdAt']; });
+    tb_json_out(['status' => 'success', 'count' => count($entries), 'types' => tb_bot_knowledge_types(), 'entries' => $entries]);
+}
+
+// নতুন নলেজ যোগ।
+if ($route === '/bot/knowledge' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    $body = tb_request_body();
+    $v = tb_bot_validate_entry($body);
+    if (!$v['ok']) tb_json_out(['status' => 'error', 'error' => $v['error']], 400);
+    $entries = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    if (tb_bot_is_duplicate($entries, $v['value']['title'], $v['value']['body'])) {
+        tb_json_out(['status' => 'error', 'error' => 'একই শিরোনাম ও লেখা আগে থেকেই আছে (ডুপ্লিকেট)।'], 409);
+    }
+    $now = tb_now_ms();
+    $entry = array_merge(['id' => tb_bot_new_id()], $v['value'], ['createdAt' => $now, 'updatedAt' => $now]);
+    $entries[] = $entry;
+    if (!tb_bot_save_knowledge($TB_BOT_KNOWLEDGE_FILE, $entries)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'entry' => $entry]);
+}
+
+// সম্পাদনা / মুছে ফেলা / টগল — id দিয়ে।
+if (preg_match('#^/bot/knowledge/([A-Za-z0-9_]+)(/toggle)?$#', $route, $bm)) {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    $id = $bm[1];
+    $isToggle = isset($bm[2]) && $bm[2] === '/toggle';
+    $entries = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    $idx = -1;
+    foreach ($entries as $i => $e) { if ($e['id'] === $id) { $idx = $i; break; } }
+    if ($idx < 0) tb_json_out(['status' => 'error', 'error' => 'এন্ট্রি পাওয়া যায়নি।'], 404);
+
+    if ($isToggle && $method === 'POST') {
+        $entries[$idx]['enabled'] = !$entries[$idx]['enabled'];
+        $entries[$idx]['updatedAt'] = tb_now_ms();
+        if (!tb_bot_save_knowledge($TB_BOT_KNOWLEDGE_FILE, $entries)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+        tb_json_out(['status' => 'success', 'entry' => $entries[$idx]]);
+    }
+    if ($method === 'PUT') {
+        $v = tb_bot_validate_entry(tb_request_body(), $entries[$idx]);
+        if (!$v['ok']) tb_json_out(['status' => 'error', 'error' => $v['error']], 400);
+        if (tb_bot_is_duplicate($entries, $v['value']['title'], $v['value']['body'], $id)) {
+            tb_json_out(['status' => 'error', 'error' => 'একই শিরোনাম ও লেখা অন্য এন্ট্রিতে আছে।'], 409);
+        }
+        $entries[$idx] = array_merge($entries[$idx], $v['value'], ['updatedAt' => tb_now_ms()]);
+        if (!tb_bot_save_knowledge($TB_BOT_KNOWLEDGE_FILE, $entries)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+        tb_json_out(['status' => 'success', 'entry' => $entries[$idx]]);
+    }
+    if ($method === 'DELETE') {
+        array_splice($entries, $idx, 1);
+        if (!tb_bot_save_knowledge($TB_BOT_KNOWLEDGE_FILE, $entries)) tb_json_out(['status' => 'error', 'error' => 'মুছে ফেলা ব্যর্থ হয়েছে।'], 500);
+        tb_json_out(['status' => 'success', 'removed' => 1]);
+    }
+    tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);
+}
+
+// আর্টিকেল লিংক থেকে লেখা আনার চেষ্টা।
+if ($route === '/bot/fetch-article' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    $body = tb_request_body();
+    $url = tb_bot_clean_str(isset($body['url']) ? $body['url'] : '', 500);
+    if ($url === '') tb_json_out(['status' => 'error', 'error' => 'লিংক দিন।'], 400);
+    $r = tb_bot_fetch_article($url);
+    if (!$r['ok']) tb_json_out(['status' => 'need-paste', 'message' => 'লিংক থেকে লেখা আনা যায়নি — অনুগ্রহ করে মূল লেখা পেস্ট করুন।']);
+    tb_json_out(['status' => 'success', 'text' => $r['text'], 'title' => isset($r['title']) ? $r['title'] : null]);
 }
 
 tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);

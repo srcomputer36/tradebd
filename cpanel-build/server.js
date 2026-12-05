@@ -2,9 +2,9 @@
 import express from "express";
 import { GoogleGenAI as GoogleGenAI2 } from "@google/genai";
 import dotenv from "dotenv";
-import fs3 from "fs";
-import path3 from "path";
-import { fileURLToPath as fileURLToPath3 } from "url";
+import fs4 from "fs";
+import path4 from "path";
+import { fileURLToPath as fileURLToPath4 } from "url";
 
 // server-analysis.ts
 import { GoogleGenAI } from "@google/genai";
@@ -3887,10 +3887,167 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
   });
 }
 
+// server-forex-bot.ts
+import fs3 from "fs";
+import path3 from "path";
+import crypto2 from "crypto";
+import { fileURLToPath as fileURLToPath3 } from "url";
+var __dirname3 = path3.dirname(fileURLToPath3(import.meta.url));
+var KNOWLEDGE_FILE = path3.resolve(__dirname3, "forex-bot-knowledge.json");
+var BOT_KNOWLEDGE_TYPES = ["strategy", "article", "video", "data-note", "sources", "pairs", "system-rules"];
+function loadKnowledge() {
+  try {
+    if (!fs3.existsSync(KNOWLEDGE_FILE)) return [];
+    const parsed = JSON.parse(fs3.readFileSync(KNOWLEDGE_FILE, "utf-8"));
+    if (!parsed || !Array.isArray(parsed.entries)) return [];
+    return parsed.entries.filter((e) => e && typeof e.id === "string");
+  } catch {
+    return [];
+  }
+}
+function saveKnowledge(entries) {
+  try {
+    const store = { version: 1, entries };
+    fs3.writeFileSync(KNOWLEDGE_FILE, JSON.stringify(store, null, 2), "utf-8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+var MAX_TITLE = 200;
+var MAX_BODY = 5e4;
+var MAX_LINK = 500;
+var MAX_TAGS = 12;
+function cleanStr(v, max) {
+  return typeof v === "string" ? v.slice(0, max).trim() : "";
+}
+function cleanTags(v) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  for (const t of v) {
+    const s = cleanStr(t, 40);
+    if (s && !out.includes(s)) out.push(s);
+    if (out.length >= MAX_TAGS) break;
+  }
+  return out;
+}
+function validateEntry(raw, existing) {
+  if (!raw || typeof raw !== "object") return { ok: false, error: "\u0985\u09AC\u09C8\u09A7 \u0987\u09A8\u09AA\u09C1\u099F\u0964" };
+  const type = raw.type ?? existing?.type;
+  if (!BOT_KNOWLEDGE_TYPES.includes(type)) return { ok: false, error: "\u09A7\u09B0\u09A8 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C1\u09A8 (\u09B8\u09CD\u099F\u09CD\u09B0\u09CD\u09AF\u09BE\u099F\u09C7\u099C\u09BF/\u0986\u09B0\u09CD\u099F\u09BF\u0995\u09C7\u09B2/\u09AD\u09BF\u09A1\u09BF\u0993/\u09A1\u09C7\u099F\u09BE \u09A8\u09CB\u099F/\u09B8\u09CB\u09B0\u09CD\u09B8/\u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u09B8\u09BF\u09B8\u09CD\u099F\u09C7\u09AE \u09A8\u09BF\u09AF\u09BC\u09AE)\u0964" };
+  const title = cleanStr(raw.title ?? existing?.title, MAX_TITLE);
+  if (!title) return { ok: false, error: "\u09B6\u09BF\u09B0\u09CB\u09A8\u09BE\u09AE \u09A6\u09BF\u09A8\u0964" };
+  const body = cleanStr(raw.body ?? existing?.body, MAX_BODY);
+  const link = cleanStr(raw.link ?? existing?.link, MAX_LINK);
+  if (type === "video" && !body) return { ok: false, error: "\u09AD\u09BF\u09A1\u09BF\u0993 \u09A5\u09C7\u0995\u09C7 \u09AC\u099F \u09B6\u09C1\u09A7\u09C1 \u0986\u09AA\u09A8\u09BE\u09B0 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09B8\u09BE\u09B0\u09BE\u0982\u09B6/\u099F\u09CD\u09B0\u09BE\u09A8\u09CD\u09B8\u0995\u09CD\u09B0\u09BF\u09AA\u09CD\u099F \u09B6\u09BF\u0996\u09AC\u09C7 \u2014 \u09A4\u09BE\u0987 \u09B8\u09BE\u09B0\u09BE\u0982\u09B6 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" };
+  if ((type === "sources" || type === "pairs") && body) {
+    try {
+      JSON.parse(body);
+    } catch {
+      return { ok: false, error: "\u09B8\u09CB\u09B0\u09CD\u09B8/\u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 \u09A4\u09BE\u09B2\u09BF\u0995\u09BE \u0985\u09AC\u09B6\u09CD\u09AF\u0987 \u09AC\u09C8\u09A7 JSON \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" };
+    }
+  }
+  if (!body && !link && type !== "sources" && type !== "pairs") return { ok: false, error: "\u09AE\u09C2\u09B2 \u09B2\u09C7\u0996\u09BE \u09AC\u09BE \u09B2\u09BF\u0982\u0995 \u09A6\u09BF\u09A8\u0964" };
+  const tags = raw.tags !== void 0 ? cleanTags(raw.tags) : existing?.tags ?? [];
+  const enabled = raw.enabled !== void 0 ? raw.enabled === true || raw.enabled === "1" : existing?.enabled ?? true;
+  const alwaysSend = raw.alwaysSend !== void 0 ? raw.alwaysSend === true || raw.alwaysSend === "1" : existing?.alwaysSend ?? type === "system-rules";
+  const source = cleanStr(raw.source ?? existing?.source ?? "admin", 60) || "admin";
+  return { ok: true, value: { type, title, body, link, tags, enabled, alwaysSend, source, batchId: existing?.batchId ?? null } };
+}
+function isDuplicate(entries, title, body, ignoreId) {
+  const t = title.trim().toLowerCase();
+  const b = body.trim();
+  return entries.some((e) => e.id !== ignoreId && e.title.trim().toLowerCase() === t && e.body.trim() === b);
+}
+function newId() {
+  return "kb_" + crypto2.randomBytes(9).toString("hex");
+}
+function htmlToText(html) {
+  return html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+}
+async function fetchArticleText(url) {
+  try {
+    if (!/^https?:\/\//i.test(url)) return { ok: false };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8e3);
+    const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": "Mozilla/5.0 (TradebdBot)" } });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false };
+    const html = await res.text();
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const text = htmlToText(html).slice(0, MAX_BODY);
+    if (text.length < 40) return { ok: false };
+    return { ok: true, text, title: titleMatch ? htmlToText(titleMatch[1]).slice(0, MAX_TITLE) : void 0 };
+  } catch {
+    return { ok: false };
+  }
+}
+function registerForexBotRoutes(app2) {
+  const BASE = "/api/analysis/bot";
+  app2.get(`${BASE}/knowledge`, requireAnalysisAdmin, (_req, res) => {
+    const entries = loadKnowledge().sort((a, b) => b.createdAt - a.createdAt);
+    res.json({ status: "success", count: entries.length, types: BOT_KNOWLEDGE_TYPES, entries });
+  });
+  app2.post(`${BASE}/knowledge`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const v = validateEntry(req.body);
+    if (!v.ok || !v.value) return res.status(400).json({ status: "error", error: v.error });
+    const entries = loadKnowledge();
+    if (isDuplicate(entries, v.value.title, v.value.body)) {
+      return res.status(409).json({ status: "error", error: "\u098F\u0995\u0987 \u09B6\u09BF\u09B0\u09CB\u09A8\u09BE\u09AE \u0993 \u09B2\u09C7\u0996\u09BE \u0986\u0997\u09C7 \u09A5\u09C7\u0995\u09C7\u0987 \u0986\u099B\u09C7 (\u09A1\u09C1\u09AA\u09CD\u09B2\u09BF\u0995\u09C7\u099F)\u0964" });
+    }
+    const now = Date.now();
+    const entry = { id: newId(), ...v.value, createdAt: now, updatedAt: now };
+    entries.push(entry);
+    if (!saveKnowledge(entries)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", entry });
+  });
+  app2.put(`${BASE}/knowledge/:id`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const entries = loadKnowledge();
+    const idx = entries.findIndex((e) => e.id === req.params.id);
+    if (idx < 0) return res.status(404).json({ status: "error", error: "\u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964" });
+    const v = validateEntry(req.body, entries[idx]);
+    if (!v.ok || !v.value) return res.status(400).json({ status: "error", error: v.error });
+    if (isDuplicate(entries, v.value.title, v.value.body, entries[idx].id)) {
+      return res.status(409).json({ status: "error", error: "\u098F\u0995\u0987 \u09B6\u09BF\u09B0\u09CB\u09A8\u09BE\u09AE \u0993 \u09B2\u09C7\u0996\u09BE \u0985\u09A8\u09CD\u09AF \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF\u09A4\u09C7 \u0986\u099B\u09C7\u0964" });
+    }
+    entries[idx] = { ...entries[idx], ...v.value, updatedAt: Date.now() };
+    if (!saveKnowledge(entries)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", entry: entries[idx] });
+  });
+  app2.delete(`${BASE}/knowledge/:id`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const entries = loadKnowledge();
+    const next = entries.filter((e) => e.id !== req.params.id);
+    if (next.length === entries.length) return res.status(404).json({ status: "error", error: "\u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964" });
+    if (!saveKnowledge(next)) return res.status(500).json({ status: "error", error: "\u09AE\u09C1\u099B\u09C7 \u09AB\u09C7\u09B2\u09BE \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", removed: entries.length - next.length });
+  });
+  app2.post(`${BASE}/knowledge/:id/toggle`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const entries = loadKnowledge();
+    const idx = entries.findIndex((e) => e.id === req.params.id);
+    if (idx < 0) return res.status(404).json({ status: "error", error: "\u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964" });
+    entries[idx].enabled = !entries[idx].enabled;
+    entries[idx].updatedAt = Date.now();
+    if (!saveKnowledge(entries)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", entry: entries[idx] });
+  });
+  app2.post(`${BASE}/fetch-article`, requireAnalysisAdmin, async (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const url = cleanStr(req.body?.url, MAX_LINK);
+    if (!url) return res.status(400).json({ status: "error", error: "\u09B2\u09BF\u0982\u0995 \u09A6\u09BF\u09A8\u0964" });
+    const r = await fetchArticleText(url);
+    if (!r.ok) return res.json({ status: "need-paste", message: "\u09B2\u09BF\u0982\u0995 \u09A5\u09C7\u0995\u09C7 \u09B2\u09C7\u0996\u09BE \u0986\u09A8\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF \u2014 \u0985\u09A8\u09C1\u0997\u09CD\u09B0\u09B9 \u0995\u09B0\u09C7 \u09AE\u09C2\u09B2 \u09B2\u09C7\u0996\u09BE \u09AA\u09C7\u09B8\u09CD\u099F \u0995\u09B0\u09C1\u09A8\u0964" });
+    res.json({ status: "success", text: r.text, title: r.title });
+  });
+}
+
 // server.ts
 dotenv.config();
-var __filename = fileURLToPath3(import.meta.url);
-var __dirname3 = path3.dirname(__filename);
+var __filename = fileURLToPath4(import.meta.url);
+var __dirname4 = path4.dirname(__filename);
 var app = express();
 var PORT = Number(process.env.PORT) || 3e3;
 app.disable("x-powered-by");
@@ -4261,11 +4418,12 @@ app.use(["/analysis", "/ai-analysis", "/signals"], (_req, res, next) => {
   next();
 });
 registerMarketAnalysisRoutes(app, () => serverAdminPassword);
-var blogsDataFile = fs3.existsSync(path3.resolve(__dirname3, "public")) ? path3.resolve(__dirname3, "public", "blogs-data.json") : path3.resolve(__dirname3, "blogs-data.json");
+registerForexBotRoutes(app);
+var blogsDataFile = fs4.existsSync(path4.resolve(__dirname4, "public")) ? path4.resolve(__dirname4, "public", "blogs-data.json") : path4.resolve(__dirname4, "blogs-data.json");
 function loadStoredBlogs() {
   try {
-    if (fs3.existsSync(blogsDataFile)) {
-      const raw = fs3.readFileSync(blogsDataFile, "utf-8");
+    if (fs4.existsSync(blogsDataFile)) {
+      const raw = fs4.readFileSync(blogsDataFile, "utf-8");
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
     }
@@ -4275,7 +4433,7 @@ function loadStoredBlogs() {
 }
 function saveStoredBlogs(articles) {
   try {
-    fs3.writeFileSync(blogsDataFile, JSON.stringify(articles, null, 2), "utf-8");
+    fs4.writeFileSync(blogsDataFile, JSON.stringify(articles, null, 2), "utf-8");
   } catch {
   }
 }
@@ -4385,15 +4543,15 @@ app.post(["/api/blogs", "/api-blogs.php"], apiRateLimiter, async (req, res) => {
 app.get(["/.well-known/ai-catalog.json", "/ai-catalog.json"], (_req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Content-Type", "application/json; charset=utf-8");
-  const catalogPath = fs3.existsSync(path3.resolve(__dirname3, "public", "ai-catalog.json")) ? path3.resolve(__dirname3, "public", "ai-catalog.json") : path3.resolve(__dirname3, "ai-catalog.json");
-  if (fs3.existsSync(catalogPath)) {
+  const catalogPath = fs4.existsSync(path4.resolve(__dirname4, "public", "ai-catalog.json")) ? path4.resolve(__dirname4, "public", "ai-catalog.json") : path4.resolve(__dirname4, "ai-catalog.json");
+  if (fs4.existsSync(catalogPath)) {
     return res.sendFile(catalogPath);
   }
   return res.status(404).json({ error: "Not found" });
 });
 async function start() {
   if (process.env.NODE_ENV === "production") {
-    const staticDir = fs3.existsSync(path3.resolve(__dirname3, "dist", "index.html")) ? path3.resolve(__dirname3, "dist") : __dirname3;
+    const staticDir = fs4.existsSync(path4.resolve(__dirname4, "dist", "index.html")) ? path4.resolve(__dirname4, "dist") : __dirname4;
     app.use((req, res, next) => {
       const p = req.path.toLowerCase();
       const blocked = p.endsWith(".php") && p !== "/api-blogs.php" || p.includes(".tradebd-admin-hash") || p === "/blogs-data.json" || p.endsWith("/blogs-data.json") || p === "/.env" || p.includes("/.env") || p.endsWith("analysis-admin.json") || p.endsWith("market-analysis-history.json") || p.endsWith("market-analysis-learning.json");
@@ -4404,17 +4562,17 @@ async function start() {
     app.use((req, res) => {
       const cleanRoute = req.path.replace(/^\/+|\/+$/g, "");
       if (cleanRoute && /^[a-zA-Z0-9\-_/]+$/.test(cleanRoute)) {
-        const prerenderFile = path3.resolve(staticDir, "prerender", `${cleanRoute}.html`);
-        if (fs3.existsSync(prerenderFile)) {
+        const prerenderFile = path4.resolve(staticDir, "prerender", `${cleanRoute}.html`);
+        if (fs4.existsSync(prerenderFile)) {
           return res.sendFile(prerenderFile);
         }
         if (cleanRoute.startsWith("blog/")) {
           const slug = cleanRoute.slice(5);
           const customArt = serverCustomBlogs.find((b) => b && b.slug === slug);
-          const indexHtmlPath = path3.resolve(staticDir, "index.html");
-          if (customArt && fs3.existsSync(indexHtmlPath)) {
+          const indexHtmlPath = path4.resolve(staticDir, "index.html");
+          if (customArt && fs4.existsSync(indexHtmlPath)) {
             try {
-              let html = fs3.readFileSync(indexHtmlPath, "utf-8");
+              let html = fs4.readFileSync(indexHtmlPath, "utf-8");
               const canonicalUrl = `https://tradebd.online/blog/${slug}`;
               const rawTitle = String(customArt.titleEn || customArt.titleBn || "Trading Guide");
               const safeTitle = `${rawTitle} \u2013 Tradebd`.replace(/"/g, "&quot;");
@@ -4432,7 +4590,7 @@ async function start() {
           }
         }
       }
-      res.sendFile(path3.resolve(staticDir, "index.html"));
+      res.sendFile(path4.resolve(staticDir, "index.html"));
     });
   } else {
     const { createServer: createViteServer } = await import("vite");

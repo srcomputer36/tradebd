@@ -68,6 +68,7 @@ import {
   DEFAULT_SPEC_SETTINGS,
 } from './types';
 import { SpecReportPanel, SpecSettingsControls } from './SpecCompliance';
+import { ForexBot } from './ForexBot';
 
 const AUTO_SCAN_SECONDS = 300; // 5 minutes
 const REFRESH_COOLDOWN_SECONDS = 30;
@@ -876,6 +877,8 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
     }
   }, [specSettings]);
   const patchSpecSettings = useCallback((patch: Partial<SpecSettings>) => setSpecSettings((prev) => ({ ...prev, ...patch })), []);
+  // ফরেক্স বট ট্যাব: false = বিদ্যমান মার্কেট অ্যানালাইসিস, true = আলাদা ফরেক্স বট।
+  const [botView, setBotView] = useState(false);
   const [showChangePw, setShowChangePw] = useState(false);
   const [sessionLeft, setSessionLeft] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -1274,9 +1277,34 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
   const filteredHistory = history.filter((h) => historyFilter === 'ALL' || h.signal === historyFilter);
 
+  // ট্যাব বার: বিদ্যমান মার্কেট অ্যানালাইসিস বনাম আলাদা ফরেক্স বট।
+  const botTabs = (
+    <div className="flex gap-1 rounded-xl bg-[#0a0f1e] border border-[#1e293b] p-1">
+      <button type="button" onClick={() => setBotView(false)}
+        className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${!botView ? 'bg-[#083344] text-[#06b6d4] border border-[#155e75]' : 'text-slate-400 border border-transparent'}`}>
+        <Radar className="w-3.5 h-3.5" /> {isBn ? 'মার্কেট অ্যানালাইসিস' : 'Market Analysis'}
+      </button>
+      <button type="button" onClick={() => setBotView(true)}
+        className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${botView ? 'bg-[#a855f7]/20 text-[#c084fc] border border-[#a855f7]/50' : 'text-slate-400 border border-transparent'}`}>
+        <Bot className="w-3.5 h-3.5" /> {isBn ? 'ফরেক্স বট' : 'Forex Bot'}
+      </button>
+    </div>
+  );
+
+  // ফরেক্স বট ট্যাব সক্রিয় হলে শুধু বট দেখাও (বিদ্যমান অ্যানালাইসিস অক্ষত থাকে)।
+  if (botView) {
+    return (
+      <div className="flex flex-col gap-4 flex-1">
+        {botTabs}
+        <ForexBot auth={auth} isBn={isBn} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4 flex-1">
       {showChangePw && <ChangePasswordModal auth={auth} onClose={() => setShowChangePw(false)} />}
+      {botTabs}
 
       {/* Risk warning — always visible */}
       <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5">

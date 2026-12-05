@@ -21,6 +21,7 @@ const php = new PHP(runtime);
 php.mkdir('/www');
 php.writeFile('/www/api-analysis.php', fs.readFileSync('public/api-analysis.php', 'utf8'));
 php.writeFile('/www/analysis-engine.php', fs.readFileSync('public/analysis-engine.php', 'utf8'));
+php.writeFile('/www/forex-bot-engine.php', fs.readFileSync('public/forex-bot-engine.php', 'utf8'));
 
 const handler = new PHPRequestHandler({
   php,
@@ -124,6 +125,40 @@ check('history + performance', r.status === 200 && Array.isArray(r.json.history)
 
 r = await req('/api/analysis/performance', { token });
 check('performance route', r.status === 200 && !!r.json.performance);
+
+console.log('--- forex bot: knowledge (steps 1-2) ---');
+r = await req('/api/analysis/bot/knowledge');
+check('bot knowledge gated (401 without login)', r.status === 401 && r.json.code === 'AUTH_REQUIRED', JSON.stringify(r.json));
+r = await req('/api/analysis/bot/knowledge', { token });
+check('bot knowledge list empty initially', r.status === 200 && r.json.status === 'success' && r.json.count === 0 && Array.isArray(r.json.types) && r.json.types.length === 7, JSON.stringify(r.json).slice(0, 120));
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, csrf, body: { type: 'strategy', title: 'One-hour breakout', body: 'Buy stop 2 pips above prior 1h high; TP ~20 pips.', tags: ['breakout', 'eur-usd'] } });
+check('bot add strategy 200 + entry shape', r.status === 200 && r.json.entry && r.json.entry.type === 'strategy' && r.json.entry.enabled === true && r.json.entry.id && r.json.entry.tags.length === 2, JSON.stringify(r.json).slice(0, 160));
+const botId = r.json?.entry?.id;
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, csrf, body: { type: 'strategy', title: 'One-hour breakout', body: 'Buy stop 2 pips above prior 1h high; TP ~20 pips.' } });
+check('bot duplicate rejected 409', r.status === 409, String(r.status));
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, csrf, body: { type: 'video', title: 'SMC video', link: 'https://youtu.be/x' } });
+check('bot video without transcript rejected 400', r.status === 400 && /সারাংশ|ট্রান্সক্রিপ্ট/.test(r.json.error || ''), JSON.stringify(r.json));
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, csrf, body: { type: 'bogus', title: 'x', body: 'y' } });
+check('bot invalid type rejected 400', r.status === 400, String(r.status));
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, csrf, body: { type: 'sources', title: 'sources.json', body: '{not json' } });
+check('bot sources invalid JSON rejected 400', r.status === 400, String(r.status));
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, csrf, body: { type: 'system-rules', title: 'Trading rules', body: 'Max 1-2% risk per trade. Always use a stop-loss.' } });
+check('bot system-rules alwaysSend defaults true', r.status === 200 && r.json.entry.alwaysSend === true, JSON.stringify(r.json.entry?.alwaysSend));
+const rulesId = r.json?.entry?.id;
+r = await req('/api/analysis/bot/knowledge', { token });
+check('bot list now has 2 entries (newest first)', r.status === 200 && r.json.count === 2 && r.json.entries[0].id === rulesId, JSON.stringify({ count: r.json.count }));
+r = await req(`/api/analysis/bot/knowledge/${botId}`, { method: 'PUT', token, csrf, body: { title: 'One-hour breakout v2', body: 'Updated rules.', tags: ['breakout'] } });
+check('bot edit 200 + updated title', r.status === 200 && r.json.entry.title === 'One-hour breakout v2' && r.json.entry.body === 'Updated rules.', JSON.stringify(r.json.entry?.title));
+r = await req(`/api/analysis/bot/knowledge/${botId}/toggle`, { method: 'POST', token, csrf, body: {} });
+check('bot toggle disables entry', r.status === 200 && r.json.entry.enabled === false, JSON.stringify(r.json.entry?.enabled));
+r = await req(`/api/analysis/bot/knowledge/${botId}`, { method: 'DELETE', token, csrf });
+check('bot delete 200 removed 1', r.status === 200 && r.json.removed === 1, JSON.stringify(r.json));
+r = await req('/api/analysis/bot/knowledge', { token });
+check('bot list back to 1 after delete', r.status === 200 && r.json.count === 1 && r.json.entries[0].id === rulesId, JSON.stringify({ count: r.json.count }));
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, body: { type: 'strategy', title: 'no csrf', body: 'x' } });
+check('bot add without CSRF rejected 403', r.status === 403 && r.json.code === 'CSRF_INVALID', JSON.stringify(r.json));
+// cleanup so later runs start clean
+await req(`/api/analysis/bot/knowledge/${rulesId}`, { method: 'DELETE', token, csrf });
 
 console.log('--- self-learning ---');
 r = await req('/api/analysis/learning', { token });

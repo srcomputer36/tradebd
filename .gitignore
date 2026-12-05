@@ -12,6 +12,11 @@ coverage/
 !.env.example
 market-analysis-history.json
 analysis-admin.json
+# ফরেক্স বটের runtime ফাইল (ব্যবহারকারীর নলেজ/জার্নাল — git-এ যাবে না)
+forex-bot-knowledge.json
+forex-bot-journal.json
+forex-bot-settings.json
+forex-bot-chat.json
 
 # downloadable deploy package (regenerable)
 tradebd-cpanel-upload.zip
