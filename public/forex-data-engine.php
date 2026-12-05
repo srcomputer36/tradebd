@@ -1,0 +1,414 @@
+<?php
+/**
+ * ============================================================================
+ *  Tradebd — ফরেক্স বট মার্কেট ডেটা ইঞ্জিন (PHP, ধাপ ৫)
+ * ============================================================================
+ *  server-forex-data.ts-এর হুবহু PHP সংস্করণ। শুধু আসল ডেটা — ডেমো নয়।
+ *  সোর্স/পেয়ার নলেজ থেকে; ক্রস-সোর্স চেক; ১–৫ মিনিট ক্যাশ; অসম্পূর্ণ ⇒ বন্ধ।
+ * ============================================================================
+ */
+if (!defined('TB_ANALYSIS_API')) { http_response_code(403); exit('Forbidden'); }
+
+define('TB_DATA_MIN_BARS', 60);
+define('TB_DATA_TARGET_BARS', 300);
+define('TB_DATA_CLOSE_TOL', 0.001);
+define('TB_DATA_MISSING_RATIO', 0.2);
+
+function tb_data_low_tfs() { return ['5m', '15m']; }
+
+function tb_data_tf() {
+    return [
+        '5m'  => ['ms' => 300000,   'yahoo' => ['interval' => '5m',  'range' => '5d'],  'td' => '5min',  'av' => '5min',  'avFn' => 'FX_INTRADAY'],
+        '15m' => ['ms' => 900000,   'yahoo' => ['interval' => '15m', 'range' => '1mo'], 'td' => '15min', 'av' => '15min', 'avFn' => 'FX_INTRADAY'],
+        '1h'  => ['ms' => 3600000,  'yahoo' => ['interval' => '60m', 'range' => '1mo'], 'td' => '1h',    'av' => '60min', 'avFn' => 'FX_INTRADAY'],
+        '4h'  => ['ms' => 14400000, 'yahoo' => ['interval' => '60m', 'range' => '3mo', 'aggregate' => true], 'td' => '4h', 'av' => '60min', 'avFn' => 'FX_INTRADAY', 'avAggregate' => true],
+        '1d'  => ['ms' => 86400000, 'yahoo' => ['interval' => '1d',  'range' => '2y'],  'td' => '1day',  'av' => null,    'avFn' => 'FX_DAILY'],
+    ];
+}
+
+function tb_data_default_pairs() {
+    $raw = [
+        ['EUR/USD','EURUSD=X',0.0001,5],['GBP/USD','GBPUSD=X',0.0001,5],['USD/JPY','USDJPY=X',0.01,3],
+        ['USD/CHF','USDCHF=X',0.0001,5],['AUD/USD','AUDUSD=X',0.0001,5],['USD/CAD','USDCAD=X',0.0001,5],
+        ['NZD/USD','NZDUSD=X',0.0001,5],['EUR/GBP','EURGBP=X',0.0001,5],['EUR/JPY','EURJPY=X',0.01,3],
+        ['GBP/JPY','GBPJPY=X',0.01,3],['EUR/CHF','EURCHF=X',0.0001,5],['AUD/JPY','AUDJPY=X',0.01,3],
+        ['CHF/JPY','CHFJPY=X',0.01,3],['CAD/JPY','CADJPY=X',0.01,3],['NZD/JPY','NZDJPY=X',0.01,3],
+        ['EUR/AUD','EURAUD=X',0.0001,5],['EUR/CAD','EURCAD=X',0.0001,5],['GBP/AUD','GBPAUD=X',0.0001,5],
+        ['GBP/CAD','GBPCAD=X',0.0001,5],['AUD/NZD','AUDNZD=X',0.0001,5],['AUD/CAD','AUDCAD=X',0.0001,5],
+        ['XAU/USD','XAUUSD=X',0.01,2],['XAG/USD','XAGUSD=X',0.001,3],
+    ];
+    $out = [];
+    foreach ($raw as $r) {
+        $out[] = ['symbol' => $r[0], 'yahoo' => $r[1], 'twelvedata' => $r[0], 'alphavantage' => $r[0], 'pip' => $r[2], 'digits' => $r[3]];
+    }
+    return $out;
+}
+
+/* নলেজের sources/pairs এন্ট্রি থেকে কনফিগ (Node loadDataConfig-র মিরর)। */
+function tb_data_load_config($knowledge) {
+    $sources = ['twelvedata', 'alphavantage', 'yahoo'];
+    $cacheMinutes = 3; $crossCheck = true;
+    $pairs = tb_data_default_pairs();
+    foreach ($knowledge as $k) {
+        if (empty($k['enabled'])) continue;
+        $type = isset($k['type']) ? $k['type'] : '';
+        $body = isset($k['body']) ? $k['body'] : '';
+        if ($type === 'sources' && $body !== '') {
+            $j = json_decode($body, true);
+            if (is_array($j)) {
+                if (isset($j['sources']) && is_array($j['sources']) && count($j['sources'])) {
+                    $allowed = ['broker', 'twelvedata', 'alphavantage', 'yahoo'];
+                    $list = [];
+                    foreach ($j['sources'] as $s) { $s = strtolower((string) $s); if (in_array($s, $allowed, true)) $list[] = $s; }
+                    if (count($list)) $sources = $list;
+                }
+                if (isset($j['cacheMinutes']) && is_numeric($j['cacheMinutes'])) $cacheMinutes = min(5, max(1, (int) round($j['cacheMinutes'])));
+                if (isset($j['crossCheck']) && is_bool($j['crossCheck'])) $crossCheck = $j['crossCheck'];
+            }
+        }
+        if ($type === 'pairs' && $body !== '') {
+            $j = json_decode($body, true);
+            $list = [];
+            if (is_array($j)) { $list = isset($j['pairs']) && is_array($j['pairs']) ? $j['pairs'] : (isset($j[0]) ? $j : []); }
+            foreach ($list as $r) {
+                if (!is_array($r)) continue;
+                $symbol = strtoupper(trim(isset($r['symbol']) ? (string) $r['symbol'] : ''));
+                if ($symbol === '' || strpos($symbol, '/') === false) continue;
+                $isJpy = substr($symbol, -3) === 'JPY';
+                $pip = isset($r['pip']) && is_numeric($r['pip']) && $r['pip'] > 0 ? (float) $r['pip'] : ($isJpy ? 0.01 : 0.0001);
+                $digits = isset($r['digits']) && is_numeric($r['digits']) && $r['digits'] >= 0 ? (int) round($r['digits']) : ($isJpy ? 3 : 5);
+                $entry = ['symbol' => $symbol, 'pip' => $pip, 'digits' => $digits];
+                if (isset($r['yahoo'])) $entry['yahoo'] = (string) $r['yahoo'];
+                if (isset($r['twelvedata'])) $entry['twelvedata'] = (string) $r['twelvedata'];
+                if (isset($r['alphavantage'])) $entry['alphavantage'] = (string) $r['alphavantage'];
+                $idx = -1; foreach ($pairs as $i => $p) if ($p['symbol'] === $symbol) { $idx = $i; break; }
+                if ($idx >= 0) $pairs[$idx] = $entry; else $pairs[] = $entry;
+            }
+        }
+    }
+    return ['sources' => $sources, 'cacheMinutes' => $cacheMinutes, 'crossCheck' => $crossCheck, 'pairs' => $pairs];
+}
+
+function tb_data_find_pair($config, $symbol) {
+    $s = strtoupper(trim((string) $symbol));
+    foreach ($config['pairs'] as $p) if ($p['symbol'] === $s) return $p;
+    return null;
+}
+
+function tb_data_sanitize($candles) {
+    $valid = [];
+    foreach ($candles as $c) {
+        if (!isset($c['time']) || !is_finite($c['time']) || $c['time'] <= 0) continue;
+        $ok = true;
+        foreach (['open', 'high', 'low', 'close'] as $f) { if (!isset($c[$f]) || !is_finite($c[$f]) || $c[$f] <= 0) { $ok = false; break; } }
+        if (!$ok) continue;
+        if ($c['high'] < $c['low'] || $c['high'] < max($c['open'], $c['close']) || $c['low'] > min($c['open'], $c['close'])) continue;
+        $valid[] = $c;
+    }
+    usort($valid, function ($a, $b) { return $a['time'] <=> $b['time']; });
+    $byTime = [];
+    foreach ($valid as $c) $byTime[$c['time']] = $c;
+    return array_values($byTime);
+}
+
+function tb_data_aggregate($candles, $tfMs) {
+    $buckets = [];
+    foreach ($candles as $c) {
+        $bucket = (int) floor($c['time'] / $tfMs) * $tfMs;
+        if (!isset($buckets[$bucket])) {
+            $buckets[$bucket] = ['time' => $bucket, 'open' => $c['open'], 'high' => $c['high'], 'low' => $c['low'], 'close' => $c['close'], 'volume' => $c['volume']];
+        } else {
+            $buckets[$bucket]['high'] = max($buckets[$bucket]['high'], $c['high']);
+            $buckets[$bucket]['low'] = min($buckets[$bucket]['low'], $c['low']);
+            $buckets[$bucket]['close'] = $c['close'];
+            $buckets[$bucket]['volume'] += $c['volume'];
+        }
+    }
+    ksort($buckets);
+    return array_values($buckets);
+}
+
+function tb_data_parse_yahoo($json, $targetTfMs = null) {
+    if (!is_array($json) || !isset($json['chart']['result'][0])) return null;
+    $result = $json['chart']['result'][0];
+    if (!isset($result['timestamp']) || !is_array($result['timestamp'])) return null;
+    if (!isset($result['indicators']['quote'][0])) return null;
+    $ts = $result['timestamp']; $quote = $result['indicators']['quote'][0];
+    $candles = []; $n = count($ts);
+    for ($i = 0; $i < $n; $i++) {
+        $time = (float) $ts[$i] * 1000;
+        $open = isset($quote['open'][$i]) ? (float) $quote['open'][$i] : NAN;
+        $high = isset($quote['high'][$i]) ? (float) $quote['high'][$i] : NAN;
+        $low = isset($quote['low'][$i]) ? (float) $quote['low'][$i] : NAN;
+        $close = isset($quote['close'][$i]) ? (float) $quote['close'][$i] : NAN;
+        $volume = isset($quote['volume'][$i]) ? (float) $quote['volume'][$i] : 0;
+        if (!is_finite($time) || !is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => $volume];
+    }
+    $out = tb_data_sanitize($candles);
+    if ($targetTfMs) $out = tb_data_aggregate($out, $targetTfMs);
+    $out = array_slice($out, -TB_DATA_TARGET_BARS);
+    return count($out) >= TB_DATA_MIN_BARS ? $out : null;
+}
+
+function tb_data_parse_td($json) {
+    if (!is_array($json) || !isset($json['values']) || !is_array($json['values'])) return null;
+    $candles = [];
+    foreach ($json['values'] as $v) {
+        $time = strtotime((string) $v['datetime'] . ' UTC');
+        if ($time === false) continue;
+        $time = $time * 1000;
+        $open = (float) $v['open']; $high = (float) $v['high']; $low = (float) $v['low']; $close = (float) $v['close'];
+        if (!is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => isset($v['volume']) ? (float) $v['volume'] : 0];
+    }
+    $out = array_slice(tb_data_sanitize($candles), -TB_DATA_TARGET_BARS);
+    return count($out) >= TB_DATA_MIN_BARS ? $out : null;
+}
+
+function tb_data_parse_av($json, $targetTfMs = null) {
+    if (!is_array($json)) return null;
+    $key = null;
+    foreach (array_keys($json) as $k) if (strpos($k, 'Time Series FX') === 0) { $key = $k; break; }
+    if ($key === null || !is_array($json[$key])) return null;
+    $candles = [];
+    foreach ($json[$key] as $dt => $row) {
+        $time = strtotime(str_replace(' ', 'T', (string) $dt) . 'Z');
+        if ($time === false) continue;
+        $time = $time * 1000;
+        $open = (float) $row['1. open']; $high = (float) $row['2. high']; $low = (float) $row['3. low']; $close = (float) $row['4. close'];
+        if (!is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => 0];
+    }
+    $out = tb_data_sanitize($candles);
+    if ($targetTfMs) $out = tb_data_aggregate($out, $targetTfMs);
+    $out = array_slice($out, -TB_DATA_TARGET_BARS);
+    return count($out) >= TB_DATA_MIN_BARS ? $out : null;
+}
+
+function tb_data_priority($name) {
+    $n = strtolower((string) $name);
+    if ($n === 'broker' || $n === 'oanda') return 0;
+    if ($n === 'twelvedata' || $n === 'alphavantage') return 1;
+    if ($n === 'yahoo') return 2;
+    return 5;
+}
+
+function tb_data_quality($candles, $tfMs, $now) {
+    $lastTime = count($candles) ? $candles[count($candles) - 1]['time'] : $now;
+    $ageMs = max(0, $now - $lastTime);
+    $freshness = $ageMs < 1.5 * $tfMs ? 'FRESH' : ($ageMs < 3 * $tfMs ? 'DELAYED' : 'STALE');
+    $recent = array_slice($candles, -120);
+    $gaps = 0;
+    for ($i = 1; $i < count($recent); $i++) if ($recent[$i]['time'] - $recent[$i - 1]['time'] > 1.5 * $tfMs) $gaps++;
+    $day = (int) gmdate('w', (int) ($now / 1000)); $hour = (int) gmdate('G', (int) ($now / 1000));
+    $marketClosed = $day === 6 || ($day === 0 && $hour < 21) || ($day === 5 && $hour >= 22);
+    return ['freshness' => $freshness, 'lastCandleAt' => $lastTime, 'ageMinutes' => round(($ageMs / 60000) * 10) / 10, 'gaps' => $gaps, 'marketClosed' => $marketClosed];
+}
+
+function tb_data_cross_check($feeds, $tf, $now, $quality = null) {
+    $sources = [];
+    foreach ($feeds as $f) {
+        if (!is_array($f) || !isset($f['candles']) || !is_array($f['candles'])) continue;
+        $cs = tb_data_sanitize($f['candles']);
+        $sources[] = ['name' => (string) $f['source'], 'priority' => tb_data_priority($f['source']), 'fetchedAt' => isset($f['fetchedAt']) ? (int) $f['fetchedAt'] : 0, 'lastCandleAt' => count($cs) ? $cs[count($cs) - 1]['time'] : 0, 'bars' => count($cs), '_cs' => $cs];
+    }
+    $real = array_values(array_filter($sources, function ($s) { return $s['bars'] > 0; }));
+    $messagesBn = []; $messagesEn = [];
+    $lowTfs = tb_data_low_tfs();
+
+    $chosen = null;
+    if (count($real)) {
+        $sorted = $real;
+        usort($sorted, function ($a, $b) use ($tf, $lowTfs) {
+            if (in_array($tf, $lowTfs, true)) return ($b['lastCandleAt'] - $a['lastCandleAt']) ?: ($b['fetchedAt'] - $a['fetchedAt']) ?: ($a['priority'] - $b['priority']);
+            return ($a['priority'] - $b['priority']) ?: ($b['lastCandleAt'] - $a['lastCandleAt']) ?: ($b['fetchedAt'] - $a['fetchedAt']);
+        });
+        $chosen = $sorted[0];
+    }
+
+    $mismatch = false; $mismatchDetail = null;
+    if ($chosen && count($real) > 1) {
+        $recent = array_slice($chosen['_cs'], -50);
+        foreach ($real as $other) {
+            if ($other === $chosen) continue;
+            $byTime = [];
+            foreach ($other['_cs'] as $c) $byTime[$c['time']] = $c['close'];
+            $matched = 0; $worst = 0;
+            foreach ($recent as $c) {
+                if (!isset($byTime[$c['time']])) continue;
+                $oc = $byTime[$c['time']]; $matched++;
+                $denom = max(abs($c['close']), abs($oc), 1e-12);
+                $rel = abs($c['close'] - $oc) / $denom;
+                if ($rel > $worst) $worst = $rel;
+            }
+            $missingRatio = count($recent) ? (count($recent) - $matched) / count($recent) : 1;
+            if ($worst > TB_DATA_CLOSE_TOL) {
+                $mismatch = true;
+                $mismatchDetail = 'সোর্সে অমিল: ' . $chosen['name'] . ' বনাম ' . $other['name'] . ' — close পার্থক্য ' . sprintf('%.2f', $worst * 100) . '% (> ' . sprintf('%.1f', TB_DATA_CLOSE_TOL * 100) . '%)।';
+                $messagesEn[] = 'Source mismatch: ' . $chosen['name'] . ' vs ' . $other['name'] . ' — close divergence ' . sprintf('%.2f', $worst * 100) . '%.';
+                break;
+            }
+            if ($missingRatio > TB_DATA_MISSING_RATIO) {
+                $mismatch = true;
+                $mismatchDetail = 'সোর্সে অমিল: ' . $other['name'] . '-এ ' . round($missingRatio * 100) . '% ক্যান্ডেল মিসিং (' . $chosen['name'] . '-এর তুলনায়)।';
+                $messagesEn[] = 'Source mismatch: ' . $other['name'] . ' missing ' . round($missingRatio * 100) . '% of candles vs ' . $chosen['name'] . '.';
+                break;
+            }
+        }
+    }
+
+    $yahooOnlyLowTf = in_array($tf, $lowTfs, true) && count($real) > 0;
+    if ($yahooOnlyLowTf) { foreach ($real as $s) if ($s['priority'] !== 2) { $yahooOnlyLowTf = false; break; } }
+    if ($yahooOnlyLowTf) {
+        $messagesBn[] = 'ইয়াহু একমাত্র সোর্স (বিলম্বিত হতে পারে) — ৫/১৫ মিনিটে সিগন্যাল দেওয়া হচ্ছে না; ১ঘ/ঘ/দৈনিক ব্যবহার করুন।';
+        $messagesEn[] = 'Yahoo is the only source (may be delayed) — no 5m/15m signal; use 1h/4h/1d.';
+    }
+
+    $incomplete = false; $incompleteDetail = null;
+    if ($quality && ($quality['freshness'] === 'STALE' || $quality['gaps'] > 6) && !$quality['marketClosed']) {
+        $incomplete = true;
+        $incompleteDetail = 'ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়';
+        $messagesBn[] = $incompleteDetail . ($quality['freshness'] === 'STALE' ? ' (সর্বশেষ ক্যান্ডেল ' . $quality['ageMinutes'] . ' মিনিট পুরনো)' : ' (' . $quality['gaps'] . 'টি গ্যাপ)') . '।';
+        $messagesEn[] = 'Data incomplete — no analysis now' . ($quality['freshness'] === 'STALE' ? ' (last candle ' . $quality['ageMinutes'] . 'm old)' : ' (' . $quality['gaps'] . ' gaps)') . '.';
+    }
+
+    if ($mismatch && $mismatchDetail) array_unshift($messagesBn, $mismatchDetail);
+    if (!count($real)) {
+        $messagesBn[] = 'ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয় — কোনো সোর্স থেকে আসল ডেটা আসেনি (ডেমো ডেটা ব্যবহার করা হয় না)।';
+        $messagesEn[] = 'Data incomplete — no analysis now. No real data from any source (demo data is never used).';
+    } elseif ($chosen) {
+        $messagesBn[] = 'ব্যবহৃত সোর্স: ' . $chosen['name'] . (count($real) > 1 ? ' (' . count($real) . 'টি সোর্স মিলিয়ে যাচাই করা হয়েছে)' : '') . '।';
+        $messagesEn[] = 'Source used: ' . $chosen['name'] . (count($real) > 1 ? ' (cross-checked ' . count($real) . ' sources)' : '') . '.';
+    }
+
+    $verdict = !count($real) ? 'NO_DATA' : ($mismatch ? 'MISMATCH' : ($incomplete ? 'INCOMPLETE' : ($yahooOnlyLowTf ? 'YAHOO_TF_BLOCK' : 'OK')));
+    $srcOut = [];
+    foreach ($sources as $s) $srcOut[] = ['name' => $s['name'], 'priority' => $s['priority'], 'fetchedAt' => $s['fetchedAt'], 'lastCandleAt' => $s['lastCandleAt'], 'bars' => $s['bars']];
+    return ['sources' => $srcOut, 'chosen' => $chosen ? $chosen['name'] : null, 'mismatch' => $mismatch, 'mismatchDetail' => $mismatchDetail, 'yahooOnlyLowTf' => $yahooOnlyLowTf, 'incomplete' => $incomplete, 'incompleteDetail' => $incompleteDetail, 'verdict' => $verdict, 'messagesBn' => $messagesBn, 'messagesEn' => $messagesEn];
+}
+
+/* key শুধু .env থেকে (সার্ভার-দিক)। */
+function tb_data_keys() {
+    $td = tb_env('TWELVE_DATA_API_KEY'); $av = tb_env('ALPHA_VANTAGE_API_KEY');
+    $td = is_string($td) ? trim(explode(',', $td)[0]) : '';
+    $av = is_string($av) ? trim(explode(',', $av)[0]) : '';
+    return ['twelvedata' => $td, 'alphavantage' => $av];
+}
+
+/* একটি সোর্স থেকে আসল ক্যান্ডেল (ব্যর্থ হলে null — বানানো হয় না)। */
+function tb_data_fetch_feed($source, $pair, $tf, $key, $now) {
+    $tfs = tb_data_tf();
+    if (!isset($tfs[$tf])) return null;
+    $map = $tfs[$tf];
+    $src = strtolower($source);
+    if ($src === 'yahoo') {
+        if (empty($pair['yahoo'])) return null;
+        $hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+        foreach ($hosts as $host) {
+            $url = $host . '/v8/finance/chart/' . rawurlencode($pair['yahoo']) . '?interval=' . $map['yahoo']['interval'] . '&range=' . $map['yahoo']['range'] . '&includePrePost=false';
+            $raw = tb_http_get($url, 8, TB_MARKET_UA);
+            if ($raw !== null) {
+                $parsed = tb_data_parse_yahoo(json_decode($raw, true), !empty($map['yahoo']['aggregate']) ? $map['ms'] : null);
+                if ($parsed) return ['source' => 'yahoo', 'pair' => $pair['symbol'], 'tf' => $tf, 'fetchedAt' => $now, 'candles' => $parsed];
+            }
+        }
+        return null;
+    }
+    if ($src === 'twelvedata') {
+        if (empty($pair['twelvedata']) || $key === '') return null;
+        $url = 'https://api.twelvedata.com/time_series?symbol=' . rawurlencode($pair['twelvedata']) . '&interval=' . $map['td'] . '&outputsize=' . TB_DATA_TARGET_BARS . '&apikey=' . rawurlencode($key);
+        $raw = tb_http_get($url, 10);
+        if ($raw === null) return null;
+        $parsed = tb_data_parse_td(json_decode($raw, true));
+        return $parsed ? ['source' => 'twelvedata', 'pair' => $pair['symbol'], 'tf' => $tf, 'fetchedAt' => $now, 'candles' => $parsed] : null;
+    }
+    if ($src === 'alphavantage') {
+        if (empty($pair['alphavantage']) || $key === '') return null;
+        $parts = explode('/', $pair['alphavantage']);
+        if (count($parts) < 2) return null;
+        $url = 'https://www.alphavantage.co/query?function=' . $map['avFn'] . '&from_symbol=' . $parts[0] . '&to_symbol=' . $parts[1] . '&outputsize=full&apikey=' . rawurlencode($key);
+        if ($map['av']) $url .= '&interval=' . $map['av'];
+        $raw = tb_http_get($url, 12);
+        if ($raw === null) return null;
+        $parsed = tb_data_parse_av(json_decode($raw, true), !empty($map['avAggregate']) ? $map['ms'] : null);
+        return $parsed ? ['source' => 'alphavantage', 'pair' => $pair['symbol'], 'tf' => $tf, 'fetchedAt' => $now, 'candles' => $parsed] : null;
+    }
+    return null;
+}
+
+function tb_data_pick_chosen($feeds, $tf) {
+    $real = array_values(array_filter($feeds, function ($f) { return count($f['candles']) > 0; }));
+    if (!count($real)) return null;
+    $lowTfs = tb_data_low_tfs();
+    usort($real, function ($a, $b) use ($tf, $lowTfs) {
+        $pa = tb_data_priority($a['source']); $pb = tb_data_priority($b['source']);
+        $la = $a['candles'][count($a['candles']) - 1]['time']; $lb = $b['candles'][count($b['candles']) - 1]['time'];
+        if (in_array($tf, $lowTfs, true)) return ($lb - $la) ?: ($pa - $pb);
+        return ($pa - $pb) ?: ($lb - $la);
+    });
+    return $real[0];
+}
+
+function tb_data_build_summary($pair, $tf, $pairCfg, $status, $quality, $candles) {
+    $head = 'পেয়ার: ' . $pair . ' | টাইমফ্রেম: ' . $tf;
+    if ($status['verdict'] !== 'OK' || !count($candles)) {
+        $reason = implode(' ', $status['messagesBn']);
+        $word = $status['mismatch'] ? 'সোর্সে অমিল' : 'ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়';
+        return $head . "\nডেটার অবস্থা: " . $reason . "\nনির্দেশ: ডেটা যাচাইযোগ্য নয় — কোনো এন্ট্রি/SL/টার্গেট সংখ্যা দেবেন না। স্পষ্ট বলুন \"" . $word . "\"।";
+    }
+    $last = $candles[count($candles) - 1];
+    $digits = $pairCfg ? $pairCfg['digits'] : 5;
+    $fmt = function ($n) use ($digits) { return sprintf('%.' . $digits . 'f', $n); };
+    $recent = array_slice($candles, -12);
+    $lines = [];
+    foreach ($recent as $c) {
+        $dt = gmdate('Y-m-d H:i', (int) ($c['time'] / 1000));
+        $lines[] = $dt . ' UTC | O:' . $fmt($c['open']) . ' H:' . $fmt($c['high']) . ' L:' . $fmt($c['low']) . ' C:' . $fmt($c['close']);
+    }
+    $q = $quality ? 'ফ্রেশনেস: ' . $quality['freshness'] . ' (সর্বশেষ ক্যান্ডেল ' . $quality['ageMinutes'] . ' মিনিট আগে)' . ($quality['marketClosed'] ? ' [মার্কেট সাপ্তাহিক বন্ধ]' : '') : '';
+    $parts = [$head, 'ব্যবহৃত সোর্স: ' . $status['chosen'] . (count($status['sources']) > 1 ? ' (' . count($status['sources']) . 'টি সোর্স মিলিয়ে যাচাই)' : '') . '।', $q, 'সর্বশেষ close: ' . $fmt($last['close']) . ' | ক্যান্ডেল সংখ্যা: ' . count($candles), 'সাম্প্রতিক ক্যান্ডেল (আসল ডেটা, UTC):'];
+    $parts = array_merge($parts, $lines);
+    $parts[] = 'নির্দেশ: উপরের আসল সংখ্যা ছাড়া অন্য কোনো দাম বানাবেন না। লট/RR/মূল্যের হিসাব প্রোগ্রাম করবে, আপনি শুধু ব্যাখ্যা দিন।';
+    return implode("\n", array_filter($parts, function ($x) { return $x !== ''; }));
+}
+
+/* অর্কেস্ট্রেশন + ফাইল ক্যাশ (Node getMarketContext-র মিরর)। */
+function tb_data_cache_file() { return __DIR__ . '/.tradebd-forex-data.php'; }
+
+function tb_data_get_context($pairSymbol, $tf, $knowledge, $keyMap, $force = false) {
+    $now = tb_now_ms();
+    $config = tb_data_load_config($knowledge);
+    $pair = tb_data_find_pair($config, $pairSymbol);
+    $cacheKey = strtoupper($pairSymbol) . '|' . $tf;
+    $cacheFile = tb_data_cache_file();
+    $cache = tb_store_load($cacheFile, ['version' => 1, 'entries' => []]);
+    if (!$force && isset($cache['entries'][$cacheKey])) {
+        $hit = $cache['entries'][$cacheKey];
+        if ($now - $hit['at'] < $config['cacheMinutes'] * 60000) {
+            $ctx = $hit['ctx']; $ctx['cached'] = true; return $ctx;
+        }
+    }
+    $tfs = tb_data_tf();
+    if (!$pair || !isset($tfs[$tf])) {
+        $status = tb_data_cross_check([], $tf, $now, null);
+        return ['pair' => $pairSymbol, 'tf' => $tf, 'ok' => false, 'verdict' => 'NO_DATA', 'status' => $status, 'quality' => null, 'chosen' => null, 'candles' => [], 'summaryBn' => tb_data_build_summary($pairSymbol, $tf, null, $status, null, []), 'fetchedAt' => $now, 'cached' => false];
+    }
+    $feeds = [];
+    foreach ($config['sources'] as $src) {
+        if ($src === 'broker') continue;
+        $key = isset($keyMap[$src]) ? $keyMap[$src] : '';
+        $feed = tb_data_fetch_feed($src, $pair, $tf, $key, $now);
+        if ($feed) $feeds[] = $feed;
+        if (!$config['crossCheck'] && count($feeds)) break;
+    }
+    $chosenFeed = tb_data_pick_chosen($feeds, $tf);
+    $quality = $chosenFeed ? tb_data_quality($chosenFeed['candles'], $tfs[$tf]['ms'], $now) : null;
+    $status = tb_data_cross_check($feeds, $tf, $now, $quality);
+    $ok = $status['verdict'] === 'OK';
+    $candles = $chosenFeed ? $chosenFeed['candles'] : [];
+    $ctx = ['pair' => $pair['symbol'], 'tf' => $tf, 'ok' => $ok, 'verdict' => $status['verdict'], 'status' => $status, 'quality' => $quality, 'chosen' => $status['chosen'], 'candles' => $candles, 'summaryBn' => tb_data_build_summary($pair['symbol'], $tf, $pair, $status, $quality, $candles), 'fetchedAt' => $now, 'cached' => false];
+    $cache['entries'][$cacheKey] = ['ctx' => $ctx, 'at' => $now];
+    tb_store_save($cacheFile, $cache);
+    return $ctx;
+}

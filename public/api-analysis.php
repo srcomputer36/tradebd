@@ -29,7 +29,7 @@ function tb_json_out($data, $code = 200) {
 if (PHP_VERSION_ID < 70400) {
     tb_json_out(['status' => 'error', 'code' => 'PHP_TOO_OLD', 'error' => 'PHP 7.4+ required (8.1+ recommended). Change it in cPanel -> Select PHP Version.'], 500);
 }
-foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php'] as $tb_req) {
+foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php'] as $tb_req) {
     if (!is_file(__DIR__ . '/' . $tb_req)) {
         tb_json_out(['status' => 'error', 'code' => 'MISSING_FILE', 'error' => 'Required file missing: ' . $tb_req . '. Deploy ALL PHP files. cPanel Git: ensure .cpanel.yml copies this file, then Pull + Deploy HEAD. ZIP: extract all files.'], 500);
     }
@@ -37,6 +37,7 @@ foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.ph
 require __DIR__ . '/analysis-engine.php';
 require __DIR__ . '/forex-bot-engine.php'; // ফরেক্স বটের নলেজ ফাংশন
 require __DIR__ . '/ai-providers-engine.php'; // ফ্রি AI প্রোভাইডার ফাংশন
+require __DIR__ . '/forex-data-engine.php'; // ফরেক্স বট মার্কেট ডেটা (ধাপ ৫)
 
 // If a PHP fatal error happens anywhere below, return JSON (not an HTML error
 // page) so the frontend can show the real cause instead of "could not reach".
@@ -1446,11 +1447,50 @@ if ($route === '/bot/chat' && $method === 'POST') {
     if ($question === '') tb_json_out(['status' => 'error', 'error' => 'প্রশ্ন লিখুন।'], 400);
     $ctx = tb_ai_gather();
     $knowledge = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
-    $messages = tb_ai_build_chat($knowledge, $question, $pair, $tf);
+    // ধাপ ৫: পেয়ার/টাইমফ্রেম দিলে আসল মার্কেট ডেটা এনে যাচাই করি (ডেমো নয়)।
+    $marketSummary = null; $marketVerdict = null; $marketSource = null;
+    if ($pair !== '' && $tf !== '') {
+        $mctx = tb_data_get_context($pair, $tf, $knowledge, tb_data_keys());
+        $marketSummary = $mctx['summaryBn']; $marketVerdict = $mctx['verdict']; $marketSource = $mctx['chosen'];
+    }
+    $messages = tb_ai_build_chat($knowledge, $question, $pair, $tf, $marketSummary);
     $result = tb_ai_run('analysis', $messages, $ctx);
     if (!$result['ok']) tb_json_out(['status' => 'error', 'error' => $result['error'], 'tried' => $result['tried'], 'disclaimer' => TB_BOT_DISCLAIMER]);
     $st = tb_ai_load_settings(); $st['lastSuccess'][$result['providerId']] = tb_now_ms(); tb_ai_save_settings($st);
-    tb_json_out(['status' => 'success', 'answer' => $result['text'], 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'disclaimer' => TB_BOT_DISCLAIMER]);
+    tb_json_out(['status' => 'success', 'answer' => $result['text'], 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'disclaimer' => TB_BOT_DISCLAIMER]);
+}
+
+/* ---------- ধাপ ৫: মার্কেট ডেটা (শুধু আসল — ডেমো নয়) ---------- */
+if ($route === '/bot/data/config' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $config = tb_data_load_config(tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE));
+    $keys = tb_data_keys();
+    $symbols = []; foreach ($config['pairs'] as $p) $symbols[] = $p['symbol'];
+    tb_json_out(['status' => 'success', 'sources' => $config['sources'], 'cacheMinutes' => $config['cacheMinutes'], 'crossCheck' => $config['crossCheck'], 'pairs' => $symbols, 'timeframes' => array_keys(tb_data_tf()), 'keyPresent' => ['twelvedata' => $keys['twelvedata'] !== '', 'alphavantage' => $keys['alphavantage'] !== '', 'yahoo' => true], 'noteBn' => 'সোর্স/পেয়ার বাাতে নলেজ প্যানেলে sources/pairs ধরনের JSON এন্ট্রি যোগ করুন। শুধু আসল ডেটা ব্যবহার হয় — ডেমো নয়।']);
+}
+
+if ($route === '/bot/data/quote' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $pair = trim((string) ($_GET['pair'] ?? ''));
+    $tf = trim((string) ($_GET['tf'] ?? ''));
+    if ($pair === '' || $tf === '') tb_json_out(['status' => 'error', 'error' => 'pair ও tf দিন।'], 400);
+    $force = (($_GET['force'] ?? '') === '1');
+    $ctx = tb_data_get_context($pair, $tf, tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE), tb_data_keys(), $force);
+    tb_json_out(['status' => 'success', 'pair' => $ctx['pair'], 'tf' => $ctx['tf'], 'ok' => $ctx['ok'], 'verdict' => $ctx['verdict'], 'chosen' => $ctx['chosen'], 'cached' => $ctx['cached'], 'fetchedAt' => $ctx['fetchedAt'], 'quality' => $ctx['quality'], 'sources' => $ctx['status']['sources'], 'messagesBn' => $ctx['status']['messagesBn'], 'summaryBn' => $ctx['summaryBn'], 'lastClose' => count($ctx['candles']) ? $ctx['candles'][count($ctx['candles']) - 1]['close'] : null, 'bars' => count($ctx['candles'])]);
+}
+
+if ($route === '/bot/data/refresh' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $cacheFile = tb_data_cache_file();
+    if (file_exists($cacheFile)) @unlink($cacheFile);
+    $body = tb_request_body();
+    $pair = trim((string) ($body['pair'] ?? ''));
+    $tf = trim((string) ($body['tf'] ?? ''));
+    if ($pair !== '' && $tf !== '') {
+        $ctx = tb_data_get_context($pair, $tf, tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE), tb_data_keys(), true);
+        tb_json_out(['status' => 'success', 'cleared' => true, 'pair' => $ctx['pair'], 'tf' => $ctx['tf'], 'ok' => $ctx['ok'], 'verdict' => $ctx['verdict'], 'chosen' => $ctx['chosen'], 'messagesBn' => $ctx['status']['messagesBn']]);
+    }
+    tb_json_out(['status' => 'success', 'cleared' => true]);
 }
 
 tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);
