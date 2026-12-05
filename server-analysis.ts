@@ -43,8 +43,22 @@ import {
   requireAnalysisAdmin,
   requireAnalysisCsrf,
 } from './server-analysis-auth';
+import { loadKeyStore } from './server-ai-providers';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Panel-first market-data key accessor. The admin "API key যুক্ত" panel stores
+ * keys in .tradebd-ai-keys.php; the analysis engine reads them here so a key
+ * pasted in the panel powers LIVE candles with no .env edit. Falls back to the
+ * server-side env var when the panel has no key. Never returned to the client.
+ */
+function marketDataKey(id: string, envName: string): string {
+  const store = loadKeyStore();
+  const panel = String(store[id] || '').trim();
+  const raw = panel || (process.env[envName] || '');
+  return raw.split(',').map((x) => x.trim()).filter(Boolean)[0] || '';
+}
 
 /* ------------------------------------------------------------------ */
 /* Asset & timeframe whitelist                                         */
@@ -180,7 +194,7 @@ async function fetchWithTimeout(url: string, timeoutMs: number, headers?: Record
 // only backs off that provider for 60s — it never forces the other providers
 // (Yahoo / Twelve Data) or other asset classes into simulated mode.
 const PROVIDER_BACKOFF_MS = 60_000;
-const providerBlockedUntil: Record<string, number> = { binance: 0, twelvedata: 0, yahoo: 0 };
+const providerBlockedUntil: Record<string, number> = { binance: 0, twelvedata: 0, alphavantage: 0, tiingo: 0, polygon: 0, yahoo: 0 };
 function providerBlocked(name: string): boolean {
   return Date.now() < (providerBlockedUntil[name] ?? 0);
 }
@@ -213,19 +227,47 @@ function tdConsumeCredits(n: number): void {
 }
 
 /**
+ * Rolling-window rate budgets for the extra free providers, mirroring the
+ * TwelveData credit guard so a multi-pair scan never blows a free quota:
+ *   - AlphaVantage free ≈ 25 requests/day  → cap 20/day (headroom).
+ *   - Tiingo Starter ≈ 50 requests/hour    → cap 45/hour.
+ *   - Polygon/Massive free ≈ 5 calls/min   → cap 4/min.
+ * Pairs beyond a budget fall through to the next provider / keyless Yahoo.
+ */
+const PROVIDER_BUDGETS: Record<string, { windowMs: number; max: number }> = {
+  alphavantage: { windowMs: 86_400_000, max: 20 },
+  tiingo: { windowMs: 3_600_000, max: 45 },
+  polygon: { windowMs: 60_000, max: 4 },
+};
+const providerBudgetState: Record<string, { start: number; used: number }> = {};
+function providerBudgetRemaining(name: string): number {
+  const cfg = PROVIDER_BUDGETS[name];
+  if (!cfg) return Infinity;
+  const now = Date.now();
+  const st = providerBudgetState[name] || (providerBudgetState[name] = { start: now, used: 0 });
+  if (now - st.start >= cfg.windowMs) { st.start = now; st.used = 0; }
+  return Math.max(0, cfg.max - st.used);
+}
+function providerBudgetConsume(name: string, n: number): void {
+  providerBudgetRemaining(name);
+  providerBudgetState[name].used += n;
+}
+
+/**
  * Batch-fetch several forex symbols in ONE TwelveData request (the batch
  * endpoint returns an object keyed by symbol). Respects the credit budget and
  * populates the candle cache so the subsequent per-asset analysis hits cache.
  */
 async function prewarmForexCache(assets: AnalysisAsset[], tfKey: string): Promise<void> {
-  const twelveKey = process.env.TWELVE_DATA_API_KEY;
-  const needed = assets.filter((a) => {
+  const stillNeeded = () => assets.filter((a) => {
     const hit = candleCache.get(`${a.id}|${tfKey}`);
     return !(hit && Date.now() - hit.at < CANDLE_CACHE_TTL_MS);
   });
+  let needed = stillNeeded();
   if (needed.length === 0) return;
 
-  // Preferred: one Twelve Data batch request (only when a key is configured).
+  // Preferred: one Twelve Data batch request (panel key → env fallback).
+  const twelveKey = marketDataKey('twelvedata', 'TWELVE_DATA_API_KEY');
   if (twelveKey && !providerBlocked('twelvedata')) {
     const batch = needed.filter((a) => a.twelveData).slice(0, tdRemainingCredits());
     if (batch.length > 0) {
@@ -233,7 +275,7 @@ async function prewarmForexCache(assets: AnalysisAsset[], tfKey: string): Promis
       const symbols = batch.map((a) => a.twelveData!).join(',');
       try {
         const res = await fetchWithTimeout(
-          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbols)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${encodeURIComponent(twelveKey)}`,
           8000
         );
         if (res.ok) {
@@ -250,18 +292,47 @@ async function prewarmForexCache(assets: AnalysisAsset[], tfKey: string): Promis
               any = true;
             }
           }
-          if (any) return;
+          if (!any) blockProvider('twelvedata');
+        } else {
+          blockProvider('twelvedata');
         }
       } catch {
-        // fall through to the keyless Yahoo path
+        blockProvider('twelvedata');
       }
-      blockProvider('twelvedata');
+    }
+  }
+
+  // Remaining pairs: the other keyed free providers (budget-guarded), in the
+  // same order as the single-asset path — Tiingo (45/hr) then AlphaVantage
+  // (20/day). Each backs off independently so one outage cannot silence all.
+  needed = stillNeeded();
+  const tiingoKey = marketDataKey('tiingo', 'TIINGO_API_KEY');
+  const avKey = marketDataKey('alphavantage', 'ALPHA_VANTAGE_API_KEY');
+  if (needed.length && (tiingoKey || avKey)) {
+    for (const a of needed) {
+      if (!a.twelveData) continue;
+      let parsed = tiingoKey ? await fetchTiingoCandles(a, tfKey, tiingoKey) : null;
+      let note = 'tiingo';
+      if (!parsed && avKey) { parsed = await fetchAlphaVantageCandles(a, tfKey, avKey); note = 'alphavantage'; }
+      if (parsed) candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: 'live', note }, at: Date.now() });
     }
   }
 
   // Keyless fallback: Yahoo Finance covers every forex pair + metals without
-  // an API key, so forex scans stay LIVE even with no Twelve Data key at all.
-  await prewarmYahooCache(needed, tfKey);
+  // an API key, so forex scans stay LIVE even with no keyed provider at all.
+  needed = stillNeeded();
+  if (needed.length) await prewarmYahooCache(needed, tfKey);
+
+  // Polygon/Massive last (free tier is end-of-day) for anything still missing.
+  needed = stillNeeded();
+  const polygonKey = marketDataKey('polygon', 'POLYGON_API_KEY');
+  if (needed.length && polygonKey) {
+    for (const a of needed) {
+      if (!a.twelveData) continue;
+      const parsed = await fetchPolygonCandles(a, tfKey, polygonKey);
+      if (parsed) candleCache.set(`${a.id}|${tfKey}`, { result: { candles: parsed, dataSource: 'live', note: 'polygon' }, at: Date.now() });
+    }
+  }
 }
 
 /** Warm the candle cache from Yahoo for several assets in parallel (keyless). */
@@ -917,6 +988,137 @@ async function fetchYahooCandles(asset: AnalysisAsset, tfKey: string): Promise<C
   return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Extra free keyed providers: AlphaVantage, Tiingo, Polygon/Massive    */
+/* ------------------------------------------------------------------ */
+
+// Tiingo fx resample frequency per timeframe (Starter free: 50 req/hr).
+const TIINGO_FREQ: Record<string, string> = { '5m': '5min', '15m': '15min', '1h': '1hour', '4h': '4hour', '1d': '1day', '1w': '1week' };
+// Polygon/Massive aggregate multiplier + timespan (free: 5 calls/min, EOD).
+const POLYGON_TF: Record<string, { mult: number; span: string }> = {
+  '5m': { mult: 5, span: 'minute' }, '15m': { mult: 15, span: 'minute' }, '1h': { mult: 1, span: 'hour' },
+  '4h': { mult: 4, span: 'hour' }, '1d': { mult: 1, span: 'day' }, '1w': { mult: 1, span: 'week' },
+};
+// AlphaVantage FX function + interval per timeframe (free ≈ 25 req/day).
+const AV_TF: Record<string, { fn: string; interval: string | null; aggregate?: boolean }> = {
+  '5m': { fn: 'FX_INTRADAY', interval: '5min' }, '15m': { fn: 'FX_INTRADAY', interval: '15min' },
+  '1h': { fn: 'FX_INTRADAY', interval: '60min' }, '4h': { fn: 'FX_INTRADAY', interval: '60min', aggregate: true },
+  '1d': { fn: 'FX_DAILY', interval: null }, '1w': { fn: 'FX_WEEKLY', interval: null },
+};
+
+const tiingoTicker = (asset: AnalysisAsset): string => (asset.twelveData || asset.symbol).replace(/\//g, '').toLowerCase();
+const polygonTicker = (asset: AnalysisAsset): string => 'C:' + (asset.twelveData || asset.symbol).replace(/\//g, '').toUpperCase();
+
+/** AlphaVantage "Time Series FX (...)" → candles (optionally aggregated to 4h). */
+export function parseAlphaVantage(json: any, targetTfMs?: number): Candle[] | null {
+  const key = Object.keys(json || {}).find((k) => k.startsWith('Time Series FX'));
+  if (!key) return null;
+  const series = json[key];
+  if (!series || typeof series !== 'object') return null;
+  const candles: Candle[] = [];
+  for (const dt of Object.keys(series)) {
+    const row = series[dt];
+    const time = Date.parse(String(dt).replace(' ', 'T') + 'Z');
+    const open = Number(row?.['1. open']), high = Number(row?.['2. high']), low = Number(row?.['3. low']), close = Number(row?.['4. close']);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: 0 });
+  }
+  candles.sort((a, b) => a.time - b.time);
+  let out = targetTfMs ? aggregateToTimeframe(candles, targetTfMs) : candles;
+  out = out.slice(-CANDLE_COUNT);
+  return out.length >= 60 ? out : null;
+}
+
+/** Tiingo fx prices: [{date, open, high, low, close}] ascending. */
+export function parseTiingo(json: any): Candle[] | null {
+  if (!Array.isArray(json)) return null;
+  const candles: Candle[] = [];
+  for (const v of json) {
+    const time = Date.parse(String(v.date));
+    const open = Number(v.open), high = Number(v.high), low = Number(v.low), close = Number(v.close);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: Number(v.volume) || 0 });
+  }
+  candles.sort((a, b) => a.time - b.time);
+  const out = candles.slice(-CANDLE_COUNT);
+  return out.length >= 60 ? out : null;
+}
+
+/** Polygon/Massive aggregates: {results:[{t,o,h,l,c,v}]} — t in milliseconds. */
+export function parsePolygon(json: any): Candle[] | null {
+  const rows = json?.results;
+  if (!Array.isArray(rows)) return null;
+  const candles: Candle[] = [];
+  for (const v of rows) {
+    const time = Number(v.t), open = Number(v.o), high = Number(v.h), low = Number(v.l), close = Number(v.c);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: Number(v.v) || 0 });
+  }
+  candles.sort((a, b) => a.time - b.time);
+  const out = candles.slice(-CANDLE_COUNT);
+  return out.length >= 60 ? out : null;
+}
+
+/** AlphaVantage live forex candles (keyed; budget-guarded; backs off on failure). */
+async function fetchAlphaVantageCandles(asset: AnalysisAsset, tfKey: string, key: string): Promise<Candle[] | null> {
+  if (!key || !asset.twelveData || providerBlocked('alphavantage')) return null;
+  const map = AV_TF[tfKey];
+  if (!map || providerBudgetRemaining('alphavantage') <= 0) return null;
+  const [from, to] = asset.twelveData.split('/');
+  if (!from || !to) return null;
+  providerBudgetConsume('alphavantage', 1);
+  let url = `https://www.alphavantage.co/query?function=${map.fn}&from_symbol=${from}&to_symbol=${to}&outputsize=full&apikey=${encodeURIComponent(key)}`;
+  if (map.interval) url += `&interval=${map.interval}`;
+  try {
+    const res = await fetchWithTimeout(url, 12000);
+    if (res.ok) {
+      const parsed = parseAlphaVantage(await res.json(), map.aggregate ? TIMEFRAMES[tfKey].ms : undefined);
+      if (parsed) return parsed;
+    }
+  } catch { /* fall through */ }
+  blockProvider('alphavantage');
+  return null;
+}
+
+/** Tiingo live forex candles (keyed; hourly budget; backs off on failure). */
+async function fetchTiingoCandles(asset: AnalysisAsset, tfKey: string, key: string): Promise<Candle[] | null> {
+  if (!key || providerBlocked('tiingo')) return null;
+  const freq = TIINGO_FREQ[tfKey];
+  if (!freq || providerBudgetRemaining('tiingo') <= 0) return null;
+  providerBudgetConsume('tiingo', 1);
+  const start = new Date(Date.now() - CANDLE_COUNT * TIMEFRAMES[tfKey].ms * 2).toISOString().slice(0, 10);
+  const url = `https://api.tiingo.com/tiingo/fx/${tiingoTicker(asset)}/prices?startDate=${start}&resampleFreq=${freq}&token=${encodeURIComponent(key)}`;
+  try {
+    const res = await fetchWithTimeout(url, 12000);
+    if (res.ok) {
+      const parsed = parseTiingo(await res.json());
+      if (parsed) return parsed;
+    }
+  } catch { /* fall through */ }
+  blockProvider('tiingo');
+  return null;
+}
+
+/** Polygon/Massive live forex candles (keyed; per-minute budget; EOD on free). */
+async function fetchPolygonCandles(asset: AnalysisAsset, tfKey: string, key: string): Promise<Candle[] | null> {
+  if (!key || providerBlocked('polygon')) return null;
+  const pt = POLYGON_TF[tfKey];
+  if (!pt || providerBudgetRemaining('polygon') <= 0) return null;
+  providerBudgetConsume('polygon', 1);
+  const now = Date.now();
+  const from = now - CANDLE_COUNT * TIMEFRAMES[tfKey].ms * 2;
+  const url = `https://api.polygon.io/v2/aggs/ticker/${polygonTicker(asset)}/range/${pt.mult}/${pt.span}/${from}/${now}?adjusted=true&sort=asc&limit=50000&apiKey=${encodeURIComponent(key)}`;
+  try {
+    const res = await fetchWithTimeout(url, 12000);
+    if (res.ok) {
+      const parsed = parsePolygon(await res.json());
+      if (parsed) return parsed;
+    }
+  } catch { /* fall through */ }
+  blockProvider('polygon');
+  return null;
+}
+
 function simulateCandles(asset: AnalysisAsset, tfKey: string): Candle[] {
   const tf = TIMEFRAMES[tfKey];
   // Seed changes every 5 minutes so the demo market evolves but stays stable
@@ -998,14 +1200,16 @@ async function fetchCandlesLive(asset: AnalysisAsset, tfKey: string): Promise<Ca
     blockProvider('binance');
   }
 
-  // Forex/metals: Twelve Data first when a key is configured (native 4h + 1w).
-  const twelveKey = process.env.TWELVE_DATA_API_KEY;
-  if (asset.category === 'forex' && asset.twelveData && twelveKey && !providerBlocked('twelvedata')) {
-    if (tdRemainingCredits() > 0) {
+  // Forex/metals: keyed providers first (panel key → env fallback), each with
+  // its own free-tier budget + circuit breaker. Order favours the most generous
+  // intraday quota: TwelveData (7/min) → Tiingo (45/hr) → AlphaVantage (20/day).
+  if (asset.category === 'forex' && asset.twelveData) {
+    const twelveKey = marketDataKey('twelvedata', 'TWELVE_DATA_API_KEY');
+    if (twelveKey && !providerBlocked('twelvedata') && tdRemainingCredits() > 0) {
       tdConsumeCredits(1);
       try {
         const res = await fetchWithTimeout(
-          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${twelveKey}`,
+          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(asset.twelveData)}&interval=${tf.twelveData}&outputsize=${CANDLE_COUNT}&apikey=${encodeURIComponent(twelveKey)}`,
           6000
         );
         if (res.ok) {
@@ -1013,11 +1217,22 @@ async function fetchCandlesLive(asset: AnalysisAsset, tfKey: string): Promise<Ca
           if (parsed) return { candles: parsed, dataSource: 'live', note: 'twelvedata' };
         }
       } catch {
-        // fall through to the keyless Yahoo path
+        // fall through to the next provider
       }
       blockProvider('twelvedata');
     }
-    // Out of credits → Yahoo below (no more forced simulation on rate limit).
+
+    const tiingoKey = marketDataKey('tiingo', 'TIINGO_API_KEY');
+    if (tiingoKey) {
+      const parsed = await fetchTiingoCandles(asset, tfKey, tiingoKey);
+      if (parsed) return { candles: parsed, dataSource: 'live', note: 'tiingo' };
+    }
+
+    const avKey = marketDataKey('alphavantage', 'ALPHA_VANTAGE_API_KEY');
+    if (avKey) {
+      const parsed = await fetchAlphaVantageCandles(asset, tfKey, avKey);
+      if (parsed) return { candles: parsed, dataSource: 'live', note: 'alphavantage' };
+    }
   }
 
   // Keyless Yahoo Finance: live forex, metals AND crypto fallback. This is the
@@ -1025,6 +1240,16 @@ async function fetchCandlesLive(asset: AnalysisAsset, tfKey: string): Promise<Ca
   // on a paid/keyed feed, and a single provider outage cannot silence the rest.
   const yahoo = await fetchYahooCandles(asset, tfKey);
   if (yahoo) return { candles: yahoo, dataSource: 'live', note: 'yahoo' };
+
+  // Polygon/Massive (keyed) last: the free tier is end-of-day, so it is a bonus
+  // daily source rather than an intraday one — keyless Yahoo stays preferred.
+  if (asset.category === 'forex' && asset.twelveData) {
+    const polygonKey = marketDataKey('polygon', 'POLYGON_API_KEY');
+    if (polygonKey) {
+      const parsed = await fetchPolygonCandles(asset, tfKey, polygonKey);
+      if (parsed) return { candles: parsed, dataSource: 'live', note: 'polygon' };
+    }
+  }
 
   // Every live source failed/backed off → clearly-labelled simulated fallback.
   return { candles: simulateCandles(asset, tfKey), dataSource: 'simulated', note: 'live-unreachable' };

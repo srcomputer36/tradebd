@@ -14,12 +14,13 @@ import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import { buildKnowledgeExport, mergeKnowledgeImport } from '../server-forex-bot';
 import {
-  parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, sanitizeBotCandles, aggregateBot,
+  parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, parseBotTiingo, parseBotPolygon, sanitizeBotCandles, aggregateBot,
   botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary,
   getMarketContext, clearDataCache, fetchBotFeed, dataKeys, dataKeySources, DEFAULT_PAIRS, BOT_TF,
-  interpretDataSourceTest, testDataSource,
+  interpretDataSourceTest, testDataSource, tiingoTicker, polygonTicker, TIINGO_FREQ, POLYGON_TF,
   type BotCandle, type BotFeed, type Transport,
 } from '../server-forex-data';
+import { parseTiingo as aParseTiingo, parsePolygon as aParsePolygon, parseAlphaVantage as aParseAlphaVantage } from '../server-analysis';
 
 let pass = 0, fail = 0;
 const ck = (n: string, c: boolean, x = '') => { c ? (pass++, console.log('  PASS  ' + n)) : (fail++, console.log('  FAIL  ' + n + ' ' + x)); };
@@ -34,6 +35,18 @@ php.writeFile('/www/providers.json', fs.readFileSync('providers.json', 'utf8'));
 const phpFn = async (fn: string, args: any[]) => {
   const aj = JSON.stringify(args).replace(/'/g, "\\'");
   const r = await php.run({ code: `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);require_once '/www/analysis-engine.php';require_once '/www/forex-bot-engine.php';require_once '/www/forex-data-engine.php';$a=json_decode('${aj}',true);echo json_encode(${fn}(...$a),JSON_UNESCAPED_UNICODE);` });
+  return JSON.parse(r.text);
+};
+
+/* analysis-engine (api-analysis.php) ফাংশন লোড — router বাদ দিয়ে শুধু ফাংশন অংশ।
+   এতে tb_parse_tiingo/polygon/alphavantage সরাসরি Node-এর সাথে প্যারিটি যাচাই হয়। */
+const analysisFull = fs.readFileSync('public/api-analysis.php', 'utf8');
+const cutIdx = analysisFull.indexOf("$uri = isset($_SERVER['REQUEST_URI'])");
+if (cutIdx < 0) throw new Error('routing marker not found');
+php.writeFile('/www/api-analysis-fns.php', analysisFull.slice(0, cutIdx));
+const phpAnalysisFn = async (fn: string, args: any[]) => {
+  const aj = JSON.stringify(args).replace(/'/g, "\\'");
+  const r = await php.run({ code: `<?php require_once '/www/api-analysis-fns.php'; $a=json_decode('${aj}',true); echo json_encode(${fn}(...$a),JSON_UNESCAPED_UNICODE);` });
   return JSON.parse(r.text);
 };
 
@@ -60,6 +73,12 @@ function avJson(cs: BotCandle[], label = '5min') {
   for (const c of cs) series[dtStr(c.time)] = { '1. open': String(c.open), '2. high': String(c.high), '3. low': String(c.low), '4. close': String(c.close) };
   return { [`Time Series FX (${label})`]: series };
 }
+function tiingoJson(cs: BotCandle[]) {
+  return cs.map(c => ({ date: new Date(c.time).toISOString(), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }));
+}
+function polygonJson(cs: BotCandle[]) {
+  return { status: 'OK', results: cs.map(c => ({ t: c.time, o: c.open, h: c.high, l: c.low, c: c.close, v: c.volume })) };
+}
 
 const cs80 = genCandles(80, 3600000, 1.08);
 
@@ -68,6 +87,25 @@ ck('parseBotYahoo parity', eq(parseBotYahoo(yahooJson(cs80)), await phpFn('tb_da
 ck('parseBotYahoo returns 80 bars', (parseBotYahoo(yahooJson(cs80)) || []).length === 80);
 ck('parseBotTwelveData parity', eq(parseBotTwelveData(tdJson(cs80)), await phpFn('tb_data_parse_td', [tdJson(cs80)])));
 ck('parseBotAlphaVantage parity', eq(parseBotAlphaVantage(avJson(cs80)), await phpFn('tb_data_parse_av', [avJson(cs80), null])));
+ck('parseBotTiingo parity', eq(parseBotTiingo(tiingoJson(cs80)), await phpFn('tb_data_parse_tiingo', [tiingoJson(cs80)])));
+ck('parseBotPolygon parity', eq(parseBotPolygon(polygonJson(cs80)), await phpFn('tb_data_parse_polygon', [polygonJson(cs80)])));
+ck('parseBotTiingo returns 80 bars', (parseBotTiingo(tiingoJson(cs80)) || []).length === 80);
+ck('parseBotPolygon returns 80 bars', (parseBotPolygon(polygonJson(cs80)) || []).length === 80);
+const stripV2 = (cs: BotCandle[] | null) => (cs || []).map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+ck('Tiingo & Polygon agree on time+OHLC', eq(stripV2(parseBotTiingo(tiingoJson(cs80))), stripV2(parseBotPolygon(polygonJson(cs80)))));
+ck('parseBotTiingo rejects too-few bars', parseBotTiingo(tiingoJson(genCandles(10, 3600000, 1.08))) === null);
+ck('parseBotPolygon rejects no-results', parseBotPolygon({ status: 'OK' }) === null);
+ck('tiingoTicker strips slash + lowercase', tiingoTicker(DEFAULT_PAIRS[0]) === 'eurusd');
+ck('polygonTicker C: prefix uppercase', polygonTicker(DEFAULT_PAIRS[0]) === 'C:EURUSD');
+
+console.log('--- analysis-engine parser parity (Node server-analysis ↔ PHP api-analysis) ---');
+ck('analysis parseTiingo parity', eq(aParseTiingo(tiingoJson(cs80)), await phpAnalysisFn('tb_parse_tiingo', [JSON.stringify(tiingoJson(cs80))])));
+ck('analysis parsePolygon parity', eq(aParsePolygon(polygonJson(cs80)), await phpAnalysisFn('tb_parse_polygon', [JSON.stringify(polygonJson(cs80))])));
+ck('analysis parseAlphaVantage parity', eq(aParseAlphaVantage(avJson(cs80)), await phpAnalysisFn('tb_parse_alphavantage', [JSON.stringify(avJson(cs80)), null])));
+const cs300h = genCandles(300, 3600000, 1.08);
+ck('analysis parseAlphaVantage 4h-aggregate parity', eq(aParseAlphaVantage(avJson(cs300h, '60min'), 14400000), await phpAnalysisFn('tb_parse_alphavantage', [JSON.stringify(avJson(cs300h, '60min')), 14400000])));
+ck('analysis parseTiingo rejects garbage', aParseTiingo({ foo: 1 }) === null && (await phpAnalysisFn('tb_parse_tiingo', [JSON.stringify({ foo: 1 })])) === null);
+ck('analysis parsePolygon rejects no-results', aParsePolygon({ status: 'OK' }) === null && (await phpAnalysisFn('tb_parse_polygon', [JSON.stringify({ status: 'OK' })])) === null);
 // Yahoo ও TD একই OHLCV দেয়; AV-তে volume নেই (FX ফিডে স্বাভাবিক) তাই time+OHLC মেলাই।
 const stripVol = (cs: BotCandle[] | null) => (cs || []).map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
 ck('Yahoo & TD agree fully', eq(parseBotYahoo(yahooJson(cs80)), parseBotTwelveData(tdJson(cs80))));
@@ -91,10 +129,11 @@ const alignedBase = Math.floor(BASE / 14400000) * 14400000;
 const fine = genCandles(24, 3600000, 1.08).map((c, i) => ({ ...c, time: alignedBase + i * 3600000 }));
 ck('aggregateBot 1h→4h parity', eq(aggregateBot(fine, 14400000), await phpFn('tb_data_aggregate', [fine, 14400000])));
 ck('aggregateBot 24×1h → 6×4h', aggregateBot(fine, 14400000).length === 6);
-for (const s of ['broker', 'oanda', 'twelvedata', 'alphavantage', 'yahoo', 'unknown']) {
+for (const s of ['broker', 'oanda', 'twelvedata', 'alphavantage', 'tiingo', 'polygon', 'yahoo', 'unknown']) {
   ck('botSourcePriority parity ' + s, botSourcePriority(s) === await phpFn('tb_data_priority', [s]));
 }
 ck('priority order broker<td<yahoo', botSourcePriority('broker') < botSourcePriority('twelvedata') && botSourcePriority('twelvedata') < botSourcePriority('yahoo'));
+ck('priority tiingo==td, polygon below yahoo', botSourcePriority('tiingo') === botSourcePriority('twelvedata') && botSourcePriority('polygon') > botSourcePriority('yahoo'));
 
 console.log('--- freshness / quality parity ---');
 const nowFixed = BASE + 80 * 3600000; // last candle ~1h old relative to series end
@@ -117,7 +156,7 @@ ck('config sources overridden', eq(cfgNode.sources, ['yahoo', 'twelvedata']) && 
 ck('config adds custom pair', !!findPair(cfgNode, 'USD/BDT') && findPair(cfgNode, 'USD/BDT')!.digits === 2);
 ck('config keeps default pairs', !!findPair(cfgNode, 'EUR/USD') && cfgNode.pairs.length === DEFAULT_PAIRS.length + 1);
 ck('cacheMinutes clamped 1-5', loadDataConfig([{ type: 'sources', body: JSON.stringify({ cacheMinutes: 99 }), enabled: true }]).cacheMinutes === 5);
-ck('invalid JSON falls back to defaults', loadDataConfig([{ type: 'sources', body: '{bad', enabled: true }]).sources.length === 3);
+ck('invalid JSON falls back to defaults', loadDataConfig([{ type: 'sources', body: '{bad', enabled: true }]).sources.length === 5);
 
 console.log('--- cross-check parity + verdicts ---');
 const feedA: BotFeed = { source: 'twelvedata', pair: 'EUR/USD', tf: '1h', fetchedAt: nowFixed, candles: genCandles(80, 3600000, 1.08) };
@@ -157,6 +196,18 @@ ck('unknown pair → NO_DATA', ctxUnknown.verdict === 'NO_DATA' && ctxUnknown.ca
 // fetchBotFeed never invents on failure
 ck('fetchBotFeed yahoo failure → null', (await fetchBotFeed('yahoo', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
 ck('fetchBotFeed twelvedata no key → null', (await fetchBotFeed('twelvedata', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
+ck('fetchBotFeed tiingo no key → null', (await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
+ck('fetchBotFeed polygon no key → null', (await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
+ck('fetchBotFeed tiingo failure → null', (await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', 'k', failTransport, nowFixed)) === null);
+ck('fetchBotFeed polygon failure → null', (await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', 'k', failTransport, nowFixed)) === null);
+const tiingoTransport: Transport = async (url) => ({ ok: true, status: 200, json: url.includes('tiingo') ? tiingoJson(genCandles(80, 3600000, 1.08)) : null, text: '' });
+const polygonTransport: Transport = async (url) => ({ ok: true, status: 200, json: url.includes('polygon') ? polygonJson(genCandles(80, 3600000, 1.08)) : null, text: '' });
+const tiingoFeed = await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', 'k', tiingoTransport, nowFixed);
+ck('fetchBotFeed tiingo real bars', !!tiingoFeed && tiingoFeed.source === 'tiingo' && tiingoFeed.candles.length === 80);
+const polygonFeed = await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', 'k', polygonTransport, nowFixed);
+ck('fetchBotFeed polygon real bars', !!polygonFeed && polygonFeed.source === 'polygon' && polygonFeed.candles.length === 80);
+ck('tiingo url has token + resampleFreq', await (async () => { let u = ''; const tr: Transport = async (url) => { u = url; return { ok: false, status: 0, json: null, text: '' }; }; await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', 'mykey', tr, nowFixed); return u.includes('token=mykey') && u.includes('resampleFreq=1hour') && u.includes('/tiingo/fx/eurusd/prices'); })());
+ck('polygon url has apiKey + C: ticker', await (async () => { let u = ''; const tr: Transport = async (url) => { u = url; return { ok: false, status: 0, json: null, text: '' }; }; await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', 'mykey', tr, nowFixed); return u.includes('apiKey=mykey') && u.includes('/ticker/C:EURUSD/range/1/hour/'); })());
 
 console.log('--- working transport → real data + cache ---');
 const goodTransport: Transport = async (url) => {
@@ -244,16 +295,22 @@ const phpKeys = async (fn: string) => {
   return JSON.parse(r.text);
 };
 process.env.TWELVE_DATA_API_KEY = 'env-td-key';
-writeKeys({ twelvedata: 'panel-td-1,panel-td-2' });
+process.env.TIINGO_API_KEY = 'env-tiingo-key';
+writeKeys({ twelvedata: 'panel-td-1,panel-td-2', tiingo: 'panel-tiingo', polygon: 'panel-polygon' });
 ck('dataKeys panel-first parity', eq(dataKeys(), await phpKeys('tb_data_keys')));
 ck('dataKeys panel overrides env + first of multi', dataKeys().twelvedata === 'panel-td-1');
+ck('dataKeys tiingo panel value', dataKeys().tiingo === 'panel-tiingo');
+ck('dataKeys polygon panel value', dataKeys().polygon === 'panel-polygon');
 ck('dataKeySources parity', eq(dataKeySources(), await phpKeys('tb_data_key_sources')));
 ck('dataKeySources panel/none', dataKeySources().twelvedata === 'panel' && dataKeySources().alphavantage === 'none');
+ck('dataKeySources tiingo/polygon panel', dataKeySources().tiingo === 'panel' && dataKeySources().polygon === 'panel');
 writeKeys({});
 ck('dataKeys env fallback value (Node)', dataKeys().twelvedata === 'env-td-key');
+ck('dataKeys tiingo env fallback (Node)', dataKeys().tiingo === 'env-tiingo-key');
 const phpEmpty = await phpKeys('tb_data_keys');
 ck('dataKeys no-panel no-env → empty (PHP)', phpEmpty.twelvedata === '' && phpEmpty.alphavantage === '');
 delete process.env.TWELVE_DATA_API_KEY;
+delete process.env.TIINGO_API_KEY;
 try { fs.unlinkSync(KEYF); } catch { /* cleanup */ }
 // PHP রুট: key সংযোগ/মুছে ফেলা (অ্যাডমিন+CSRF)
 r = await req('/api/analysis/bot/data/keys', { method: 'POST', token, body: { source: 'twelvedata', key: 'x' } });
@@ -266,6 +323,16 @@ r = await req('/api/analysis/bot/data/config', { token });
 ck('data/config shows panel keySource', r.status === 200 && r.json.keySource?.twelvedata === 'panel');
 r = await req('/api/analysis/bot/data/keys/remove', { method: 'POST', token, csrf, body: { source: 'twelvedata' } });
 ck('data/keys/remove clears panel key', r.status === 200 && r.json.keyPresent === false);
+r = await req('/api/analysis/bot/data/keys', { method: 'POST', token, csrf, body: { source: 'tiingo', key: 'tiingo-test-key' } });
+ck('data/keys saves tiingo panel key', r.status === 200 && r.json.keyPresent === true && r.json.keySource === 'panel');
+r = await req('/api/analysis/bot/data/keys', { method: 'POST', token, csrf, body: { source: 'polygon', key: 'polygon-test-key' } });
+ck('data/keys saves polygon panel key', r.status === 200 && r.json.keyPresent === true && r.json.keySource === 'panel');
+r = await req('/api/analysis/bot/data/config', { token });
+ck('data/config shows tiingo+polygon keyPresent', r.status === 200 && r.json.keyPresent.tiingo === true && r.json.keyPresent.polygon === true);
+r = await req('/api/analysis/bot/data/keys/remove', { method: 'POST', token, csrf, body: { source: 'tiingo' } });
+ck('data/keys/remove clears tiingo', r.status === 200 && r.json.keyPresent === false);
+r = await req('/api/analysis/bot/data/keys/remove', { method: 'POST', token, csrf, body: { source: 'polygon' } });
+ck('data/keys/remove clears polygon', r.status === 200 && r.json.keyPresent === false);
 
 /* ==================== key ডায়াগনস্টিক (কোন key কাজ করছে না) ==================== */
 console.log('--- data-source key test: interpret parity ---');
@@ -277,6 +344,12 @@ const interpCases: Array<[string, string, boolean, number, any]> = [
   ['alphavantage', 'k', true, 200, avJson(cs80, '60min')],
   ['yahoo', '', true, 200, yahooJson(cs80)],
   ['yahoo', '', false, 404, { chart: { error: { code: 'Not Found', description: 'No data found' } } }],
+  ['tiingo', 'k', true, 200, tiingoJson(cs80)],
+  ['tiingo', 'k', false, 401, { detail: 'Invalid token' }],
+  ['tiingo', '', true, 200, {}],
+  ['polygon', 'k', true, 200, polygonJson(cs80)],
+  ['polygon', 'k', false, 403, { status: 'ERROR', error: 'unknown API Key' }],
+  ['polygon', '', true, 200, {}],
   ['evil', 'k', true, 200, {}],
   ['twelvedata', '', true, 200, {}],
   ['twelvedata', 'k', false, 500, null],
@@ -290,12 +363,24 @@ ck('interpret TD success ok', interpretDataSourceTest('twelvedata', 'k', true, 2
 ck('interpret TD bad-key msg', interpretDataSourceTest('twelvedata', 'k', false, 401, { status: 'error', code: 401, message: 'apikey incorrect' }).apiMessage === 'apikey incorrect');
 ck('interpret AV quota msg', String(interpretDataSourceTest('alphavantage', 'k', true, 200, { Note: 'quota exceeded' }).apiMessage).includes('quota'));
 ck('interpret no-key', interpretDataSourceTest('twelvedata', '', true, 200, {}).keyPresent === false);
+ck('interpret Tiingo success ok', interpretDataSourceTest('tiingo', 'k', true, 200, tiingoJson(cs80)).ok === true);
+ck('interpret Tiingo bad-token msg', interpretDataSourceTest('tiingo', 'k', false, 401, { detail: 'Invalid token' }).apiMessage === 'Invalid token');
+ck('interpret Polygon success ok', interpretDataSourceTest('polygon', 'k', true, 200, polygonJson(cs80)).ok === true);
+ck('interpret Polygon bad-key msg', String(interpretDataSourceTest('polygon', 'k', false, 403, { status: 'ERROR', error: 'unknown API Key' }).apiMessage).includes('unknown API Key'));
+ck('interpret Tiingo no-key', interpretDataSourceTest('tiingo', '', true, 200, {}).keyPresent === false);
+ck('interpret Polygon no-key', interpretDataSourceTest('polygon', '', true, 200, {}).keyPresent === false);
 // Node testDataSource with mock transport (নেটওয়ার্ক ছাড়া)
 const mockOk: Transport = async () => ({ ok: true, status: 200, json: tdJson(cs80), text: '' });
 const mockErr: Transport = async () => ({ ok: false, status: 401, json: { status: 'error', code: 401, message: 'bad key' }, text: '' });
 ck('testDataSource mock ok', (await testDataSource('twelvedata', 'k', mockOk, BASE)).ok === true);
 ck('testDataSource mock err', (await testDataSource('twelvedata', 'k', mockErr, BASE)).apiMessage === 'bad key');
 ck('testDataSource no-key short-circuit', (await testDataSource('twelvedata', '', mockOk, BASE)).keyPresent === false);
+const mockTiingo: Transport = async (url) => ({ ok: true, status: 200, json: url.includes('tiingo') ? tiingoJson(cs80) : null, text: '' });
+const mockPolygon: Transport = async (url) => ({ ok: true, status: 200, json: url.includes('polygon') ? polygonJson(cs80) : null, text: '' });
+ck('testDataSource Tiingo mock ok', (await testDataSource('tiingo', 'k', mockTiingo, BASE)).ok === true);
+ck('testDataSource Polygon mock ok', (await testDataSource('polygon', 'k', mockPolygon, BASE)).ok === true);
+ck('testDataSource Tiingo no-key short-circuit', (await testDataSource('tiingo', '', mockTiingo, BASE)).keyPresent === false);
+ck('testDataSource Polygon no-key short-circuit', (await testDataSource('polygon', '', mockPolygon, BASE)).keyPresent === false);
 // PHP রুট: data/test
 r = await req('/api/analysis/bot/data/test?source=twelvedata');
 ck('data/test gated 401', r.status === 401);
@@ -303,6 +388,10 @@ r = await req('/api/analysis/bot/data/test?source=evil', { token });
 ck('data/test bad source → 400', r.status === 400);
 r = await req('/api/analysis/bot/data/test?source=twelvedata', { token });
 ck('data/test no-key → keyPresent false', r.status === 200 && r.json.keyPresent === false && r.json.ok === false);
+r = await req('/api/analysis/bot/data/test?source=tiingo', { token });
+ck('data/test tiingo accepted (no-key)', r.status === 200 && r.json.source === 'tiingo' && r.json.keyPresent === false);
+r = await req('/api/analysis/bot/data/test?source=polygon', { token });
+ck('data/test polygon accepted (no-key)', r.status === 200 && r.json.source === 'polygon' && r.json.keyPresent === false);
 // PHP রুট: ai/providers/:id/test
 r = await req('/api/analysis/bot/ai/providers/openrouter/test', { method: 'POST' });
 ck('ai provider test gated 401', r.status === 401);

@@ -135,7 +135,7 @@ export const DEFAULT_PAIRS: BotPair[] = [
 
 export function loadDataConfig(knowledge: Array<{ type: string; body: string; enabled: boolean }>): BotDataConfig {
   const enabled = knowledge.filter(k => k.enabled);
-  let sources = ['twelvedata', 'alphavantage', 'yahoo'];
+  let sources = ['twelvedata', 'alphavantage', 'tiingo', 'polygon', 'yahoo'];
   let cacheMinutes = 3;
   let crossCheck = true;
   const pairs: BotPair[] = DEFAULT_PAIRS.map(p => ({ ...p }));
@@ -145,7 +145,7 @@ export function loadDataConfig(knowledge: Array<{ type: string; body: string; en
       try {
         const j = JSON.parse(k.body);
         if (Array.isArray(j.sources) && j.sources.length) {
-          const allowed = ['broker', 'twelvedata', 'alphavantage', 'yahoo'];
+          const allowed = ['broker', 'twelvedata', 'alphavantage', 'tiingo', 'polygon', 'yahoo'];
           const list = j.sources.map((s: any) => String(s).toLowerCase()).filter((s: string) => allowed.includes(s));
           if (list.length) sources = list;
         }
@@ -277,8 +277,9 @@ export function parseBotAlphaVantage(json: any, targetTfMs?: number): BotCandle[
 export function botSourcePriority(name: string): number {
   const n = String(name || '').toLowerCase();
   if (n === 'broker' || n === 'oanda') return 0;
-  if (n === 'twelvedata' || n === 'alphavantage') return 1;
+  if (n === 'twelvedata' || n === 'alphavantage' || n === 'tiingo') return 1;
   if (n === 'yahoo') return 2;
+  if (n === 'polygon') return 3;   // ফ্রি প্ল্যানে EOD — intraday-তে Yahoo-র নিচে
   return 5;
 }
 
@@ -388,6 +389,43 @@ export function crossCheckBot(feeds: BotFeed[], tf: string, now: number, quality
 /*  আসল ফেচ: প্রতিটি সোর্স থেকে ক্যান্ডেল (ব্যর্থ হলে null — বানাই না)    */
 /* ------------------------------------------------------------------ */
 
+/* নতুন ফ্রি প্রোভাইডার: Tiingo (১০০ কল/দিন) ও Polygon/Massive (৫ কল/মিনিট)।
+   শুধু key দিলেই চলে; সিম্বল pair.symbol থেকে তৈরি হয়। */
+export const TIINGO_FREQ: Record<string, string> = { '5m': '5min', '15m': '15min', '1h': '1hour', '4h': '4hour', '1d': '1day' };
+export const POLYGON_TF: Record<string, { mult: number; span: string }> = {
+  '5m': { mult: 5, span: 'minute' }, '15m': { mult: 15, span: 'minute' }, '1h': { mult: 1, span: 'hour' }, '4h': { mult: 4, span: 'hour' }, '1d': { mult: 1, span: 'day' },
+};
+export const tiingoTicker = (pair: BotPair): string => pair.symbol.replace(/\//g, '').toLowerCase();
+export const polygonTicker = (pair: BotPair): string => 'C:' + pair.symbol.replace(/\//g, '').toUpperCase();
+
+// Tiingo fx prices: [{date, open, high, low, close}] (আরোহী ক্রমে)।
+export function parseBotTiingo(json: any): BotCandle[] | null {
+  if (!Array.isArray(json)) return null;
+  const candles: BotCandle[] = [];
+  for (const v of json) {
+    const time = Date.parse(String(v.date));
+    const open = Number(v.open), high = Number(v.high), low = Number(v.low), close = Number(v.close);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: Number(v.volume) || 0 });
+  }
+  const out = sanitizeBotCandles(candles).slice(-TARGET_BARS);
+  return out.length >= MIN_BARS ? out : null;
+}
+
+// Polygon/Massive aggregates: {results:[{t,o,h,l,c,v}]} — t মিলিসেকেন্ডে।
+export function parseBotPolygon(json: any): BotCandle[] | null {
+  const rows = json?.results;
+  if (!Array.isArray(rows)) return null;
+  const candles: BotCandle[] = [];
+  for (const v of rows) {
+    const time = Number(v.t), open = Number(v.o), high = Number(v.h), low = Number(v.l), close = Number(v.c);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: Number(v.v) || 0 });
+  }
+  const out = sanitizeBotCandles(candles).slice(-TARGET_BARS);
+  return out.length >= MIN_BARS ? out : null;
+}
+
 export async function fetchBotFeed(source: string, pair: BotPair, tf: string, key: string, transport: Transport, now: number): Promise<BotFeed | null> {
   const map = BOT_TF[tf];
   if (!map) return null;
@@ -425,6 +463,25 @@ export async function fetchBotFeed(source: string, pair: BotPair, tf: string, ke
       const parsed = parseBotAlphaVantage(r.json, map.avAggregate ? map.ms : undefined);
       return parsed ? { source: 'alphavantage', pair: pair.symbol, tf, fetchedAt: now, candles: parsed } : null;
     }
+    if (src === 'tiingo') {
+      if (!key || !TIINGO_FREQ[tf]) return null;
+      const start = new Date(now - TARGET_BARS * map.ms * 2).toISOString().slice(0, 10);
+      const url = `https://api.tiingo.com/tiingo/fx/${tiingoTicker(pair)}/prices?startDate=${start}&resampleFreq=${TIINGO_FREQ[tf]}&token=${encodeURIComponent(key)}`;
+      const r = await transport(url, { method: 'GET', timeoutMs: 12000 });
+      if (!r.ok) return null;
+      const parsed = parseBotTiingo(r.json);
+      return parsed ? { source: 'tiingo', pair: pair.symbol, tf, fetchedAt: now, candles: parsed } : null;
+    }
+    if (src === 'polygon') {
+      if (!key || !POLYGON_TF[tf]) return null;
+      const pt = POLYGON_TF[tf];
+      const from = now - TARGET_BARS * map.ms * 2;
+      const url = `https://api.polygon.io/v2/aggs/ticker/${polygonTicker(pair)}/range/${pt.mult}/${pt.span}/${from}/${now}?adjusted=true&sort=asc&limit=50000&apiKey=${encodeURIComponent(key)}`;
+      const r = await transport(url, { method: 'GET', timeoutMs: 12000 });
+      if (!r.ok) return null;
+      const parsed = parseBotPolygon(r.json);
+      return parsed ? { source: 'polygon', pair: pair.symbol, tf, fetchedAt: now, candles: parsed } : null;
+    }
   } catch { /* নেটওয়ার্ক ত্রুটি → null (কখনো বানানো ডেটা নয়) */ }
   return null;
 }
@@ -447,16 +504,20 @@ export function interpretDataSourceTest(source: string, key: string, ok: boolean
   const src = String(source || '').toLowerCase();
   const keyPresent = src === 'yahoo' ? true : !!key;
   const base: DataSourceTestResult = { source: src, ok: false, keyPresent, bars: 0, lastClose: null, apiMessage: null, detailBn: '' };
-  if (!['yahoo', 'twelvedata', 'alphavantage'].includes(src)) return { ...base, detailBn: 'অজানা সোর্স।' };
+  if (!['yahoo', 'twelvedata', 'alphavantage', 'tiingo', 'polygon'].includes(src)) return { ...base, detailBn: 'অজানা সোর্স।' };
   if (src !== 'yahoo' && !key) return { ...base, detailBn: 'key নেই — আগে key যুক্ত করুন।' };
   // API-এর নিজস্ব ত্রুটি বার্তা বের করি (key ভুল / কোটা শেষ ইত্যাদি)।
   let apiMessage: string | null = null;
   if (src === 'twelvedata' && json && (json.status === 'error' || json.code)) apiMessage = String(json.message || json.code || '');
   if (src === 'alphavantage' && json) apiMessage = json['Error Message'] || json['Note'] || json['Information'] || null;
   if (src === 'yahoo' && json && json.chart && json.chart.error) apiMessage = String(json.chart.error.description || json.chart.error.code || '');
+  if (src === 'tiingo' && json && json.detail) apiMessage = String(json.detail);
+  if (src === 'polygon' && json && (json.error || json.message) && json.status && json.status !== 'OK') apiMessage = String(json.error || json.message);
   const map = BOT_TF['1h'];
   const parsed = src === 'yahoo' ? parseBotYahoo(json, undefined)
     : src === 'twelvedata' ? parseBotTwelveData(json)
+    : src === 'tiingo' ? parseBotTiingo(json)
+    : src === 'polygon' ? parseBotPolygon(json)
     : parseBotAlphaVantage(json, undefined);
   if (parsed && parsed.length) {
     const last = parsed[parsed.length - 1].close;
@@ -472,7 +533,7 @@ export async function testDataSource(source: string, key: string, transport: Tra
   const src = String(source || '').toLowerCase();
   const pair = DEFAULT_PAIRS.find(p => p.symbol === 'EUR/USD')!;
   const map = BOT_TF['1h'];
-  if (!['yahoo', 'twelvedata', 'alphavantage'].includes(src)) return interpretDataSourceTest(src, key, false, 0, null);
+  if (!['yahoo', 'twelvedata', 'alphavantage', 'tiingo', 'polygon'].includes(src)) return interpretDataSourceTest(src, key, false, 0, null);
   if (src !== 'yahoo' && !key) return interpretDataSourceTest(src, key, false, 0, null);
   let url = ''; let headers: Record<string, string> = {}; let timeoutMs = 10000;
   if (src === 'yahoo') {
@@ -480,6 +541,13 @@ export async function testDataSource(source: string, key: string, transport: Tra
     headers = { 'User-Agent': MARKET_UA, Accept: 'application/json' }; timeoutMs = 8000;
   } else if (src === 'twelvedata') {
     url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(pair.twelvedata!)}&interval=${map.td}&outputsize=${TARGET_BARS}&apikey=${encodeURIComponent(key)}`;
+  } else if (src === 'tiingo') {
+    const start = new Date(now - TARGET_BARS * map.ms * 2).toISOString().slice(0, 10);
+    url = `https://api.tiingo.com/tiingo/fx/${tiingoTicker(pair)}/prices?startDate=${start}&resampleFreq=${TIINGO_FREQ['1h']}&token=${encodeURIComponent(key)}`; timeoutMs = 12000;
+  } else if (src === 'polygon') {
+    const pt = POLYGON_TF['1h'];
+    const from = now - TARGET_BARS * map.ms * 2;
+    url = `https://api.polygon.io/v2/aggs/ticker/${polygonTicker(pair)}/range/${pt.mult}/${pt.span}/${from}/${now}?adjusted=true&sort=asc&limit=50000&apiKey=${encodeURIComponent(key)}`; timeoutMs = 12000;
   } else {
     const [from, to] = (pair.alphavantage || '').split('/');
     url = `https://www.alphavantage.co/query?function=${map.avFn}&from_symbol=${from}&to_symbol=${to}&outputsize=full&apikey=${encodeURIComponent(key)}`;
@@ -600,7 +668,7 @@ export function dataKeys(): Record<string, string> {
     const raw = panel || (process.env[envName] || '');
     return raw.split(',').map(x => x.trim()).filter(Boolean)[0] || '';
   };
-  return { twelvedata: pick('twelvedata', 'TWELVE_DATA_API_KEY'), alphavantage: pick('alphavantage', 'ALPHA_VANTAGE_API_KEY') };
+  return { twelvedata: pick('twelvedata', 'TWELVE_DATA_API_KEY'), alphavantage: pick('alphavantage', 'ALPHA_VANTAGE_API_KEY'), tiingo: pick('tiingo', 'TIINGO_API_KEY'), polygon: pick('polygon', 'POLYGON_API_KEY') };
 }
 
 /** key-র উৎস (UI স্ট্যাটাসের জন্য; key নিজে কখনো ফেরত যায় না)। */
@@ -608,7 +676,7 @@ export function dataKeySources(): Record<string, 'panel' | 'env' | 'none'> {
   const store = loadKeyStore();
   const one = (id: string, envName: string): 'panel' | 'env' | 'none' =>
     String(store[id] || '').trim() ? 'panel' : (process.env[envName] || '').trim() ? 'env' : 'none';
-  return { twelvedata: one('twelvedata', 'TWELVE_DATA_API_KEY'), alphavantage: one('alphavantage', 'ALPHA_VANTAGE_API_KEY') };
+  return { twelvedata: one('twelvedata', 'TWELVE_DATA_API_KEY'), alphavantage: one('alphavantage', 'ALPHA_VANTAGE_API_KEY'), tiingo: one('tiingo', 'TIINGO_API_KEY'), polygon: one('polygon', 'POLYGON_API_KEY') };
 }
 
 export function registerForexDataRoutes(app: Express): void {
@@ -625,7 +693,7 @@ export function registerForexDataRoutes(app: Express): void {
       crossCheck: config.crossCheck,
       pairs: config.pairs.map(p => p.symbol),
       timeframes: Object.keys(BOT_TF),
-      keyPresent: { twelvedata: !!keys.twelvedata, alphavantage: !!keys.alphavantage, yahoo: true },
+      keyPresent: { twelvedata: !!keys.twelvedata, alphavantage: !!keys.alphavantage, tiingo: !!keys.tiingo, polygon: !!keys.polygon, yahoo: true },
       keySource: { ...dataKeySources(), yahoo: 'none' as const },
       noteBn: 'সোর্স/পেয়ার বাাতে নলেজ প্যানেলে sources/pairs ধরনের JSON এন্ট্রি যোগ করুন। শুধু আসল ডেটা ব্যবহার হয় — ডেমো নয়।',
     });
@@ -635,8 +703,8 @@ export function registerForexDataRoutes(app: Express): void {
   app.post(`${BASE}/data/keys`, requireAnalysisAdmin, (req: Request, res: Response) => {
     if (!requireAnalysisCsrf(req, res)) return;
     const source = String(req.body?.source || '').trim().toLowerCase();
-    if (source !== 'twelvedata' && source !== 'alphavantage') {
-      return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন (twelvedata / alphavantage)।' });
+    if (!['twelvedata', 'alphavantage', 'tiingo', 'polygon'].includes(source)) {
+      return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন (twelvedata / alphavantage / tiingo / polygon)।' });
     }
     const key = String(req.body?.key ?? '').trim();
     if (key.length > 500) return res.status(400).json({ status: 'error', error: 'key অনেক বড় (সর্বোচ্চ ৫০০ অক্ষর)।' });
@@ -652,7 +720,7 @@ export function registerForexDataRoutes(app: Express): void {
   app.post(`${BASE}/data/keys/remove`, requireAnalysisAdmin, (req: Request, res: Response) => {
     if (!requireAnalysisCsrf(req, res)) return;
     const source = String(req.body?.source || '').trim().toLowerCase();
-    if (source !== 'twelvedata' && source !== 'alphavantage') return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন।' });
+    if (!['twelvedata', 'alphavantage', 'tiingo', 'polygon'].includes(source)) return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন।' });
     const store = loadKeyStore();
     delete store[source];
     if (!saveKeyStore(store)) return res.status(500).json({ status: 'error', error: 'মুছে ফেলা ব্যর্থ হয়েছে।' });
@@ -693,7 +761,7 @@ export function registerForexDataRoutes(app: Express): void {
   // একটি সোর্সের key কাজ করছে কি না — আসল ডেটা এনে ডায়াগনস্টিক (key কখনো ফেরত না)।
   app.get(`${BASE}/data/test`, requireAnalysisAdmin, async (req: Request, res: Response) => {
     const source = String(req.query.source || '').trim().toLowerCase();
-    if (!['yahoo', 'twelvedata', 'alphavantage'].includes(source)) return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন (yahoo / twelvedata / alphavantage)।' });
+    if (!['yahoo', 'twelvedata', 'alphavantage', 'tiingo', 'polygon'].includes(source)) return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন (yahoo / twelvedata / alphavantage / tiingo / polygon)।' });
     const keys = dataKeys();
     const key = (keys as any)[source] || '';
     const result = await testDataSource(source, key, fetchTransport, Date.now());

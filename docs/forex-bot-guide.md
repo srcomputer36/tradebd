@@ -60,8 +60,12 @@ AI Market Analysis পেজে লগইন করার পর উপরে �
 
 ### বাজার ডেটা key (ধাপ ৫-এর জন্য)
 - **Yahoo Finance**: key লাগে না (ফ্রি, তবে বিলম্বিত হতে পারে)।
-- **Twelve Data**: https://twelvedata.com → API key → `TWELVE_DATA_API_KEY`।
-- **Alpha Vantage**: https://www.alphavantage.co → API key → `ALPHA_VANTAGE_API_KEY` (দিনে ~২৫ কল)।
+- **Twelve Data**: https://twelvedata.com → API key (ফ্রি ~৮০০ কল/দিন)।
+- **Tiingo**: https://www.tiingo.com → API key (ফ্রি ৫০ কল/ঘণ্টা, ১০০/দিন; ইন্ট্রাডে)।
+- **Alpha Vantage**: https://www.alphavantage.co → API key (ফ্রি ~২৫ কল/দিন)।
+- **Polygon / Massive**: https://polygon.io → API key (ফ্রি ৫ কল/মিনিট; দিন-শেষ/EOD ডেটা)।
+
+> **শুধু key দিলেই যুক্ত হয়** — অ্যাডমিন প্যানেলের **"API key যুক্ত (এআই মডেল ও লাইভ মার্কেট ডাটা)"** ট্যাবে key পেস্ট করলেই চলে। কোনো কোড বা `.env` এডিট লাগে না। এই key গুলো **মার্কেট অ্যানালাইসিস ইঞ্জিনেও** লাইভ ডেটা আনে (শুধু ফরেক্স বটে নয়)। প্যানেলে key না থাকলে সার্ভারের `.env` fallback ব্যবহার হয়।
 
 ---
 
@@ -180,9 +184,11 @@ AI Market Analysis পেজে লগইন করার পর উপরে �
 এখন বট **আসল মার্কেট ডেটা** ব্যবহার করে। কোনো ডেমো/সিমুলেটেড/বানানো দাম নেই। ডেটা না এলে বা যাচাই না হলে বট স্পষ্ট বলে **"ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়"** এবং কোনো এন্ট্রি/SL/টার্গেট সংখ্যা দেয় না।
 
 ### সোর্স ও অগ্রাধিকার
-- **Yahoo Finance** — key ছাড়াই চলে (ডিফল্ট)। তবে বিলম্বিত হতে পারে, তাই **শুধু Yahoo হলে ৫/১৫ মিনিটে সিগন্যাল নেই** — ১ঘ/ঘ/দৈনিক ব্যবহার করুন।
-- **TwelveData** ও **AlphaVantage** — key দিলে উন্নত মান ও দ্রুত ডেটা। এগুলো Yahoo-র চেয়ে অগ্রাধিকার পায়।
-- অগ্রাধিকার ক্রম: broker/paid > TwelveData/AlphaVantage > Yahoo।
+- **Yahoo Finance** — key ছাড়াই চলে (ডিফল্ট)। তবে বিলম্বিত হতে পারে, তাই **শুধু Yahoo হলে ৫/১৫ মিনিটে সিগন্যাল নেই** — ১ঘ/৪ঘ/দৈনিক ব্যবহার করুন।
+- **TwelveData / Tiingo / AlphaVantage** — key দিলে উন্নত মান ও দ্রুত ইন্ট্রাডে ডেটা। এগুলো Yahoo-র চেয়ে অগ্রাধিকার পায়।
+- **Polygon / Massive** — ফ্রি প্ল্যানে দিন-শেষ (EOD) ডেটা, তাই intraday-তে Yahoo-র নিচে; দৈনিক/সাপ্তাহিক ভিউতে কাজে লাগে।
+- অগ্রাধিকার ক্রম: broker/paid > TwelveData/Tiingo/AlphaVantage > Yahoo > Polygon (EOD)।
+- প্রতিটি ফ্রি প্রোভাইডারের নিজস্ব কল-বাজেট আছে (TwelveData ৭/মিনিট, Tiingo ৪৫/ঘণ্টা, AlphaVantage ২০/দিন, Polygon ৪/মিনিট) — স্ক্যানে কোটা শেষ হলে পরের সোর্স/Yahoo থেকে আসে, কখনো বানানো দাম নয়।
 - একাধিক সোর্স থাকলে close মিলিয়ে **ক্রস-চেক** হয়; পার্থক্য ০.১% এর বেশি বা ২০%+ ক্যান্ডেল মিসিং হলে **"সোর্সে অমিল"** + বিশ্লেষণ বন্ধ।
 - ডেটা **১–৫ মিনিট ক্যাশ** হয় (ডিফল্ট ৩ মিনিট) — বারবার API কল বাঁচে।
 
@@ -201,7 +207,7 @@ AI Market Analysis পেজে লগইন করার পর উপরে �
 **নলেজ** প্যানেলে নতুন এন্ট্রি যোগ করুন:
 - ধরন **sources**, body-তে JSON:
   ```json
-  { "sources": ["twelvedata", "alphavantage", "yahoo"], "cacheMinutes": 3, "crossCheck": true }
+  { "sources": ["twelvedata", "tiingo", "alphavantage", "polygon", "yahoo"], "cacheMinutes": 3, "crossCheck": true }
   ```
 - ধরন **pairs**, body-তে JSON (নতুন পেয়ার যোগ/বদল):
   ```json
@@ -210,14 +216,21 @@ AI Market Analysis পেজে লগইন করার পর উপরে �
 বিল্ট-ইন ২৩টি পেয়ার (মেজর/ক্রস + সোনা/রূপা) আগে থেকেই আছে।
 
 ### উন্নত ডেটার জন্য key (ঐচ্ছিক)
-হোস্টিংয়ের `.env`-তে দিন (সার্ভার-দিক, ব্রাউজারে যায় না):
+**সবচেয়ে সহজ:** অ্যাডমিন প্যানেলের **"API key যুক্ত"** ট্যাবে শুধু key পেস্ট করুন — ব্যস। প্যানেলের key সুরক্ষিত স্টোরে (`.tradebd-ai-keys.php`) থাকে, কোড/git/ব্রাউজারে যায় না।
+
+বিকল্প (সার্ভার-দিক fallback): হোস্টিংয়ের `.env`-তে দিন:
 ```
 TWELVE_DATA_API_KEY=your_key
+TIINGO_API_KEY=your_key
 ALPHA_VANTAGE_API_KEY=your_key
+POLYGON_API_KEY=your_key
 ```
 - TwelveData: https://twelvedata.com → Dashboard → API Key।
+- Tiingo: https://www.tiingo.com → Account → API Key।
 - AlphaVantage: https://www.alphavantage.co/support/#api-key → free key।
-- key না দিলেও শুধু Yahoo দিয়ে ১ঘ/৪ঘ/দৈনিক কাজ করবে।
+- Polygon/Massive: https://polygon.io → Dashboard → API Key।
+- key না দিলেও শুধু Yahoo দিয়ে ঘ/৪ঘ/দৈনিক কাজ করবে।
+- প্রতিটি key-র পাশে **পরীক্ষা** বাটন — আসল কল দিয়ে সবুজ (কাজ করছে) / লাল (করছে না, কারণসহ) দেখায়।
 
 ### নিরাপত্তা ও সততা
 - কোনো সোর্স ব্যর্থ হলে বট **কখনো দাম বানায় না** — শূন্য ক্যান্ডেল + অসম্পূর্ণ বার্তা।

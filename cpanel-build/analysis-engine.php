@@ -2334,8 +2334,9 @@ function tb_spec_settings_sig($s) {
 function tb_source_priority($name) {
     $n = strtolower((string) $name);
     if ($n === 'broker' || $n === 'oanda') return 0;
-    if ($n === 'twelvedata' || $n === 'alphavantage' || $n === 'binance') return 1;
+    if ($n === 'twelvedata' || $n === 'alphavantage' || $n === 'binance' || $n === 'tiingo') return 1;
     if ($n === 'yahoo') return 2;
+    if ($n === 'polygon') return 3;   // ফ্রি প্ল্যানে EOD
     if ($n === 'simulated' || $n === 'live-unreachable') return 9;
     return 5;
 }
