@@ -16,7 +16,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bot, Sparkles, KeyRound, BookOpen, Loader2, CheckCircle2, XCircle, AlertTriangle, BarChart3,
-  Plus, Trash2, Pencil, Power, Download, Upload, ShieldCheck, ChevronDown, ChevronUp, Swords,
+  Plus, Trash2, Pencil, Power, Download, Upload, ShieldCheck, ChevronDown, ChevronUp, Swords, ExternalLink,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
 import { AgentMode, type AgentSeed } from './AgentMode';
@@ -33,7 +33,7 @@ const btnGhost = 'flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-l
 /* ------------------------------------------------------------------ */
 interface ProviderStatus {
   id: string; name: string; keyPresent: boolean; keyCount: number; keySource: 'panel' | 'env' | 'none';
-  billingWarning: boolean; note_bn: string; modelCounts: { active: number; testing: number; inactive: number; cooldown: number };
+  billingWarning: boolean; note_bn: string; signupUrl?: string; modelCounts: { active: number; testing: number; inactive: number; cooldown: number };
 }
 interface DataConfig { keyPresent: { twelvedata: boolean; alphavantage: boolean; tiingo: boolean; polygon: boolean; yahoo: boolean }; keySource?: Record<string, string>; }
 
@@ -199,6 +199,12 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
                 {testBtn(p.id, p.keyPresent, () => testAi(p.id))}
                 <button type="button" onClick={() => toggleOpen(p.id)} className={btnGhost}>{open === p.id ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}{p.keyPresent ? t('বদলান', 'Change') : t('key দিন', 'Add key')}</button>
               </div>
+              {p.signupUrl && (
+                <a href={p.signupUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 mt-1 text-[10px] text-[#06b6d4] font-bold hover:text-[#22d3ee] transition">
+                  <ExternalLink className="w-3 h-3" />{t('ফ্রি key নিন', 'Get a free key')} — {p.name}
+                </a>
+              )}
+              {p.billingWarning && <p className="text-[9px] text-amber-400/90 mt-0.5 flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />{t('ফ্রি টিয়ার ব্যবহার করুন — বিলিং/ক্রেডিট চালু করবেন না।', 'Use the free tier — do not enable billing/credits.')}</p>}
               {testLine(p.id)}
               {open === p.id && keyEditor(p.id, p.keyPresent, p.keySource, () => saveAi(p.id), () => removeAi(p.id))}
             </div>

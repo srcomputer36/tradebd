@@ -10,7 +10,7 @@ import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import {
   filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
-  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY,
+  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY, providerStatus,
   setProviderKey, removeProviderKey, getKeys, keySource,
   eloExpected, eloUpdate, applyVote, voteBoost, pickBattlePair, leaderboard, loadVotes, saveVotes,
   ELO_START, ELO_K,
@@ -180,6 +180,31 @@ ck('onlyModelId runs exactly the chosen model', r2.ok && r2.providerId === 'prov
 // onlyModelId unknown -> no model notice
 r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockTag, now: nowFixed, onlyModelId: 'nope::x' });
 ck('onlyModelId unknown -> no active model', !r2.ok && /কোনো সক্রিয় ফ্রি AI মডেল নেই/.test(r2.error || ''));
+
+/* ---------------- providerStatus signupUrl parity (real catalog) ---------------- */
+console.log('--- providerStatus signupUrl parity (Node ↔ PHP) ---');
+const catalog = JSON.parse(fs.readFileSync('providers.json', 'utf8')).providers as Provider[];
+const psSettings: SettingsStore = { version: 1, secondOpinion: false, dailyDiscovery: false, overrides: {}, extraProviders: [], approvedModels: {}, disabledModels: [], changeLog: [], lastDiscoveryAt: 0, lastSuccess: {} };
+const psReg: RegistryStore = { version: 1, updatedAt: 0, models: [] };
+const psUsage: UsageStore = { version: 1, providers: {}, models: {} };
+const psKeys: Record<string, string[]> = {}; for (const p of catalog) psKeys[p.id] = [];
+const nPs = providerStatus(catalog, psSettings, psUsage, psReg, psKeys, nowFixed);
+// আলাদা PHP রানটাইম + tb_env stub (মূল রানটাইমের api-analysis.php সংজ্ঞা নষ্ট না করতে)।
+const rtPS = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 4 } });
+const phpPS = new PHP(rtPS); phpPS.mkdir('/www');
+for (const f of ['analysis-engine.php', 'ai-providers-engine.php']) phpPS.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
+const psArgs = JSON.stringify([catalog, psSettings, psUsage, psReg, psKeys, nowFixed]).replace(/'/g, "\\'");
+const psCode = `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);
+  if(!function_exists('tb_env')){ function tb_env($n){ return null; } }
+  require_once '/www/analysis-engine.php'; require_once '/www/ai-providers-engine.php';
+  $a=json_decode('${psArgs}',true); echo json_encode(tb_ai_provider_status(...$a),JSON_UNESCAPED_UNICODE);`;
+const pPs = JSON.parse((await phpPS.run({ code: psCode })).text);
+ck('providerStatus count parity (9)', nPs.length === pPs.length && nPs.length === 9, JSON.stringify({ n: nPs.length, p: pPs.length }));
+ck('providerStatus signupUrl parity (all 9)', eq(nPs.map(x => x.signupUrl), pPs.map((x: any) => x.signupUrl)), JSON.stringify({ n: nPs.map(x => x.signupUrl), p: pPs.map((x: any) => x.signupUrl) }));
+ck('providerStatus signupUrl all https', nPs.every(x => typeof x.signupUrl === 'string' && x.signupUrl.startsWith('https://')));
+// ক্যাটালগ-উদ্ভূত স্থির ফিল্ডের প্যারিটি (keySource/keyPresent লাইভ store-নির্ভর, তাই বাদ)।
+const psStatic = (x: any) => ({ id: x.id, name: x.name, adapter: x.adapter, enabled: x.enabled, priority: x.priority, billingWarning: x.billingWarning, note_bn: x.note_bn, signupUrl: x.signupUrl, keyEnv: x.keyEnv, limits: x.limits });
+ck('providerStatus static-field parity (canon)', eq(nPs.map(psStatic), pPs.map(psStatic)));
 
 /* ---------------- Arena: Elo / ভোট / ব্যাটল-পেয়ার / leaderboard প্যারিটি ---------------- */
 console.log('--- arena pure-function parity (Node ↔ PHP) ---');
@@ -356,6 +381,7 @@ const tok = login.json?.token, csrf = login.json?.csrfToken;
 rr = await req('/api/analysis/bot/ai/providers', { token: tok });
 ck('ai providers list 9 + freeOnly locked', rr.status === 200 && rr.json.providers.length === 9 && rr.json.freeOnly === true && rr.json.freeOnlyLocked === true, JSON.stringify(rr.json).slice(0, 120));
 ck('openrouter key absent (no env)', rr.json.providers.find((p: any) => p.id === 'openrouter').keyPresent === false);
+ck('all 9 providers expose https signupUrl (PHP route)', rr.json.providers.length === 9 && rr.json.providers.every((p: any) => typeof p.signupUrl === 'string' && p.signupUrl.startsWith('https://')), JSON.stringify(rr.json.providers.map((p: any) => p.signupUrl)));
 rr = await req('/api/analysis/bot/ai/models', { token: tok });
 ck('ai models empty initially', rr.status === 200 && rr.json.count === 0);
 rr = await req('/api/analysis/bot/ai/settings', { method: 'POST', token: tok, csrf, body: { secondOpinion: true, freeOnly: false } });
