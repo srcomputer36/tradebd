@@ -10,6 +10,7 @@
 import type { Express, Request, Response } from 'express';
 import { requireAnalysisAdmin, requireAnalysisCsrf } from './server-analysis-auth';
 import { loadKnowledge } from './server-forex-bot';
+import { getMarketContext, dataKeys } from './server-forex-data';
 import {
   effectiveProviders, loadSettings, saveSettings, loadRegistry, saveRegistry, loadUsage, saveUsage,
   getKeys, getAccount, providerStatus, runDiscovery, probeModel, runAI, buildChatMessages,
@@ -220,7 +221,17 @@ export function registerForexAiRoutes(app: Express): void {
     if (!question) return res.status(400).json({ status: 'error', error: 'প্রশ্ন লিখুন।' });
     const ctx = gatherContext();
     const knowledge = loadKnowledge();
-    const messages = buildChatMessages(knowledge, question, pair, tf);
+    // ধাপ ৫: পেয়ার/টাইমফ্রেম দিলে আসল মার্কেট ডেটা এনে যাচাই করি (ডেমো নয়)।
+    let marketSummary: string | undefined;
+    let marketVerdict: string | undefined;
+    let marketSource: string | null = null;
+    if (pair && tf) {
+      try {
+        const mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
+        marketSummary = mctx.summaryBn; marketVerdict = mctx.verdict; marketSource = mctx.chosen;
+      } catch { /* ডেটা আনতে ব্যর্থ → অসম্পূর্ণ বার্তা যাবে */ }
+    }
+    const messages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
     const result = await runAI({
       task: 'analysis', messages, registry: ctx.registry, providers: ctx.providers, usage: ctx.usage,
       settings: ctx.settings, keyMap: ctx.keyMap, accountMap: ctx.accountMap, discoveredFree: ctx.discoveredFree,
@@ -235,9 +246,9 @@ export function registerForexAiRoutes(app: Express): void {
     }
     // দ্বিতীয় মতামত না মিললে ট্রেড নয়
     if (result.secondOpinion && !result.secondOpinion.agree) {
-      return res.json({ status: 'success', answer: 'মডেলগুলো একমত নয়, এখন ট্রেড নয়।\n\n' + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, disclaimer: BOT_DISCLAIMER });
+      return res.json({ status: 'success', answer: 'মডেলগুলো একমত নয়, এখন ট্রেড নয়।\n\n' + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
     }
-    res.json({ status: 'success', answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, disclaimer: BOT_DISCLAIMER });
+    res.json({ status: 'success', answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
   });
 
   /* ---------- দৈনিক auto-discovery (প্রতি ঘণ্টায় চেক, ২৪ ঘণ্টা পরপর চলে) ---------- */

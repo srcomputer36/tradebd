@@ -4604,7 +4604,7 @@ function selectRelevantKnowledge(entries, question, maxChars) {
   }
   return out;
 }
-function buildChatMessages(knowledge, question, pair, tf) {
+function buildChatMessages(knowledge, question, pair, tf, marketSummary) {
   const enabled = knowledge.filter((k) => k.enabled);
   const sysRules = enabled.filter((k) => k.type === "system-rules").map((k) => k.body).join("\n\n");
   const system = (sysRules ? sysRules + "\n\n" : "") + BASE_SYSTEM_BN;
@@ -4612,14 +4612,464 @@ function buildChatMessages(knowledge, question, pair, tf) {
   const relevant = selectRelevantKnowledge(infoEntries, question, 12e3);
   const info = relevant.map((k) => `[${k.type}] ${k.title}
 ${k.body}`).join("\n\n---\n\n");
+  const dataBlock = marketSummary ? `\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09A1\u09C7\u099F\u09BE (\u09B8\u09BE\u09B0\u09CD\u09AD\u09BE\u09B0-\u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u0986\u09B8\u09B2 \u09A1\u09C7\u099F\u09BE):
+${marketSummary}` : '\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09A1\u09C7\u099F\u09BE: \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u09A1\u09C7\u099F\u09BE \u09A8\u09BE \u09A5\u09BE\u0995\u09B2\u09C7 "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC" \u09AC\u09B2\u09C1\u09A8; \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u09AC\u09BE\u09A8\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964';
   const user = `\u09AA\u09C7\u09AF\u09BC\u09BE\u09B0: ${pair || "\u2014"} | \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE: ${tf || "\u2014"}
 \u09AA\u09CD\u09B0\u09B6\u09CD\u09A8: ${question}
 
-(\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09A1\u09C7\u099F\u09BE \u09A7\u09BE\u09AA \u09EB-\u098F \u09AF\u09C1\u0995\u09CD\u09A4 \u09B9\u09AC\u09C7; \u098F\u0996\u09A8 \u09A8\u09B2\u09C7\u099C-\u09AD\u09BF\u09A4\u09CD\u09A4\u09BF\u0995 \u09AC\u09CD\u09AF\u09BE\u0996\u09CD\u09AF\u09BE \u09A6\u09BF\u09A8\u0964 \u09A1\u09C7\u099F\u09BE \u09A8\u09BE \u09A5\u09BE\u0995\u09B2\u09C7 "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC" \u09AC\u09B2\u09C1\u09A8\u0964)
+${dataBlock}
 
 \u09A8\u09B2\u09C7\u099C (\u09B6\u09C1\u09A7\u09C1 \u09A4\u09A5\u09CD\u09AF, \u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6 \u09A8\u09AF\u09BC):
 ${info || "(\u0995\u09CB\u09A8\u09CB \u09A8\u09B2\u09C7\u099C \u09A8\u09C7\u0987)"}`;
   return [{ role: "system", content: system }, { role: "user", content: user }];
+}
+
+// server-forex-data.ts
+var MIN_BARS = 60;
+var TARGET_BARS = 300;
+var LOW_TFS = ["5m", "15m"];
+var CLOSE_TOLERANCE = 1e-3;
+var MISSING_RATIO = 0.2;
+var MARKET_UA2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+var BOT_TF = {
+  "5m": { ms: 5 * 6e4, yahoo: { interval: "5m", range: "5d" }, td: "5min", av: "5min", avFn: "FX_INTRADAY" },
+  "15m": { ms: 15 * 6e4, yahoo: { interval: "15m", range: "1mo" }, td: "15min", av: "15min", avFn: "FX_INTRADAY" },
+  "1h": { ms: 60 * 6e4, yahoo: { interval: "60m", range: "1mo" }, td: "1h", av: "60min", avFn: "FX_INTRADAY" },
+  "4h": { ms: 4 * 60 * 6e4, yahoo: { interval: "60m", range: "3mo", aggregate: true }, td: "4h", av: "60min", avFn: "FX_INTRADAY", avAggregate: true },
+  "1d": { ms: 24 * 60 * 6e4, yahoo: { interval: "1d", range: "2y" }, td: "1day", av: null, avFn: "FX_DAILY" }
+};
+var DEFAULT_PAIRS = [
+  { symbol: "EUR/USD", yahoo: "EURUSD=X", twelvedata: "EUR/USD", alphavantage: "EUR/USD", pip: 1e-4, digits: 5 },
+  { symbol: "GBP/USD", yahoo: "GBPUSD=X", twelvedata: "GBP/USD", alphavantage: "GBP/USD", pip: 1e-4, digits: 5 },
+  { symbol: "USD/JPY", yahoo: "USDJPY=X", twelvedata: "USD/JPY", alphavantage: "USD/JPY", pip: 0.01, digits: 3 },
+  { symbol: "USD/CHF", yahoo: "USDCHF=X", twelvedata: "USD/CHF", alphavantage: "USD/CHF", pip: 1e-4, digits: 5 },
+  { symbol: "AUD/USD", yahoo: "AUDUSD=X", twelvedata: "AUD/USD", alphavantage: "AUD/USD", pip: 1e-4, digits: 5 },
+  { symbol: "USD/CAD", yahoo: "USDCAD=X", twelvedata: "USD/CAD", alphavantage: "USD/CAD", pip: 1e-4, digits: 5 },
+  { symbol: "NZD/USD", yahoo: "NZDUSD=X", twelvedata: "NZD/USD", alphavantage: "NZD/USD", pip: 1e-4, digits: 5 },
+  { symbol: "EUR/GBP", yahoo: "EURGBP=X", twelvedata: "EUR/GBP", alphavantage: "EUR/GBP", pip: 1e-4, digits: 5 },
+  { symbol: "EUR/JPY", yahoo: "EURJPY=X", twelvedata: "EUR/JPY", alphavantage: "EUR/JPY", pip: 0.01, digits: 3 },
+  { symbol: "GBP/JPY", yahoo: "GBPJPY=X", twelvedata: "GBP/JPY", alphavantage: "GBP/JPY", pip: 0.01, digits: 3 },
+  { symbol: "EUR/CHF", yahoo: "EURCHF=X", twelvedata: "EUR/CHF", alphavantage: "EUR/CHF", pip: 1e-4, digits: 5 },
+  { symbol: "AUD/JPY", yahoo: "AUDJPY=X", twelvedata: "AUD/JPY", alphavantage: "AUD/JPY", pip: 0.01, digits: 3 },
+  { symbol: "CHF/JPY", yahoo: "CHFJPY=X", twelvedata: "CHF/JPY", alphavantage: "CHF/JPY", pip: 0.01, digits: 3 },
+  { symbol: "CAD/JPY", yahoo: "CADJPY=X", twelvedata: "CAD/JPY", alphavantage: "CAD/JPY", pip: 0.01, digits: 3 },
+  { symbol: "NZD/JPY", yahoo: "NZDJPY=X", twelvedata: "NZD/JPY", alphavantage: "NZD/JPY", pip: 0.01, digits: 3 },
+  { symbol: "EUR/AUD", yahoo: "EURAUD=X", twelvedata: "EUR/AUD", alphavantage: "EUR/AUD", pip: 1e-4, digits: 5 },
+  { symbol: "EUR/CAD", yahoo: "EURCAD=X", twelvedata: "EUR/CAD", alphavantage: "EUR/CAD", pip: 1e-4, digits: 5 },
+  { symbol: "GBP/AUD", yahoo: "GBPAUD=X", twelvedata: "GBP/AUD", alphavantage: "GBP/AUD", pip: 1e-4, digits: 5 },
+  { symbol: "GBP/CAD", yahoo: "GBPCAD=X", twelvedata: "GBP/CAD", alphavantage: "GBP/CAD", pip: 1e-4, digits: 5 },
+  { symbol: "AUD/NZD", yahoo: "AUDNZD=X", twelvedata: "AUD/NZD", alphavantage: "AUD/NZD", pip: 1e-4, digits: 5 },
+  { symbol: "AUD/CAD", yahoo: "AUDCAD=X", twelvedata: "AUD/CAD", alphavantage: "AUD/CAD", pip: 1e-4, digits: 5 },
+  { symbol: "XAU/USD", yahoo: "XAUUSD=X", twelvedata: "XAU/USD", alphavantage: "XAU/USD", pip: 0.01, digits: 2 },
+  { symbol: "XAG/USD", yahoo: "XAGUSD=X", twelvedata: "XAG/USD", alphavantage: "XAG/USD", pip: 1e-3, digits: 3 }
+];
+function loadDataConfig(knowledge) {
+  const enabled = knowledge.filter((k) => k.enabled);
+  let sources = ["twelvedata", "alphavantage", "yahoo"];
+  let cacheMinutes = 3;
+  let crossCheck = true;
+  const pairs = DEFAULT_PAIRS.map((p) => ({ ...p }));
+  for (const k of enabled) {
+    if (k.type === "sources" && k.body) {
+      try {
+        const j = JSON.parse(k.body);
+        if (Array.isArray(j.sources) && j.sources.length) {
+          const allowed = ["broker", "twelvedata", "alphavantage", "yahoo"];
+          const list = j.sources.map((s) => String(s).toLowerCase()).filter((s) => allowed.includes(s));
+          if (list.length) sources = list;
+        }
+        if (typeof j.cacheMinutes === "number") cacheMinutes = Math.min(5, Math.max(1, Math.round(j.cacheMinutes)));
+        if (typeof j.crossCheck === "boolean") crossCheck = j.crossCheck;
+      } catch {
+      }
+    }
+    if (k.type === "pairs" && k.body) {
+      try {
+        const j = JSON.parse(k.body);
+        const list = Array.isArray(j.pairs) ? j.pairs : Array.isArray(j) ? j : [];
+        for (const raw of list) {
+          const symbol = String(raw?.symbol || "").trim().toUpperCase();
+          if (!symbol || !symbol.includes("/")) continue;
+          const pip = Number(raw?.pip);
+          const digits = Number(raw?.digits);
+          const entry = {
+            symbol,
+            yahoo: raw?.yahoo ? String(raw.yahoo) : void 0,
+            twelvedata: raw?.twelvedata ? String(raw.twelvedata) : void 0,
+            alphavantage: raw?.alphavantage ? String(raw.alphavantage) : void 0,
+            pip: Number.isFinite(pip) && pip > 0 ? pip : symbol.endsWith("JPY") ? 0.01 : 1e-4,
+            digits: Number.isFinite(digits) && digits >= 0 ? Math.round(digits) : symbol.endsWith("JPY") ? 3 : 5
+          };
+          const i = pairs.findIndex((p) => p.symbol === symbol);
+          if (i >= 0) pairs[i] = entry;
+          else pairs.push(entry);
+        }
+      } catch {
+      }
+    }
+  }
+  return { sources, cacheMinutes, crossCheck, pairs };
+}
+function findPair(config, symbol) {
+  const s = String(symbol || "").trim().toUpperCase();
+  return config.pairs.find((p) => p.symbol === s) || null;
+}
+function sanitizeBotCandles(candles) {
+  const valid = (candles || []).filter((c) => Number.isFinite(c.time) && c.time > 0 && [c.open, c.high, c.low, c.close].every((v) => Number.isFinite(v) && v > 0) && c.high >= c.low && c.high >= Math.max(c.open, c.close) && c.low <= Math.min(c.open, c.close));
+  valid.sort((a, b) => a.time - b.time);
+  const byTime = /* @__PURE__ */ new Map();
+  for (const c of valid) byTime.set(c.time, c);
+  return [...byTime.values()];
+}
+function aggregateBot(candles, tfMs) {
+  const buckets = /* @__PURE__ */ new Map();
+  for (const c of candles) {
+    const bucket = Math.floor(c.time / tfMs) * tfMs;
+    const ex = buckets.get(bucket);
+    if (!ex) buckets.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
+    else {
+      ex.high = Math.max(ex.high, c.high);
+      ex.low = Math.min(ex.low, c.low);
+      ex.close = c.close;
+      ex.volume += c.volume;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.time - b.time);
+}
+function parseBotYahoo(json, targetTfMs) {
+  const result = json?.chart?.result?.[0];
+  const ts = result?.timestamp;
+  const quote = result?.indicators?.quote?.[0];
+  if (!Array.isArray(ts) || !quote) return null;
+  const candles = [];
+  for (let i = 0; i < ts.length; i++) {
+    const time = Number(ts[i]) * 1e3;
+    const open = Number(quote.open?.[i]);
+    const high = Number(quote.high?.[i]);
+    const low = Number(quote.low?.[i]);
+    const close = Number(quote.close?.[i]);
+    const volume = Number(quote.volume?.[i]) || 0;
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume });
+  }
+  let out = sanitizeBotCandles(candles);
+  if (targetTfMs) out = aggregateBot(out, targetTfMs);
+  out = out.slice(-TARGET_BARS);
+  return out.length >= MIN_BARS ? out : null;
+}
+function parseBotTwelveData(json) {
+  const values = json?.values;
+  if (!Array.isArray(values)) return null;
+  const candles = [];
+  for (const v of values) {
+    const time = Date.parse(String(v.datetime) + "Z");
+    const open = Number(v.open), high = Number(v.high), low = Number(v.low), close = Number(v.close);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: Number(v.volume) || 0 });
+  }
+  const out = sanitizeBotCandles(candles).slice(-TARGET_BARS);
+  return out.length >= MIN_BARS ? out : null;
+}
+function parseBotAlphaVantage(json, targetTfMs) {
+  const key = Object.keys(json || {}).find((k) => k.startsWith("Time Series FX"));
+  if (!key) return null;
+  const series = json[key];
+  if (!series || typeof series !== "object") return null;
+  const candles = [];
+  for (const dt of Object.keys(series)) {
+    const row = series[dt];
+    const time = Date.parse(String(dt).replace(" ", "T") + "Z");
+    const open = Number(row?.["1. open"]), high = Number(row?.["2. high"]), low = Number(row?.["3. low"]), close = Number(row?.["4. close"]);
+    if (![time, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    candles.push({ time, open, high, low, close, volume: 0 });
+  }
+  let out = sanitizeBotCandles(candles);
+  if (targetTfMs) out = aggregateBot(out, targetTfMs);
+  out = out.slice(-TARGET_BARS);
+  return out.length >= MIN_BARS ? out : null;
+}
+function botSourcePriority(name) {
+  const n = String(name || "").toLowerCase();
+  if (n === "broker" || n === "oanda") return 0;
+  if (n === "twelvedata" || n === "alphavantage") return 1;
+  if (n === "yahoo") return 2;
+  return 5;
+}
+function assessBotQuality(candles, tfMs, now) {
+  const lastTime = candles.length ? candles[candles.length - 1].time : now;
+  const ageMs = Math.max(0, now - lastTime);
+  const freshness = ageMs < 1.5 * tfMs ? "FRESH" : ageMs < 3 * tfMs ? "DELAYED" : "STALE";
+  const recent = candles.slice(-120);
+  let gaps = 0;
+  for (let i = 1; i < recent.length; i++) if (recent[i].time - recent[i - 1].time > 1.5 * tfMs) gaps++;
+  const d = new Date(now);
+  const day = d.getUTCDay(), hour = d.getUTCHours();
+  const marketClosed = day === 6 || day === 0 && hour < 21 || day === 5 && hour >= 22;
+  return { freshness, lastCandleAt: lastTime, ageMinutes: Math.round(ageMs / 6e4 * 10) / 10, gaps, marketClosed };
+}
+function crossCheckBot(feeds, tf, now, quality) {
+  const list = (feeds || []).filter((f) => f && Array.isArray(f.candles));
+  const sources = list.map((f) => {
+    const cs = sanitizeBotCandles(f.candles);
+    return { name: String(f.source || "unknown"), priority: botSourcePriority(f.source), fetchedAt: Number(f.fetchedAt) || 0, lastCandleAt: cs.length ? cs[cs.length - 1].time : 0, bars: cs.length, _cs: cs };
+  });
+  const real = sources.filter((s) => s.bars > 0);
+  const messagesBn = [];
+  const messagesEn = [];
+  let chosen = null;
+  if (real.length) {
+    const sorted = [...real].sort((a, b) => {
+      if (LOW_TFS.includes(tf)) return b.lastCandleAt - a.lastCandleAt || b.fetchedAt - a.fetchedAt || a.priority - b.priority;
+      return a.priority - b.priority || b.lastCandleAt - a.lastCandleAt || b.fetchedAt - a.fetchedAt;
+    });
+    chosen = sorted[0];
+  }
+  let mismatch = false;
+  let mismatchDetail = null;
+  if (chosen && real.length > 1) {
+    const recent = chosen._cs.slice(-50);
+    for (const other of real) {
+      if (other === chosen) continue;
+      const byTime = /* @__PURE__ */ new Map();
+      for (const c of other._cs) byTime.set(c.time, c.close);
+      let matched = 0, worst = 0;
+      for (const c of recent) {
+        const oc = byTime.get(c.time);
+        if (oc == null) continue;
+        matched++;
+        const denom = Math.max(Math.abs(c.close), Math.abs(oc), 1e-12);
+        const rel = Math.abs(c.close - oc) / denom;
+        if (rel > worst) worst = rel;
+      }
+      const missingRatio = recent.length ? (recent.length - matched) / recent.length : 1;
+      if (worst > CLOSE_TOLERANCE) {
+        mismatch = true;
+        mismatchDetail = `\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2: ${chosen.name} \u09AC\u09A8\u09BE\u09AE ${other.name} \u2014 close \u09AA\u09BE\u09B0\u09CD\u09A5\u0995\u09CD\u09AF ${(worst * 100).toFixed(2)}% (> ${(CLOSE_TOLERANCE * 100).toFixed(1)}%)\u0964`;
+        messagesEn.push(`Source mismatch: ${chosen.name} vs ${other.name} \u2014 close divergence ${(worst * 100).toFixed(2)}%.`);
+        break;
+      }
+      if (missingRatio > MISSING_RATIO) {
+        mismatch = true;
+        mismatchDetail = `\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2: ${other.name}-\u098F ${Math.round(missingRatio * 100)}% \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u09AE\u09BF\u09B8\u09BF\u0982 (${chosen.name}-\u098F\u09B0 \u09A4\u09C1\u09B2\u09A8\u09BE\u09AF\u09BC)\u0964`;
+        messagesEn.push(`Source mismatch: ${other.name} missing ${Math.round(missingRatio * 100)}% of candles vs ${chosen.name}.`);
+        break;
+      }
+    }
+  }
+  const yahooOnlyLowTf = LOW_TFS.includes(tf) && real.length > 0 && real.every((s) => s.priority === 2);
+  if (yahooOnlyLowTf) {
+    messagesBn.push("\u0987\u09AF\u09BC\u09BE\u09B9\u09C1 \u098F\u0995\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B8\u09CB\u09B0\u09CD\u09B8 (\u09AC\u09BF\u09B2\u09AE\u09CD\u09AC\u09BF\u09A4 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7) \u2014 \u09EB/\u09E7\u09EB \u09AE\u09BF\u09A8\u09BF\u099F\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE; \u09E7\u0998/\u0998/\u09A6\u09C8\u09A8\u09BF\u0995 \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09C1\u09A8\u0964");
+    messagesEn.push("Yahoo is the only source (may be delayed) \u2014 no 5m/15m signal; use 1h/4h/1d.");
+  }
+  let incomplete = false;
+  let incompleteDetail = null;
+  if (quality && (quality.freshness === "STALE" || quality.gaps > 6) && !quality.marketClosed) {
+    incomplete = true;
+    incompleteDetail = "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC";
+    messagesBn.push(incompleteDetail + (quality.freshness === "STALE" ? ` (\u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 ${quality.ageMinutes} \u09AE\u09BF\u09A8\u09BF\u099F \u09AA\u09C1\u09B0\u09A8\u09CB)` : ` (${quality.gaps}\u099F\u09BF \u0997\u09CD\u09AF\u09BE\u09AA)`) + "\u0964");
+    messagesEn.push("Data incomplete \u2014 no analysis now" + (quality.freshness === "STALE" ? ` (last candle ${quality.ageMinutes}m old)` : ` (${quality.gaps} gaps)`) + ".");
+  }
+  if (mismatch && mismatchDetail) messagesBn.unshift(mismatchDetail);
+  if (!real.length) {
+    messagesBn.push("\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC \u2014 \u0995\u09CB\u09A8\u09CB \u09B8\u09CB\u09B0\u09CD\u09B8 \u09A5\u09C7\u0995\u09C7 \u0986\u09B8\u09B2 \u09A1\u09C7\u099F\u09BE \u0986\u09B8\u09C7\u09A8\u09BF (\u09A1\u09C7\u09AE\u09CB \u09A1\u09C7\u099F\u09BE \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC \u09A8\u09BE)\u0964");
+    messagesEn.push("Data incomplete \u2014 no analysis now. No real data from any source (demo data is never used).");
+  } else if (chosen) {
+    messagesBn.push(`\u09AC\u09CD\u09AF\u09AC\u09B9\u09C3\u09A4 \u09B8\u09CB\u09B0\u09CD\u09B8: ${chosen.name}${real.length > 1 ? ` (${real.length}\u099F\u09BF \u09B8\u09CB\u09B0\u09CD\u09B8 \u09AE\u09BF\u09B2\u09BF\u09AF\u09BC\u09C7 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7)` : ""}\u0964`);
+    messagesEn.push(`Source used: ${chosen.name}${real.length > 1 ? ` (cross-checked ${real.length} sources)` : ""}.`);
+  }
+  const verdict = !real.length ? "NO_DATA" : mismatch ? "MISMATCH" : incomplete ? "INCOMPLETE" : yahooOnlyLowTf ? "YAHOO_TF_BLOCK" : "OK";
+  return {
+    sources: sources.map((s) => ({ name: s.name, priority: s.priority, fetchedAt: s.fetchedAt, lastCandleAt: s.lastCandleAt, bars: s.bars })),
+    chosen: chosen ? chosen.name : null,
+    mismatch,
+    mismatchDetail,
+    yahooOnlyLowTf,
+    incomplete,
+    incompleteDetail,
+    verdict,
+    messagesBn,
+    messagesEn
+  };
+}
+async function fetchBotFeed(source, pair, tf, key, transport, now) {
+  const map = BOT_TF[tf];
+  if (!map) return null;
+  const src = source.toLowerCase();
+  try {
+    if (src === "yahoo") {
+      if (!pair.yahoo) return null;
+      const hosts = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"];
+      for (const host of hosts) {
+        const url = `${host}/v8/finance/chart/${encodeURIComponent(pair.yahoo)}?interval=${map.yahoo.interval}&range=${map.yahoo.range}&includePrePost=false`;
+        const r = await transport(url, { method: "GET", headers: { "User-Agent": MARKET_UA2, Accept: "application/json" }, timeoutMs: 8e3 });
+        if (r.ok) {
+          const parsed = parseBotYahoo(r.json, map.yahoo.aggregate ? map.ms : void 0);
+          if (parsed) return { source: "yahoo", pair: pair.symbol, tf, fetchedAt: now, candles: parsed };
+        }
+      }
+      return null;
+    }
+    if (src === "twelvedata") {
+      if (!pair.twelvedata || !key) return null;
+      const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(pair.twelvedata)}&interval=${map.td}&outputsize=${TARGET_BARS}&apikey=${encodeURIComponent(key)}`;
+      const r = await transport(url, { method: "GET", timeoutMs: 1e4 });
+      if (!r.ok) return null;
+      const parsed = parseBotTwelveData(r.json);
+      return parsed ? { source: "twelvedata", pair: pair.symbol, tf, fetchedAt: now, candles: parsed } : null;
+    }
+    if (src === "alphavantage") {
+      if (!pair.alphavantage || !key) return null;
+      const [from, to] = pair.alphavantage.split("/");
+      if (!from || !to) return null;
+      let url = `https://www.alphavantage.co/query?function=${map.avFn}&from_symbol=${from}&to_symbol=${to}&outputsize=full&apikey=${encodeURIComponent(key)}`;
+      if (map.av) url += `&interval=${map.av}`;
+      const r = await transport(url, { method: "GET", timeoutMs: 12e3 });
+      if (!r.ok) return null;
+      const parsed = parseBotAlphaVantage(r.json, map.avAggregate ? map.ms : void 0);
+      return parsed ? { source: "alphavantage", pair: pair.symbol, tf, fetchedAt: now, candles: parsed } : null;
+    }
+  } catch {
+  }
+  return null;
+}
+var dataCache = /* @__PURE__ */ new Map();
+function clearDataCache() {
+  dataCache.clear();
+}
+async function getMarketContext(pairSymbol, tf, opts) {
+  const now = opts.now ?? Date.now();
+  const config = loadDataConfig(opts.knowledge);
+  const pair = findPair(config, pairSymbol);
+  const cacheKey = `${pairSymbol.toUpperCase()}|${tf}`;
+  if (!opts.force) {
+    const hit = dataCache.get(cacheKey);
+    if (hit && now - hit.at < config.cacheMinutes * 6e4) {
+      return { ...hit.ctx, cached: true };
+    }
+  }
+  if (!pair || !BOT_TF[tf]) {
+    const status2 = crossCheckBot([], tf, now, null);
+    const ctx2 = { pair: pairSymbol, tf, ok: false, verdict: "NO_DATA", status: status2, quality: null, chosen: null, candles: [], summaryBn: buildSummary(pairSymbol, tf, null, status2, null, []), fetchedAt: now, cached: false };
+    return ctx2;
+  }
+  const feeds = [];
+  for (const src of config.sources) {
+    if (src === "broker") continue;
+    const key = opts.keyMap[src] || "";
+    const feed = await fetchBotFeed(src, pair, tf, key, opts.transport, now);
+    if (feed) feeds.push(feed);
+    if (!config.crossCheck && feeds.length) break;
+  }
+  const chosenFeed = pickChosenFeed(feeds, tf);
+  const quality = chosenFeed ? assessBotQuality(chosenFeed.candles, BOT_TF[tf].ms, now) : null;
+  const status = crossCheckBot(feeds, tf, now, quality);
+  const ok = status.verdict === "OK";
+  const candles = chosenFeed ? chosenFeed.candles : [];
+  const ctx = {
+    pair: pair.symbol,
+    tf,
+    ok,
+    verdict: status.verdict,
+    status,
+    quality,
+    chosen: status.chosen,
+    candles,
+    summaryBn: buildSummary(pair.symbol, tf, pair, status, quality, candles),
+    fetchedAt: now,
+    cached: false
+  };
+  dataCache.set(cacheKey, { ctx, at: now });
+  return ctx;
+}
+function pickChosenFeed(feeds, tf) {
+  const real = feeds.filter((f) => f.candles.length > 0);
+  if (!real.length) return null;
+  const sorted = [...real].sort((a, b) => {
+    const pa = botSourcePriority(a.source), pb = botSourcePriority(b.source);
+    const la = a.candles[a.candles.length - 1].time, lb = b.candles[b.candles.length - 1].time;
+    if (LOW_TFS.includes(tf)) return lb - la || pa - pb;
+    return pa - pb || lb - la;
+  });
+  return sorted[0];
+}
+function buildSummary(pair, tf, pairCfg, status, quality, candles) {
+  const head = `\u09AA\u09C7\u09AF\u09BC\u09BE\u09B0: ${pair} | \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE: ${tf}`;
+  if (status.verdict !== "OK" || !candles.length) {
+    const reason = status.messagesBn.join(" ");
+    return `${head}
+\u09A1\u09C7\u099F\u09BE\u09B0 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE: ${reason}
+\u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6: \u09A1\u09C7\u099F\u09BE \u09AF\u09BE\u099A\u09BE\u0987\u09AF\u09CB\u0997\u09CD\u09AF \u09A8\u09AF\u09BC \u2014 \u0995\u09CB\u09A8\u09CB \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF/SL/\u099F\u09BE\u09B0\u09CD\u0997\u09C7\u099F \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u09A6\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u09B8\u09CD\u09AA\u09B7\u09CD\u099F \u09AC\u09B2\u09C1\u09A8 "${status.mismatch ? "\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2" : "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC"}"\u0964`;
+  }
+  const last2 = candles[candles.length - 1];
+  const digits = pairCfg?.digits ?? 5;
+  const fmt = (n) => n.toFixed(digits);
+  const recent = candles.slice(-12);
+  const lines = recent.map((c) => `${new Date(c.time).toISOString().slice(0, 16).replace("T", " ")} UTC | O:${fmt(c.open)} H:${fmt(c.high)} L:${fmt(c.low)} C:${fmt(c.close)}`);
+  const q = quality ? `\u09AB\u09CD\u09B0\u09C7\u09B6\u09A8\u09C7\u09B8: ${quality.freshness} (\u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 ${quality.ageMinutes} \u09AE\u09BF\u09A8\u09BF\u099F \u0986\u0997\u09C7)${quality.marketClosed ? " [\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u09AC\u09A8\u09CD\u09A7]" : ""}` : "";
+  return [
+    head,
+    `\u09AC\u09CD\u09AF\u09AC\u09B9\u09C3\u09A4 \u09B8\u09CB\u09B0\u09CD\u09B8: ${status.chosen}${status.sources.length > 1 ? ` (${status.sources.length}\u099F\u09BF \u09B8\u09CB\u09B0\u09CD\u09B8 \u09AE\u09BF\u09B2\u09BF\u09AF\u09BC\u09C7 \u09AF\u09BE\u099A\u09BE\u0987)` : ""}\u0964`,
+    q,
+    `\u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 close: ${fmt(last2.close)} | \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u09B8\u0982\u0996\u09CD\u09AF\u09BE: ${candles.length}`,
+    "\u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 (\u0986\u09B8\u09B2 \u09A1\u09C7\u099F\u09BE, UTC):",
+    ...lines,
+    "\u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6: \u0989\u09AA\u09B0\u09C7\u09B0 \u0986\u09B8\u09B2 \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u099B\u09BE\u09DC\u09BE \u0985\u09A8\u09CD\u09AF \u0995\u09CB\u09A8\u09CB \u09A6\u09BE\u09AE \u09AC\u09BE\u09A8\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u09B2\u099F/RR/\u09AE\u09C2\u09B2\u09CD\u09AF\u09C7\u09B0 \u09B9\u09BF\u09B8\u09BE\u09AC \u09AA\u09CD\u09B0\u09CB\u0997\u09CD\u09B0\u09BE\u09AE \u0995\u09B0\u09AC\u09C7, \u0986\u09AA\u09A8\u09BF \u09B6\u09C1\u09A7\u09C1 \u09AC\u09CD\u09AF\u09BE\u0996\u09CD\u09AF\u09BE \u09A6\u09BF\u09A8\u0964"
+  ].filter(Boolean).join("\n");
+}
+function dataKeys() {
+  const td = (process.env.TWELVE_DATA_API_KEY || "").split(",").map((s) => s.trim()).filter(Boolean)[0] || "";
+  const av = (process.env.ALPHA_VANTAGE_API_KEY || "").split(",").map((s) => s.trim()).filter(Boolean)[0] || "";
+  return { twelvedata: td, alphavantage: av };
+}
+function registerForexDataRoutes(app2) {
+  const BASE2 = "/api/analysis/bot";
+  app2.get(`${BASE2}/data/config`, requireAnalysisAdmin, (_req, res) => {
+    const config = loadDataConfig(loadKnowledge());
+    const keys = dataKeys();
+    res.json({
+      status: "success",
+      sources: config.sources,
+      cacheMinutes: config.cacheMinutes,
+      crossCheck: config.crossCheck,
+      pairs: config.pairs.map((p) => p.symbol),
+      timeframes: Object.keys(BOT_TF),
+      keyPresent: { twelvedata: !!keys.twelvedata, alphavantage: !!keys.alphavantage, yahoo: true },
+      noteBn: "\u09B8\u09CB\u09B0\u09CD\u09B8/\u09AA\u09C7\u09DF\u09BE\u09B0 \u09AC\u09BE\u09BE\u09A4\u09C7 \u09A8\u09B2\u09C7\u099C \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2\u09C7 sources/pairs \u09A7\u09B0\u09A8\u09C7\u09B0 JSON \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AF\u09CB\u0997 \u0995\u09B0\u09C1\u09A8\u0964 \u09B6\u09C1\u09A7\u09C1 \u0986\u09B8\u09B2 \u09A1\u09C7\u099F\u09BE \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u09B9\u09AF\u09BC \u2014 \u09A1\u09C7\u09AE\u09CB \u09A8\u09AF\u09BC\u0964"
+    });
+  });
+  app2.get(`${BASE2}/data/quote`, requireAnalysisAdmin, async (req, res) => {
+    const pair = String(req.query.pair || "").trim();
+    const tf = String(req.query.tf || "").trim();
+    if (!pair || !tf) return res.status(400).json({ status: "error", error: "pair \u0993 tf \u09A6\u09BF\u09A8\u0964" });
+    const ctx = await getMarketContext(pair, tf, { knowledge: loadKnowledge(), keyMap: dataKeys(), transport: fetchTransport, force: req.query.force === "1" });
+    res.json({
+      status: "success",
+      pair: ctx.pair,
+      tf: ctx.tf,
+      ok: ctx.ok,
+      verdict: ctx.verdict,
+      chosen: ctx.chosen,
+      cached: ctx.cached,
+      fetchedAt: ctx.fetchedAt,
+      quality: ctx.quality,
+      sources: ctx.status.sources,
+      messagesBn: ctx.status.messagesBn,
+      summaryBn: ctx.summaryBn,
+      lastClose: ctx.candles.length ? ctx.candles[ctx.candles.length - 1].close : null,
+      bars: ctx.candles.length
+    });
+  });
+  app2.post(`${BASE2}/data/refresh`, requireAnalysisAdmin, async (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    clearDataCache();
+    const pair = String(req.body?.pair || "").trim();
+    const tf = String(req.body?.tf || "").trim();
+    if (pair && tf) {
+      const ctx = await getMarketContext(pair, tf, { knowledge: loadKnowledge(), keyMap: dataKeys(), transport: fetchTransport, force: true });
+      return res.json({ status: "success", cleared: true, pair: ctx.pair, tf: ctx.tf, ok: ctx.ok, verdict: ctx.verdict, chosen: ctx.chosen, messagesBn: ctx.status.messagesBn });
+    }
+    res.json({ status: "success", cleared: true });
+  });
 }
 
 // server-ai-routes.ts
@@ -4824,7 +5274,19 @@ function registerForexAiRoutes(app2) {
     if (!question) return res.status(400).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09B6\u09CD\u09A8 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" });
     const ctx = gatherContext();
     const knowledge = loadKnowledge();
-    const messages = buildChatMessages(knowledge, question, pair, tf);
+    let marketSummary;
+    let marketVerdict;
+    let marketSource = null;
+    if (pair && tf) {
+      try {
+        const mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
+        marketSummary = mctx.summaryBn;
+        marketVerdict = mctx.verdict;
+        marketSource = mctx.chosen;
+      } catch {
+      }
+    }
+    const messages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
     const result = await runAI({
       task: "analysis",
       messages,
@@ -4855,9 +5317,9 @@ function registerForexAiRoutes(app2) {
       return res.json({ status: "error", error: result.error, tried: result.tried, disclaimer: BOT_DISCLAIMER });
     }
     if (result.secondOpinion && !result.secondOpinion.agree) {
-      return res.json({ status: "success", answer: "\u09AE\u09A1\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u098F\u0995\u09AE\u09A4 \u09A8\u09AF\u09BC, \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964\n\n" + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, disclaimer: BOT_DISCLAIMER });
+      return res.json({ status: "success", answer: "\u09AE\u09A1\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u098F\u0995\u09AE\u09A4 \u09A8\u09AF\u09BC, \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964\n\n" + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
     }
-    res.json({ status: "success", answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, disclaimer: BOT_DISCLAIMER });
+    res.json({ status: "success", answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
   });
   const dailyTimer = setInterval(async () => {
     try {
@@ -5251,6 +5713,7 @@ app.use(["/analysis", "/ai-analysis", "/signals"], (_req, res, next) => {
 registerMarketAnalysisRoutes(app, () => serverAdminPassword);
 registerForexBotRoutes(app);
 registerForexAiRoutes(app);
+registerForexDataRoutes(app);
 var blogsDataFile = fs5.existsSync(path5.resolve(__dirname5, "public")) ? path5.resolve(__dirname5, "public", "blogs-data.json") : path5.resolve(__dirname5, "blogs-data.json");
 function loadStoredBlogs() {
   try {

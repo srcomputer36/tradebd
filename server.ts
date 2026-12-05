@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { registerMarketAnalysisRoutes } from './server-analysis';
 import { registerForexBotRoutes } from './server-forex-bot';
 import { registerForexAiRoutes } from './server-ai-routes';
+import { registerForexDataRoutes } from './server-forex-data';
 
 dotenv.config();
 
@@ -507,6 +508,7 @@ registerMarketAnalysisRoutes(app, () => serverAdminPassword);
 // ফরেক্স বট: আলাদা নলেজ-ভিত্তিক বিশ্লেষণ বট (একই সুরক্ষিত অ্যাডমিন লগইন ব্যবহার করে)।
 registerForexBotRoutes(app);
 registerForexAiRoutes(app);
+registerForexDataRoutes(app);
 
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles
 // Blog storage lives in public/ in the repo layout, but at the deploy root in

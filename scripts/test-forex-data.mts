@@ -1,0 +1,208 @@
+/**
+ * ফরেক্স বট মার্কেট ডেটা টেস্ট (ধাপ ৫)।
+ * চালাতে: npx tsx scripts/test-forex-data.mts
+ * - শুদ্ধ ফাংশনের Node↔PHP প্যারিটি (পার্সার/স্যানিটাইজ/ক্রস-চেক/কনফিগ)
+ * - NO-DEMO গ্যারান্টি: সোর্স ব্যর্থ হলে NO_DATA, কখনো বানানো দাম নয়
+ * - ক্যাশ, Yahoo-একমাত্র নিম্ন-TF ব্লক, অমিল শনাক্ত, পুরনো ⇒ অসম্পূর্ণ
+ * - PHP রুট (অ্যাডমিন গেট, config, quote, refresh)
+ *
+ * নোট: নিচের ফিক্সচারগুলো শুধু পার্সার ইউনিট-টেস্টের ইনপুট — ব্যবহারকারীকে
+ * কখনো ডেমো দাম দেখানো হয় না; প্রোডাকশন পথে শুধু আসল ফেচ চলে।
+ */
+import { PHP, PHPRequestHandler } from '@php-wasm/universal';
+import { loadNodeRuntime } from '@php-wasm/node';
+import fs from 'fs';
+import {
+  parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, sanitizeBotCandles, aggregateBot,
+  botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary,
+  getMarketContext, clearDataCache, fetchBotFeed, DEFAULT_PAIRS, BOT_TF,
+  type BotCandle, type BotFeed, type Transport,
+} from '../server-forex-data';
+
+let pass = 0, fail = 0;
+const ck = (n: string, c: boolean, x = '') => { c ? (pass++, console.log('  PASS  ' + n)) : (fail++, console.log('  FAIL  ' + n + ' ' + x)); };
+const canon = (x: any): any => { if (Array.isArray(x)) return x.map(canon); if (x && typeof x === 'object') { const o: any = {}; for (const k of Object.keys(x).sort()) o[k] = canon(x[k]); return o; } return x; };
+const eq = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+
+/* ---------------- PHP setup ---------------- */
+const runtime = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 1 } });
+const php = new PHP(runtime); php.mkdir('/www');
+for (const f of ['api-analysis.php', 'analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php']) php.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
+php.writeFile('/www/providers.json', fs.readFileSync('providers.json', 'utf8'));
+const phpFn = async (fn: string, args: any[]) => {
+  const aj = JSON.stringify(args).replace(/'/g, "\\'");
+  const r = await php.run({ code: `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);require_once '/www/analysis-engine.php';require_once '/www/forex-data-engine.php';$a=json_decode('${aj}',true);echo json_encode(${fn}(...$a),JSON_UNESCAPED_UNICODE);` });
+  return JSON.parse(r.text);
+};
+
+/* ---------------- ফিক্সচার জেনারেটর (শুধু টেস্ট ইনপুট) ---------------- */
+const BASE = 1700000000000; // পূর্ণ সেকেন্ডে রাউন্ড-ট্রিপ নিশ্চিত
+function genCandles(n: number, intervalMs: number, start: number): BotCandle[] {
+  const out: BotCandle[] = []; let p = start;
+  for (let i = 0; i < n; i++) {
+    const o = p; const c = +(p + 0.0001 * ((i % 3) - 1)).toFixed(5);
+    out.push({ time: BASE + i * intervalMs, open: o, high: Math.max(o, c) + 0.0002, low: Math.min(o, c) - 0.0002, close: c, volume: 100 });
+    p = c;
+  }
+  return out;
+}
+const dtStr = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+function yahooJson(cs: BotCandle[]) {
+  return { chart: { result: [{ timestamp: cs.map(c => Math.floor(c.time / 1000)), indicators: { quote: [{ open: cs.map(c => c.open), high: cs.map(c => c.high), low: cs.map(c => c.low), close: cs.map(c => c.close), volume: cs.map(c => c.volume) }] } }] } };
+}
+function tdJson(cs: BotCandle[]) {
+  return { values: cs.map(c => ({ datetime: dtStr(c.time), open: String(c.open), high: String(c.high), low: String(c.low), close: String(c.close), volume: String(c.volume) })) };
+}
+function avJson(cs: BotCandle[], label = '5min') {
+  const series: any = {};
+  for (const c of cs) series[dtStr(c.time)] = { '1. open': String(c.open), '2. high': String(c.high), '3. low': String(c.low), '4. close': String(c.close) };
+  return { [`Time Series FX (${label})`]: series };
+}
+
+const cs80 = genCandles(80, 3600000, 1.08);
+
+console.log('--- parser parity (Node ↔ PHP) ---');
+ck('parseBotYahoo parity', eq(parseBotYahoo(yahooJson(cs80)), await phpFn('tb_data_parse_yahoo', [yahooJson(cs80), null])));
+ck('parseBotYahoo returns 80 bars', (parseBotYahoo(yahooJson(cs80)) || []).length === 80);
+ck('parseBotTwelveData parity', eq(parseBotTwelveData(tdJson(cs80)), await phpFn('tb_data_parse_td', [tdJson(cs80)])));
+ck('parseBotAlphaVantage parity', eq(parseBotAlphaVantage(avJson(cs80)), await phpFn('tb_data_parse_av', [avJson(cs80), null])));
+// Yahoo ও TD একই OHLCV দেয়; AV-তে volume নেই (FX ফিডে স্বাভাবিক) তাই time+OHLC মেলাই।
+const stripVol = (cs: BotCandle[] | null) => (cs || []).map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+ck('Yahoo & TD agree fully', eq(parseBotYahoo(yahooJson(cs80)), parseBotTwelveData(tdJson(cs80))));
+ck('AV agrees on time+OHLC (no volume in FX feed)', eq(stripVol(parseBotYahoo(yahooJson(cs80))), stripVol(parseBotAlphaVantage(avJson(cs80)))));
+ck('parseBotYahoo rejects too-few bars', parseBotYahoo(yahooJson(genCandles(10, 3600000, 1.08))) === null);
+ck('parseBotTwelveData rejects garbage', parseBotTwelveData({ foo: 1 }) === null);
+ck('parseBotAlphaVantage rejects no-series', parseBotAlphaVantage({ 'Meta Data': {} }) === null);
+
+console.log('--- sanitize / aggregate / priority parity ---');
+const dirty: BotCandle[] = [
+  { time: BASE + 3600000, open: 1.1, high: 1.2, low: 1.0, close: 1.15, volume: 1 },
+  { time: BASE, open: 1.0, high: 1.1, low: 0.9, close: 1.05, volume: 1 },
+  { time: BASE, open: 1.0, high: 1.1, low: 0.9, close: 1.06, volume: 1 }, // dup time → last wins
+  { time: BASE + 7200000, open: -1, high: 1.2, low: 0.9, close: 1.1, volume: 1 }, // bad price → dropped
+  { time: BASE + 10800000, open: 1.1, high: 1.0, low: 1.2, close: 1.15, volume: 1 }, // high<low → dropped
+];
+ck('sanitizeBotCandles parity', eq(sanitizeBotCandles(dirty), await phpFn('tb_data_sanitize', [dirty])));
+ck('sanitize dedupes + sorts + drops bad', sanitizeBotCandles(dirty).length === 2 && sanitizeBotCandles(dirty)[0].time === BASE);
+// 4h-সারিবদ্ধ বেস থেকে ২৪টি ১ঘ ক্যান্ডেল → ঠিক ৬টি ঘ ক্যান্ডেল।
+const alignedBase = Math.floor(BASE / 14400000) * 14400000;
+const fine = genCandles(24, 3600000, 1.08).map((c, i) => ({ ...c, time: alignedBase + i * 3600000 }));
+ck('aggregateBot 1h→4h parity', eq(aggregateBot(fine, 14400000), await phpFn('tb_data_aggregate', [fine, 14400000])));
+ck('aggregateBot 24×1h → 6×4h', aggregateBot(fine, 14400000).length === 6);
+for (const s of ['broker', 'oanda', 'twelvedata', 'alphavantage', 'yahoo', 'unknown']) {
+  ck('botSourcePriority parity ' + s, botSourcePriority(s) === await phpFn('tb_data_priority', [s]));
+}
+ck('priority order broker<td<yahoo', botSourcePriority('broker') < botSourcePriority('twelvedata') && botSourcePriority('twelvedata') < botSourcePriority('yahoo'));
+
+console.log('--- freshness / quality parity ---');
+const nowFixed = BASE + 80 * 3600000; // last candle ~1h old relative to series end
+const qFresh = assessBotQuality(genCandles(80, 3600000, 1.08).map((c, i, a) => ({ ...c, time: nowFixed - (a.length - 1 - i) * 3600000 })), 3600000, nowFixed);
+ck('assessBotQuality FRESH parity', eq(qFresh, await phpFn('tb_data_quality', [genCandles(80, 3600000, 1.08).map((c, i, a) => ({ ...c, time: nowFixed - (a.length - 1 - i) * 3600000 })), 3600000, nowFixed])));
+ck('fresh series is FRESH', qFresh.freshness === 'FRESH');
+const staleCs = genCandles(80, 3600000, 1.08); // ends at BASE+79h, now much later
+const qStale = assessBotQuality(staleCs, 3600000, BASE + 200 * 3600000);
+ck('stale series is STALE', qStale.freshness === 'STALE');
+
+console.log('--- config from knowledge parity ---');
+const knowledge = [
+  { type: 'sources', body: JSON.stringify({ sources: ['yahoo', 'twelvedata'], cacheMinutes: 2, crossCheck: true }), enabled: true },
+  { type: 'pairs', body: JSON.stringify({ pairs: [{ symbol: 'USD/BDT', yahoo: 'USDBDT=X', pip: 0.01, digits: 2 }] }), enabled: true },
+  { type: 'strategy', body: 'ignored', enabled: true },
+];
+const cfgNode = loadDataConfig(knowledge);
+ck('loadDataConfig parity', eq(cfgNode, await phpFn('tb_data_load_config', [knowledge])));
+ck('config sources overridden', eq(cfgNode.sources, ['yahoo', 'twelvedata']) && cfgNode.cacheMinutes === 2);
+ck('config adds custom pair', !!findPair(cfgNode, 'USD/BDT') && findPair(cfgNode, 'USD/BDT')!.digits === 2);
+ck('config keeps default pairs', !!findPair(cfgNode, 'EUR/USD') && cfgNode.pairs.length === DEFAULT_PAIRS.length + 1);
+ck('cacheMinutes clamped 1-5', loadDataConfig([{ type: 'sources', body: JSON.stringify({ cacheMinutes: 99 }), enabled: true }]).cacheMinutes === 5);
+ck('invalid JSON falls back to defaults', loadDataConfig([{ type: 'sources', body: '{bad', enabled: true }]).sources.length === 3);
+
+console.log('--- cross-check parity + verdicts ---');
+const feedA: BotFeed = { source: 'twelvedata', pair: 'EUR/USD', tf: '1h', fetchedAt: nowFixed, candles: genCandles(80, 3600000, 1.08) };
+const feedB: BotFeed = { source: 'yahoo', pair: 'EUR/USD', tf: '1h', fetchedAt: nowFixed, candles: genCandles(80, 3600000, 1.08) };
+const okStatus = crossCheckBot([feedA, feedB], '1h', nowFixed, null);
+ck('crossCheck OK parity', eq(okStatus, await phpFn('tb_data_cross_check', [[feedA, feedB], '1h', nowFixed, null])));
+ck('two agreeing sources → OK', okStatus.verdict === 'OK' && okStatus.chosen === 'twelvedata');
+// divergent closes (>0.1%) → MISMATCH
+const feedBad: BotFeed = { source: 'yahoo', pair: 'EUR/USD', tf: '1h', fetchedAt: nowFixed, candles: genCandles(80, 3600000, 1.08).map(c => ({ ...c, close: c.close * 1.01, open: c.open * 1.01, high: c.high * 1.01, low: c.low * 1.01 })) };
+const mmStatus = crossCheckBot([feedA, feedBad], '1h', nowFixed, null);
+ck('divergent sources → MISMATCH', mmStatus.verdict === 'MISMATCH' && mmStatus.mismatch === true);
+ck('mismatch detail parity', eq(mmStatus, await phpFn('tb_data_cross_check', [[feedA, feedBad], '1h', nowFixed, null])));
+// Yahoo-only low TF → block; 1h → OK
+const yOnly: BotFeed = { source: 'yahoo', pair: 'EUR/USD', tf: '5m', fetchedAt: nowFixed, candles: genCandles(80, 300000, 1.08) };
+ck('Yahoo-only 5m → YAHOO_TF_BLOCK', crossCheckBot([yOnly], '5m', nowFixed, null).verdict === 'YAHOO_TF_BLOCK');
+ck('Yahoo-only 1h → OK', crossCheckBot([{ ...yOnly, tf: '1h', candles: genCandles(80, 3600000, 1.08) }], '1h', nowFixed, null).verdict === 'OK');
+// no feeds → NO_DATA (never demo)
+const noData = crossCheckBot([], '1h', nowFixed, null);
+ck('no feeds → NO_DATA', noData.verdict === 'NO_DATA' && noData.chosen === null);
+ck('NO_DATA parity', eq(noData, await phpFn('tb_data_cross_check', [[], '1h', nowFixed, null])));
+ck('NO_DATA message says no demo', noData.messagesBn.join(' ').includes('ডেমো ডেটা ব্যবহার করা হয় না'));
+// stale quality → INCOMPLETE
+const staleQ = assessBotQuality(genCandles(80, 3600000, 1.08), 3600000, BASE + 200 * 3600000);
+const incStatus = crossCheckBot([feedA], '1h', BASE + 200 * 3600000, staleQ);
+ck('stale quality → INCOMPLETE', incStatus.verdict === 'INCOMPLETE' && incStatus.incompleteDetail === 'ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়');
+
+console.log('--- NO-DEMO guarantee (orchestration with failing transport) ---');
+const failTransport: Transport = async () => ({ ok: false, status: 0, json: null, text: '' });
+clearDataCache();
+const ctxFail = await getMarketContext('EUR/USD', '1h', { knowledge: [], keyMap: {}, transport: failTransport, now: nowFixed });
+ck('unreachable sources → ok=false', ctxFail.ok === false && ctxFail.verdict === 'NO_DATA');
+ck('unreachable → zero candles (never fabricated)', ctxFail.candles.length === 0 && ctxFail.chosen === null);
+ck('unreachable summary refuses analysis', ctxFail.summaryBn.includes('ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়'));
+// unknown pair → NO_DATA, no fabrication
+const ctxUnknown = await getMarketContext('FOO/BAR', '1h', { knowledge: [], keyMap: {}, transport: failTransport, now: nowFixed });
+ck('unknown pair → NO_DATA', ctxUnknown.verdict === 'NO_DATA' && ctxUnknown.candles.length === 0);
+// fetchBotFeed never invents on failure
+ck('fetchBotFeed yahoo failure → null', (await fetchBotFeed('yahoo', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
+ck('fetchBotFeed twelvedata no key → null', (await fetchBotFeed('twelvedata', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
+
+console.log('--- working transport → real data + cache ---');
+const goodTransport: Transport = async (url) => {
+  if (url.includes('yahoo')) return { ok: true, status: 200, json: yahooJson(genCandles(80, 3600000, 1.08)), text: '' };
+  return { ok: false, status: 0, json: null, text: '' };
+};
+clearDataCache();
+const ctxGood = await getMarketContext('EUR/USD', '1h', { knowledge: [], keyMap: {}, transport: goodTransport, now: nowFixed });
+ck('working yahoo → OK with real bars', ctxGood.ok === true && ctxGood.verdict === 'OK' && ctxGood.candles.length === 80 && ctxGood.chosen === 'yahoo');
+ck('summary contains real last close', ctxGood.summaryBn.includes('সর্বশেষ close:') && ctxGood.summaryBn.includes('ব্যবহৃত সোর্স: yahoo'));
+const ctxCached = await getMarketContext('EUR/USD', '1h', { knowledge: [], keyMap: {}, transport: goodTransport, now: nowFixed + 60000 });
+ck('second call within TTL → cached', ctxCached.cached === true && ctxCached.candles.length === 80);
+const ctxForced = await getMarketContext('EUR/USD', '1h', { knowledge: [], keyMap: {}, transport: goodTransport, now: nowFixed + 60000, force: true });
+ck('force=true bypasses cache', ctxForced.cached === false);
+// buildSummary parity on the working context
+ck('buildSummary parity', eq(buildSummary('EUR/USD', '1h', DEFAULT_PAIRS[0], ctxGood.status, ctxGood.quality, ctxGood.candles), await phpFn('tb_data_build_summary', ['EUR/USD', '1h', DEFAULT_PAIRS[0], ctxGood.status, ctxGood.quality, ctxGood.candles])));
+
+console.log('--- PHP routes (admin gate, config, quote, refresh) ---');
+const handler = new PHPRequestHandler({ php, documentRoot: '/www', absoluteUrl: 'http://localhost', cookieStore: false, rewriteRules: [{ match: /^\/api\/analysis(\/.*)?$/, replacement: '/api-analysis.php' }] });
+async function req(path: string, o: { method?: string; token?: string; csrf?: string; body?: any } = {}) {
+  const headers: any = {};
+  if (o.token) headers.Authorization = 'Bearer ' + o.token;
+  if (o.csrf) headers['x-csrf-token'] = o.csrf;
+  if (o.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await handler.request({ url: path, method: (o.method || 'GET') as any, headers, body: o.body !== undefined ? JSON.stringify(o.body) : undefined });
+  let json: any = null; try { json = JSON.parse(res.text); } catch { /* */ }
+  return { status: res.httpStatusCode, json, text: res.text };
+}
+let r = await req('/api/analysis/bot/data/config');
+ck('data/config gated 401', r.status === 401);
+const login = await req('/api/analysis/auth/login', { method: 'POST', body: { password: 'Tradebd@2026' } });
+const token = login.json?.token; const csrf = login.json?.csrfToken;
+ck('login ok', !!token && !!csrf);
+r = await req('/api/analysis/bot/data/config', { token });
+ck('data/config returns sources+pairs', r.status === 200 && Array.isArray(r.json.sources) && Array.isArray(r.json.pairs) && r.json.pairs.includes('EUR/USD') && r.json.keyPresent.yahoo === true);
+ck('data/config notes no-demo', String(r.json.noteBn).includes('ডেমো নয়'));
+r = await req('/api/analysis/bot/data/quote?pair=EUR/USD&tf=1h', { token });
+ck('data/quote no-network → NO_DATA (no demo)', r.status === 200 && r.json.verdict === 'NO_DATA' && r.json.ok === false && r.json.bars === 0 && r.json.lastClose === null);
+ck('data/quote refusal message', String(r.json.messagesBn.join(' ')).includes('ডেটা অসম্পূর্ণ'));
+r = await req('/api/analysis/bot/data/quote', { token });
+ck('data/quote missing params → 400', r.status === 400);
+r = await req('/api/analysis/bot/data/refresh', { method: 'POST', token, body: {} });
+ck('data/refresh without CSRF → 403', r.status === 403);
+r = await req('/api/analysis/bot/data/refresh', { method: 'POST', token, csrf, body: {} });
+ck('data/refresh with CSRF → cleared', r.status === 200 && r.json.cleared === true);
+// chat injects market refusal when data unavailable (no fabricated numbers)
+r = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'EUR/USD now?', pair: 'EUR/USD', tf: '1h' } });
+ck('chat responds (AI may be unavailable, but no crash)', r.status === 200 && (r.json.status === 'success' || r.json.status === 'error'));
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

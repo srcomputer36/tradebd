@@ -3,7 +3,7 @@
  *  ফরেক্স বট — বিশ্লেষণ চ্যাট (ধাপ ৩)
  * ============================================================================
  *  পেয়ার + টাইমফ্রেম বেছে প্রশ্ন করুন → সার্ভার নলেজ + সিস্টেম-নিয়ম দিয়ে
- *  একটি ফ্রি AI মডেলকে পাঠায় → ৫-অংশের উত্তর। মার্কেট ডেটা ধাপ ৫-এ যুক্ত হবে।
+ *  একটি ফ্রি AI মডেলকে পাঠায় → ৫-অংশের উত্তর। ধাপ ৫: আসল মার্কেট ডেটা যুক্ত।
  *  সব AI কল সার্ভারে হয়; key ব্রাউজারে আসে না। উত্তর ইতিহাস নিচে জমা হয়।
  * ============================================================================
  */
@@ -14,10 +14,11 @@ import type { AnalysisAuth } from './useAnalysisAuth';
 interface ChatItem {
   id: string; question: string; pair: string; tf: string; answer: string;
   providerId?: string; modelId?: string; secondOpinion?: { agree: boolean; providerId: string; modelId: string } | null;
+  marketVerdict?: string; marketSource?: string | null;
   error?: string; at: number;
 }
 
-const PAIRS = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CHF', 'USD/CAD', 'NZD/USD', 'EUR/GBP', 'EUR/JPY', 'GBP/JPY'];
+const PAIRS = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CHF', 'USD/CAD', 'NZD/USD', 'EUR/GBP', 'EUR/JPY', 'GBP/JPY', 'EUR/AUD', 'EUR/CAD', 'GBP/AUD', 'AUD/JPY', 'XAU/USD', 'XAG/USD'];
 const TFS = ['5m', '15m', '1h', '4h', '1d'];
 const DISCLAIMER = 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
 
@@ -41,6 +42,7 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
         id, question: q, pair, tf, at: Date.now(),
         answer: json.status === 'success' ? json.answer : '',
         providerId: json.providerId, modelId: json.modelId, secondOpinion: json.secondOpinion,
+        marketVerdict: json.marketVerdict, marketSource: json.marketSource,
         error: json.status === 'success' ? undefined : (json.error || t('উত্তর পাওয়া যায়নি।', 'No answer.')),
       };
       setItems(prev => [item, ...prev]);
@@ -82,7 +84,7 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
           className="bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px] resize-y"
           placeholder={t('যেমন: EUR/USD ১ ঘণ্টায় আমার ব্রেকআউট নিয়ম মিলছে কি না বিশ্লেষণ করুন।', 'e.g. Analyze whether my breakout rules match on EUR/USD 1h.')} />
         <div className="flex items-center justify-between gap-2">
-          <p className="text-[9px] text-slate-500">{t('মার্কেট ডেটা ধাপ ৫-এ যুক্ত হবে; এখন নলেজ-ভিত্তিক ব্যাখ্যা।', 'Market data arrives in step 5; for now knowledge-based explanation.')}</p>
+          <p className="text-[9px] text-slate-500">{t('আসল মার্কেট ডেটা সার্ভার থেকে যাচাই হয় (ডেমো নয়)। ডেটা না এলে বিশ্লেষণ বন্ধ থাকে।', 'Real market data is verified server-side (no demo). If data is unavailable, analysis is blocked.')}</p>
           <button type="button" onClick={ask} disabled={busy || !question.trim()} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc] text-[11px] font-bold disabled:opacity-50 shrink-0">
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}{t('বিশ্লেষণ করুন', 'Analyze')}
           </button>
@@ -101,6 +103,11 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
           <div key={it.id} className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-3">
             <div className="text-[10px] text-slate-400 mb-1 flex items-center gap-1.5 flex-wrap">
               <span className="px-1.5 py-0.5 rounded bg-[#083344] border border-[#155e75] text-[#06b6d4] text-[8px] font-bold">{it.pair} · {it.tf}</span>
+              {it.marketVerdict && (
+                <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${it.marketVerdict === 'OK' ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/10 border-amber-500/40 text-amber-300'}`}>
+                  {it.marketVerdict === 'OK' ? t(`ডেটা: ${it.marketSource || 'লাইভ'}`, `Data: ${it.marketSource || 'live'}`) : t('ডেটা যাচাই হয়নি', 'Data not verified')}
+                </span>
+              )}
               <span className="text-slate-300">{it.question}</span>
             </div>
             {it.error ? (
