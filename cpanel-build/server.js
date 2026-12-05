@@ -3019,17 +3019,16 @@ function ruleBasedSuggestion(asset, snap, candles, ctx = null, tfKey = null, lea
   };
 }
 var geminiClient = null;
-var geminiInitTried = false;
-function getGeminiClient() {
-  if (!geminiInitTried) {
-    geminiInitTried = true;
-    if (process.env.GEMINI_API_KEY) {
-      try {
-        geminiClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      } catch {
-        geminiClient = null;
-      }
-    }
+var geminiClientKey = "";
+function getGeminiClient(key) {
+  if (!key) return null;
+  if (geminiClient && geminiClientKey === key) return geminiClient;
+  try {
+    geminiClient = new GoogleGenAI({ apiKey: key });
+    geminiClientKey = key;
+  } catch {
+    geminiClient = null;
+    geminiClientKey = "";
   }
   return geminiClient;
 }
@@ -3122,20 +3121,22 @@ async function openAiCompatVote(url, key, model, prompt, extraHeaders) {
 }
 function configuredAiProviders() {
   const list = [];
-  const gem = getGeminiClient();
-  if (gem) {
+  const gemKey = marketDataKey("gemini", "GEMINI_API_KEY");
+  if (gemKey) {
     const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
     list.push({ id: "gemini", model, call: async (prompt) => {
+      const gem = getGeminiClient(gemKey);
+      if (!gem) return null;
       const r = await gem.models.generateContent({ model, contents: prompt, config: { responseMimeType: "application/json", temperature: 0.2 } });
       return r?.text ?? null;
     } });
   }
-  const orKey = process.env.OPENROUTER_API_KEY;
+  const orKey = marketDataKey("openrouter", "OPENROUTER_API_KEY");
   if (orKey) {
     const model = process.env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
     list.push({ id: "openrouter", model, call: (prompt) => openAiCompatVote("https://openrouter.ai/api/v1/chat/completions", orKey, model, prompt, { "HTTP-Referer": "https://tradebd.app", "X-Title": "Tradebd" }) });
   }
-  const groqKey = process.env.GROQ_API_KEY;
+  const groqKey = marketDataKey("groq", "GROQ_API_KEY");
   if (groqKey) {
     const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
     list.push({ id: "groq", model, call: (prompt) => openAiCompatVote("https://api.groq.com/openai/v1/chat/completions", groqKey, model, prompt) });
@@ -3163,7 +3164,7 @@ function validAiVote(s, snap, fallback) {
 var CONF_ORDER = ["low", "medium", "high"];
 function aiConsensusApply(votes, fallback, okCount) {
   if (!votes.length) {
-    return { suggestion: fallback, panel: { votes: [], consensus: "NONE", applied: false, noteEn: "No free AI providers configured \u2014 deterministic rule engine only. Set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY to enable the AI panel.", noteBn: "\u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09B8\u09C7\u099F \u0995\u09B0\u09BE \u09A8\u09C7\u0987 \u2014 \u09B6\u09C1\u09A7\u09C1 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u0964 AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09A4\u09C7 GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY \u09A6\u09BF\u09A8\u0964" } };
+    return { suggestion: fallback, panel: { votes: [], consensus: "NONE", applied: false, noteEn: 'No free AI providers configured \u2014 deterministic rule engine only. Paste a free Gemini / OpenRouter / Groq key in the admin "API key" tab (or set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY) to enable the AI panel.', noteBn: '\u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09B8\u09C7\u099F \u0995\u09B0\u09BE \u09A8\u09C7\u0987 \u2014 \u09B6\u09C1\u09A7\u09C1 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u0964 AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09A4\u09C7 \u0985\u09CD\u09AF\u09BE\u09A1\u09AE\u09BF\u09A8 \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2\u09C7\u09B0 "API key" \u099F\u09CD\u09AF\u09BE\u09AC\u09C7 Gemini / OpenRouter / Groq key \u09A6\u09BF\u09A8 (\u0985\u09A5\u09AC\u09BE GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY \u09B8\u09C7\u099F \u0995\u09B0\u09C1\u09A8)\u0964' } };
   }
   const agree = votes.filter((v) => v.signal === fallback.signal);
   const against = votes.filter((v) => v.signal !== fallback.signal);

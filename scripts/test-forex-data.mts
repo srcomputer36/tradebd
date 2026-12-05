@@ -20,7 +20,7 @@ import {
   interpretDataSourceTest, testDataSource, tiingoTicker, polygonTicker, TIINGO_FREQ, POLYGON_TF, pipSizeOf,
   type BotCandle, type BotFeed, type Transport,
 } from '../server-forex-data';
-import { parseTiingo as aParseTiingo, parsePolygon as aParsePolygon, parseAlphaVantage as aParseAlphaVantage, sourcePriority, providerBudgetRemaining, providerBudgetConsume } from '../server-analysis';
+import { parseTiingo as aParseTiingo, parsePolygon as aParsePolygon, parseAlphaVantage as aParseAlphaVantage, sourcePriority, providerBudgetRemaining, providerBudgetConsume, configuredAiProviders } from '../server-analysis';
 import { loadKeyStore } from '../server-ai-providers';
 
 let pass = 0, fail = 0;
@@ -424,6 +424,20 @@ r = await req('/api/analysis/bot/ai/providers/openrouter/test', { method: 'POST'
 ck('ai provider test no-key → keyPresent false', r.status === 200 && r.json.keyPresent === false && r.json.ok === false);
 r = await req('/api/analysis/bot/ai/providers/nope/test', { method: 'POST', token, csrf });
 ck('ai provider test unknown → 404', r.status === 404);
+
+console.log('--- single key store → analysis AI panel + bot data + AI chat (integration) ---');
+delete process.env.GEMINI_API_KEY; delete process.env.OPENROUTER_API_KEY; delete process.env.GROQ_API_KEY;
+writeKeys({ gemini: 'panel-gem', openrouter: 'panel-or', groq: 'panel-groq', tiingo: 'panel-tiingo' });
+const aiIds = configuredAiProviders().map(p => p.id).sort();
+ck('analysis AI panel sees panel keys (Node)', aiIds.join(',') === 'gemini,groq,openrouter');
+const phpAi = await phpAnalysisFn('tb_ai_providers', []);
+ck('analysis AI panel ids parity', phpAi.map((p: any) => p.id).sort().join(',') === aiIds.join(','));
+ck('analysis AI panel uses panel key (PHP)', phpAi.find((p: any) => p.id === 'gemini').key === 'panel-gem');
+ck('bot data reads same store', dataKeys().tiingo === 'panel-tiingo');
+ck('AI chat store reads same key', loadKeyStore().gemini === 'panel-gem');
+writeKeys({});
+ck('analysis AI panel empty without keys (Node)', configuredAiProviders().length === 0);
+ck('analysis AI panel empty without keys (PHP)', (await phpAnalysisFn('tb_ai_providers', [])).length === 0);
 
 console.log('--- provider budgets (persisted + tiingo daily cap) ---');
 try { fs.unlinkSync('market-analysis-budgets.json'); } catch { /* fresh */ }
