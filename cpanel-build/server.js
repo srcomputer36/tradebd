@@ -795,6 +795,7 @@ var PROVIDERS_FILE = path2.resolve(__dirname2, "providers.json");
 var MODELS_FILE = path2.resolve(__dirname2, "forex-bot-models.json");
 var USAGE_FILE = path2.resolve(__dirname2, "forex-bot-ai-usage.json");
 var SETTINGS_FILE = path2.resolve(__dirname2, "forex-bot-ai-settings.json");
+var VOTES_FILE = path2.resolve(__dirname2, "forex-bot-ai-votes.json");
 var KEYS_FILE = path2.resolve(__dirname2, ".tradebd-ai-keys.php");
 var KEY_GUARD = "<?php http_response_code(403); exit('Forbidden'); ?>";
 function loadProviderConfig() {
@@ -1013,7 +1014,7 @@ function circuitUpdate(entry, failed, now) {
   }
   return e;
 }
-function rankModels(task, registry, providers, usage, now, keyMap, disabledModels) {
+function rankModels(task, registry, providers, usage, now, keyMap, disabledModels, elo = {}) {
   const pmap = new Map(providers.map((p) => [p.id, p]));
   const candidates = [];
   for (const m of registry.models) {
@@ -1036,6 +1037,7 @@ function rankModels(task, registry, providers, usage, now, keyMap, disabledModel
       if (m.tags.includes("fast")) s += 3;
       if (!m.tags.includes("big")) s += 2;
     }
+    s += voteBoost(elo, m.id);
     return s;
   };
   candidates.sort((a, b) => {
@@ -1167,7 +1169,19 @@ async function runAI(opts) {
   const now = opts.now ?? Date.now();
   const keyBool = {};
   for (const p of opts.providers) keyBool[p.id] = (opts.keyMap[p.id] || []).length > 0;
-  const ranked = rankModels(opts.task, opts.registry, opts.providers, opts.usage, now, keyBool, opts.settings.disabledModels || []);
+  const ranked = rankModels(opts.task, opts.registry, opts.providers, opts.usage, now, keyBool, opts.settings.disabledModels || [], opts.elo || {});
+  if (opts.preferModelId) {
+    const i = ranked.findIndex((x) => x.model.id === opts.preferModelId);
+    if (i > 0) {
+      const [pick] = ranked.splice(i, 1);
+      ranked.unshift(pick);
+    }
+  }
+  if (opts.onlyModelId) {
+    const one = ranked.find((x) => x.model.id === opts.onlyModelId);
+    ranked.length = 0;
+    if (one) ranked.push(one);
+  }
   const tried = [];
   if (ranked.length === 0) {
     return { ok: false, text: "", error: '\u0995\u09CB\u09A8\u09CB \u09B8\u0995\u09CD\u09B0\u09BF\u09AF\u09BC \u09AB\u09CD\u09B0\u09BF AI \u09AE\u09A1\u09C7\u09B2 \u09A8\u09C7\u0987\u0964 \u0985\u09CD\u09AF\u09BE\u09A1\u09AE\u09BF\u09A8 \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2\u09C7 key \u09AF\u09CB\u0997 \u0995\u09B0\u09C7 "\u09B8\u09AC \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8" \u099A\u09BE\u09AA\u09C1\u09A8\u0964', tried };
@@ -1383,6 +1397,63 @@ ${dataBlock}
 \u09A8\u09B2\u09C7\u099C (\u09B6\u09C1\u09A7\u09C1 \u09A4\u09A5\u09CD\u09AF, \u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6 \u09A8\u09AF\u09BC):
 ${info || "(\u0995\u09CB\u09A8\u09CB \u09A8\u09B2\u09C7\u099C \u09A8\u09C7\u0987)"}`;
   return [{ role: "system", content: system }, { role: "user", content: user }];
+}
+var ELO_START = 1e3;
+var ELO_K = 24;
+function loadVotes() {
+  try {
+    const r = JSON.parse(fs2.readFileSync(VOTES_FILE, "utf-8"));
+    return { version: 1, elo: r.elo && typeof r.elo === "object" ? r.elo : {}, wins: r.wins && typeof r.wins === "object" ? r.wins : {}, votes: typeof r.votes === "number" ? r.votes : 0, history: Array.isArray(r.history) ? r.history.slice(-200) : [] };
+  } catch {
+    return { version: 1, elo: {}, wins: {}, votes: 0, history: [] };
+  }
+}
+function saveVotes(v) {
+  try {
+    fs2.writeFileSync(VOTES_FILE, JSON.stringify(v, null, 2), "utf-8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+function eloExpected(a, b) {
+  return 1 / (1 + Math.pow(10, (b - a) / 400));
+}
+function eloUpdate(ra, rb, scoreA) {
+  const ea = eloExpected(ra, rb);
+  const na = Math.round(ra + ELO_K * (scoreA - ea));
+  const nb = Math.round(rb + ELO_K * (1 - scoreA - (1 - ea)));
+  return [na, nb];
+}
+function applyVote(store, a, b, winner, now) {
+  const ra = typeof store.elo[a] === "number" ? store.elo[a] : ELO_START;
+  const rb = typeof store.elo[b] === "number" ? store.elo[b] : ELO_START;
+  const scoreA = winner === "a" ? 1 : winner === "b" ? 0 : 0.5;
+  const [na, nb] = eloUpdate(ra, rb, scoreA);
+  const elo = { ...store.elo, [a]: na, [b]: nb };
+  const wins = { ...store.wins };
+  if (winner === "a") wins[a] = (wins[a] || 0) + 1;
+  else if (winner === "b") wins[b] = (wins[b] || 0) + 1;
+  const history2 = [...store.history, { a, b, winner, at: now }].slice(-200);
+  return { version: 1, elo, wins, votes: store.votes + 1, history: history2 };
+}
+function voteBoost(elo, modelId) {
+  const r = typeof elo[modelId] === "number" ? elo[modelId] : ELO_START;
+  return Math.max(-2, Math.min(2, Math.round((r - ELO_START) / 100)));
+}
+function pickBattlePair(ranked, preferA, preferB) {
+  if (ranked.length === 0) return [];
+  const find = (id) => id ? ranked.find((x) => x.model.id === id) : void 0;
+  const a = find(preferA) || ranked[0];
+  let b = find(preferB);
+  if (!b || b.model.id === a.model.id) b = ranked.find((x) => x.provider.id !== a.provider.id && x.model.id !== a.model.id);
+  if (!b) b = ranked.find((x) => x.model.id !== a.model.id);
+  return b ? [a, b] : [a];
+}
+function leaderboard(store, registry, limit = 20) {
+  const byId = {};
+  for (const m of registry.models) byId[m.id] = m;
+  return Object.keys(store.elo).filter((id) => byId[id] && byId[id].status === "active" && byId[id].removedAt === 0).map((id) => ({ modelId: id, providerId: byId[id].providerId, elo: store.elo[id], wins: store.wins[id] || 0 })).sort((x, y) => y.elo - x.elo || (x.modelId < y.modelId ? -1 : 1)).slice(0, limit);
 }
 
 // server-analysis.ts
@@ -5563,7 +5634,31 @@ function gatherContext() {
 function cleanStr2(v, max) {
   return String(v ?? "").trim().slice(0, max);
 }
+function makeBattleLimiter(maxPerMinute) {
+  const store = /* @__PURE__ */ new Map();
+  const t = setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of store.entries()) if (now > v.resetAt) store.delete(k);
+  }, 5 * 6e4);
+  if (typeof t.unref === "function") t.unref();
+  return (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const rec = store.get(ip);
+    if (!rec || now > rec.resetAt) {
+      store.set(ip, { count: 1, resetAt: now + 6e4 });
+      return true;
+    }
+    if (rec.count >= maxPerMinute) {
+      res.status(429).json({ status: "error", error: "\u0985\u09A8\u09C7\u0995\u0997\u09C1\u09B2\u09CB \u09A4\u09C1\u09B2\u09A8\u09BE \u0985\u09A8\u09C1\u09B0\u09CB\u09A7\u0964 \u098F\u0995 \u09AE\u09BF\u09A8\u09BF\u099F \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964" });
+      return false;
+    }
+    rec.count += 1;
+    return true;
+  };
+}
 function registerForexAiRoutes(app2) {
+  const battleLimiter = makeBattleLimiter(4);
   app2.get(`${BASE}/ai/providers`, requireAnalysisAdmin, (_req, res) => {
     const ctx = gatherContext();
     res.json({
@@ -5765,8 +5860,10 @@ function registerForexAiRoutes(app2) {
     const question = cleanStr2(req.body?.question, 2e3);
     const pair = cleanStr2(req.body?.pair, 40);
     const tf = cleanStr2(req.body?.tf, 10);
+    const modelId = cleanStr2(req.body?.modelId, 160);
     if (!question) return res.status(400).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09B6\u09CD\u09A8 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" });
     const ctx = gatherContext();
+    const votes = loadVotes();
     const knowledge = loadKnowledge();
     let marketSummary;
     let marketVerdict;
@@ -5792,6 +5889,8 @@ function registerForexAiRoutes(app2) {
       accountMap: ctx.accountMap,
       discoveredFree: ctx.discoveredFree,
       transport: fetchTransport,
+      preferModelId: modelId || void 0,
+      elo: votes.elo,
       onModelUpdate: (m) => {
         const i = ctx.registry.models.findIndex((x) => x.id === m.id);
         if (i >= 0) ctx.registry.models[i] = m;
@@ -5814,6 +5913,101 @@ function registerForexAiRoutes(app2) {
       return res.json({ status: "success", answer: "\u09AE\u09A1\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u098F\u0995\u09AE\u09A4 \u09A8\u09AF\u09BC, \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964\n\n" + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
     }
     res.json({ status: "success", answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
+  });
+  app2.post(`${BASE}/ai/battle`, requireAnalysisAdmin, async (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    if (!battleLimiter(req, res)) return;
+    const question = cleanStr2(req.body?.question, 2e3);
+    const pair = cleanStr2(req.body?.pair, 40);
+    const tf = cleanStr2(req.body?.tf, 10);
+    const modelA = cleanStr2(req.body?.modelA, 160);
+    const modelB = cleanStr2(req.body?.modelB, 160);
+    if (!question) return res.status(400).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09B6\u09CD\u09A8 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" });
+    const ctx = gatherContext();
+    const votes = loadVotes();
+    const knowledge = loadKnowledge();
+    let marketSummary;
+    let marketVerdict;
+    let marketSource = null;
+    if (pair && tf) {
+      try {
+        const mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
+        marketSummary = mctx.summaryBn;
+        marketVerdict = mctx.verdict;
+        marketSource = mctx.chosen;
+      } catch {
+      }
+    }
+    const messages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
+    const keyBool = {};
+    for (const p of ctx.providers) keyBool[p.id] = (ctx.keyMap[p.id] || []).length > 0;
+    const ranked = rankModels("analysis", ctx.registry, ctx.providers, ctx.usage, Date.now(), keyBool, ctx.settings.disabledModels || [], votes.elo);
+    const pairPick = pickBattlePair(ranked, modelA || void 0, modelB || void 0);
+    if (pairPick.length < 2) {
+      return res.json({ status: "error", error: '\u09A4\u09C1\u09B2\u09A8\u09BE\u09B0 \u099C\u09A8\u09CD\u09AF \u0995\u09AE\u09AA\u0995\u09CD\u09B7\u09C7 \u09E8\u099F\u09BF \u09B8\u0995\u09CD\u09B0\u09BF\u09AF\u09BC \u09AB\u09CD\u09B0\u09BF \u09AE\u09A1\u09C7\u09B2 \u09A6\u09B0\u0995\u09BE\u09B0 (\u09AD\u09BF\u09A8\u09CD\u09A8 \u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0)\u0964 \u0985\u09CD\u09AF\u09BE\u09A1\u09AE\u09BF\u09A8 \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2\u09C7 \u0986\u09B0\u0993 key \u09AF\u09CB\u0997 \u0995\u09B0\u09C7 "\u09B8\u09AC \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8" \u099A\u09BE\u09AA\u09C1\u09A8\u0964', disclaimer: BOT_DISCLAIMER });
+    }
+    const pname = new Map(ctx.providers.map((p) => [p.id, p.name]));
+    const runSide = async (pick) => {
+      const r = await runAI({
+        task: "analysis",
+        messages,
+        registry: ctx.registry,
+        providers: ctx.providers,
+        usage: ctx.usage,
+        settings: { ...ctx.settings, secondOpinion: false },
+        keyMap: ctx.keyMap,
+        accountMap: ctx.accountMap,
+        discoveredFree: ctx.discoveredFree,
+        transport: fetchTransport,
+        onlyModelId: pick.model.id,
+        onModelUpdate: (m) => {
+          const i = ctx.registry.models.findIndex((x) => x.id === m.id);
+          if (i >= 0) ctx.registry.models[i] = m;
+        },
+        onUsage: (u) => {
+          ctx.usage.providers = u.providers;
+          ctx.usage.models = u.models;
+        }
+      });
+      return { providerId: pick.provider.id, providerName: pname.get(pick.provider.id) || pick.provider.id, modelId: pick.model.id, ok: r.ok, answer: r.ok ? r.text : "", error: r.ok ? void 0 : r.error };
+    };
+    const a = await runSide(pairPick[0]);
+    const b = await runSide(pairPick[1]);
+    saveRegistry(ctx.registry);
+    saveUsage(ctx.usage);
+    if (a.ok) {
+      ctx.settings.lastSuccess[a.providerId] = Date.now();
+    }
+    if (b.ok) {
+      ctx.settings.lastSuccess[b.providerId] = Date.now();
+    }
+    if (a.ok || b.ok) saveSettings(ctx.settings);
+    const battleId = "battle_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    res.json({ status: "success", battleId, a, b, marketVerdict, marketSource, canVote: a.ok && b.ok, disclaimer: BOT_DISCLAIMER });
+  });
+  app2.post(`${BASE}/ai/vote`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const a = cleanStr2(req.body?.a, 160);
+    const b = cleanStr2(req.body?.b, 160);
+    const winner = cleanStr2(req.body?.winner, 4);
+    if (!a || !b || a === b) return res.status(400).json({ status: "error", error: "\u09A6\u09C1\u099F\u09BF \u09AD\u09BF\u09A8\u09CD\u09A8 \u09AE\u09A1\u09C7\u09B2 \u0986\u0987\u09A1\u09BF \u09A6\u09B0\u0995\u09BE\u09B0\u0964" });
+    if (winner !== "a" && winner !== "b" && winner !== "tie") return res.status(400).json({ status: "error", error: "winner \u0985\u09AC\u09B6\u09CD\u09AF\u0987 a, b \u09AC\u09BE tie \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" });
+    const ctx = gatherContext();
+    const byId = new Map(ctx.registry.models.map((m) => [m.id, m]));
+    const ma = byId.get(a), mb = byId.get(b);
+    if (!ma || !mb || ma.status !== "active" || mb.status !== "active" || ma.removedAt !== 0 || mb.removedAt !== 0) {
+      return res.status(400).json({ status: "error", error: "\u09AE\u09A1\u09C7\u09B2 \u09A6\u09C1\u099F\u09BF \u09B8\u0995\u09CD\u09B0\u09BF\u09AF\u09BC \u09AB\u09CD\u09B0\u09BF \u09A4\u09BE\u09B2\u09BF\u0995\u09BE\u09AF\u09BC \u09A8\u09C7\u0987\u0964" });
+    }
+    const votes = applyVote(loadVotes(), a, b, winner, Date.now());
+    saveVotes(votes);
+    res.json({ status: "success", votes: votes.votes, leaderboard: leaderboard(votes, ctx.registry), disclaimer: BOT_DISCLAIMER });
+  });
+  app2.get(`${BASE}/ai/leaderboard`, requireAnalysisAdmin, (_req, res) => {
+    const ctx = gatherContext();
+    const votes = loadVotes();
+    const pname = new Map(ctx.providers.map((p) => [p.id, p.name]));
+    const rows = leaderboard(votes, ctx.registry).map((r) => ({ ...r, providerName: pname.get(r.providerId) || r.providerId }));
+    res.json({ status: "success", totalVotes: votes.votes, leaderboard: rows });
   });
   const dailyTimer = setInterval(async () => {
     try {

@@ -15,6 +15,7 @@ import {
   effectiveProviders, loadSettings, saveSettings, loadRegistry, saveRegistry, loadUsage, saveUsage,
   getKeys, getAccount, providerStatus, runDiscovery, probeModel, runAI, buildChatMessages,
   setProviderKey, removeProviderKey,
+  loadVotes, saveVotes, applyVote, pickBattlePair, leaderboard, rankModels,
   fetchTransport, FREE_ONLY, BOT_DISCLAIMER, type Provider, type ModelEntry,
 } from './server-ai-providers';
 
@@ -39,7 +40,23 @@ function gatherContext() {
 
 function cleanStr(v: any, max: number): string { return String(v ?? '').trim().slice(0, max); }
 
+/** ব্যাটল ভারী (২টি মডেল কল) — মিনিটে সর্বোচ্চ ৪টি। */
+function makeBattleLimiter(maxPerMinute: number) {
+  const store = new Map<string, { count: number; resetAt: number }>();
+  const t = setInterval(() => { const now = Date.now(); for (const [k, v] of store.entries()) if (now > v.resetAt) store.delete(k); }, 5 * 60_000);
+  if (typeof t.unref === 'function') t.unref();
+  return (req: Request, res: Response): boolean => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const rec = store.get(ip);
+    if (!rec || now > rec.resetAt) { store.set(ip, { count: 1, resetAt: now + 60_000 }); return true; }
+    if (rec.count >= maxPerMinute) { res.status(429).json({ status: 'error', error: 'অনেকগুলো তুলনা অনুরোধ। এক মিনিট অপেক্ষা করুন।' }); return false; }
+    rec.count += 1; return true;
+  };
+}
+
 export function registerForexAiRoutes(app: Express): void {
+  const battleLimiter = makeBattleLimiter(4);
   /* ---------- প্রোভাইডার তালিকা + স্ট্যাটাস ---------- */
   app.get(`${BASE}/ai/providers`, requireAnalysisAdmin, (_req: Request, res: Response) => {
     const ctx = gatherContext();
@@ -242,8 +259,10 @@ export function registerForexAiRoutes(app: Express): void {
     const question = cleanStr(req.body?.question, 2000);
     const pair = cleanStr(req.body?.pair, 40);
     const tf = cleanStr(req.body?.tf, 10);
+    const modelId = cleanStr(req.body?.modelId, 160);
     if (!question) return res.status(400).json({ status: 'error', error: 'প্রশ্ন লিখুন।' });
     const ctx = gatherContext();
+    const votes = loadVotes();
     const knowledge = loadKnowledge();
     // ধাপ ৫: পেয়ার/টাইমফ্রেম দিলে আসল মার্কেট ডেটা এনে যাচাই করি (ডেমো নয়)।
     let marketSummary: string | undefined;
@@ -259,7 +278,7 @@ export function registerForexAiRoutes(app: Express): void {
     const result = await runAI({
       task: 'analysis', messages, registry: ctx.registry, providers: ctx.providers, usage: ctx.usage,
       settings: ctx.settings, keyMap: ctx.keyMap, accountMap: ctx.accountMap, discoveredFree: ctx.discoveredFree,
-      transport: fetchTransport,
+      transport: fetchTransport, preferModelId: modelId || undefined, elo: votes.elo,
       onModelUpdate: (m: ModelEntry) => { const i = ctx.registry.models.findIndex(x => x.id === m.id); if (i >= 0) ctx.registry.models[i] = m; },
       onUsage: (u) => { ctx.usage.providers = u.providers; ctx.usage.models = u.models; },
     });
@@ -273,6 +292,86 @@ export function registerForexAiRoutes(app: Express): void {
       return res.json({ status: 'success', answer: 'মডেলগুলো একমত নয়, এখন ট্রেড নয়।\n\n' + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
     }
     res.json({ status: 'success', answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
+  });
+
+  /* ---------- Arena: পাশাপাশি ২ মডেল তুলনা (ব্যাটল) ---------- */
+  app.post(`${BASE}/ai/battle`, requireAnalysisAdmin, async (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    if (!battleLimiter(req, res)) return;
+    const question = cleanStr(req.body?.question, 2000);
+    const pair = cleanStr(req.body?.pair, 40);
+    const tf = cleanStr(req.body?.tf, 10);
+    const modelA = cleanStr(req.body?.modelA, 160);
+    const modelB = cleanStr(req.body?.modelB, 160);
+    if (!question) return res.status(400).json({ status: 'error', error: 'প্রশ্ন লিখুন।' });
+    const ctx = gatherContext();
+    const votes = loadVotes();
+    const knowledge = loadKnowledge();
+    let marketSummary: string | undefined;
+    let marketVerdict: string | undefined;
+    let marketSource: string | null = null;
+    if (pair && tf) {
+      try {
+        const mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
+        marketSummary = mctx.summaryBn; marketVerdict = mctx.verdict; marketSource = mctx.chosen;
+      } catch { /* ডেটা না পেলে অসম্পূর্ণ বার্তা */ }
+    }
+    const messages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
+    const keyBool: Record<string, boolean> = {};
+    for (const p of ctx.providers) keyBool[p.id] = (ctx.keyMap[p.id] || []).length > 0;
+    const ranked = rankModels('analysis', ctx.registry, ctx.providers, ctx.usage, Date.now(), keyBool, ctx.settings.disabledModels || [], votes.elo);
+    const pairPick = pickBattlePair(ranked, modelA || undefined, modelB || undefined);
+    if (pairPick.length < 2) {
+      return res.json({ status: 'error', error: 'তুলনার জন্য কমপক্ষে ২টি সক্রিয় ফ্রি মডেল দরকার (ভিন্ন প্রোভাইডার)। অ্যাডমিন প্যানেলে আরও key যোগ করে "সব পরীক্ষা করুন" চাপুন।', disclaimer: BOT_DISCLAIMER });
+    }
+    const pname = new Map(ctx.providers.map(p => [p.id, p.name]));
+    const runSide = async (pick: { provider: Provider; model: ModelEntry }) => {
+      const r = await runAI({
+        task: 'analysis', messages, registry: ctx.registry, providers: ctx.providers, usage: ctx.usage,
+        settings: { ...ctx.settings, secondOpinion: false }, keyMap: ctx.keyMap, accountMap: ctx.accountMap, discoveredFree: ctx.discoveredFree,
+        transport: fetchTransport, onlyModelId: pick.model.id,
+        onModelUpdate: (m: ModelEntry) => { const i = ctx.registry.models.findIndex(x => x.id === m.id); if (i >= 0) ctx.registry.models[i] = m; },
+        onUsage: (u) => { ctx.usage.providers = u.providers; ctx.usage.models = u.models; },
+      });
+      return { providerId: pick.provider.id, providerName: pname.get(pick.provider.id) || pick.provider.id, modelId: pick.model.id, ok: r.ok, answer: r.ok ? r.text : '', error: r.ok ? undefined : r.error };
+    };
+    // ধারাবাহিক (প্রোভাইডার লিমিটের প্রতি সম্মান); দুই পাশ স্বাধীন।
+    const a = await runSide(pairPick[0]);
+    const b = await runSide(pairPick[1]);
+    saveRegistry(ctx.registry); saveUsage(ctx.usage);
+    if (a.ok) { ctx.settings.lastSuccess[a.providerId] = Date.now(); }
+    if (b.ok) { ctx.settings.lastSuccess[b.providerId] = Date.now(); }
+    if (a.ok || b.ok) saveSettings(ctx.settings);
+    const battleId = 'battle_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    res.json({ status: 'success', battleId, a, b, marketVerdict, marketSource, canVote: a.ok && b.ok, disclaimer: BOT_DISCLAIMER });
+  });
+
+  /* ---------- Arena: ভোট → Elo আপডেট ---------- */
+  app.post(`${BASE}/ai/vote`, requireAnalysisAdmin, (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const a = cleanStr(req.body?.a, 160);
+    const b = cleanStr(req.body?.b, 160);
+    const winner = cleanStr(req.body?.winner, 4);
+    if (!a || !b || a === b) return res.status(400).json({ status: 'error', error: 'দুটি ভিন্ন মডেল আইডি দরকার।' });
+    if (winner !== 'a' && winner !== 'b' && winner !== 'tie') return res.status(400).json({ status: 'error', error: 'winner অবশ্যই a, b বা tie হতে হবে।' });
+    const ctx = gatherContext();
+    const byId = new Map(ctx.registry.models.map(m => [m.id, m]));
+    const ma = byId.get(a), mb = byId.get(b);
+    if (!ma || !mb || ma.status !== 'active' || mb.status !== 'active' || ma.removedAt !== 0 || mb.removedAt !== 0) {
+      return res.status(400).json({ status: 'error', error: 'মডেল দুটি সক্রিয় ফ্রি তালিকায় নেই।' });
+    }
+    const votes = applyVote(loadVotes(), a, b, winner as 'a' | 'b' | 'tie', Date.now());
+    saveVotes(votes);
+    res.json({ status: 'success', votes: votes.votes, leaderboard: leaderboard(votes, ctx.registry), disclaimer: BOT_DISCLAIMER });
+  });
+
+  /* ---------- Arena: leaderboard ---------- */
+  app.get(`${BASE}/ai/leaderboard`, requireAnalysisAdmin, (_req: Request, res: Response) => {
+    const ctx = gatherContext();
+    const votes = loadVotes();
+    const pname = new Map(ctx.providers.map(p => [p.id, p.name]));
+    const rows = leaderboard(votes, ctx.registry).map(r => ({ ...r, providerName: pname.get(r.providerId) || r.providerId }));
+    res.json({ status: 'success', totalVotes: votes.votes, leaderboard: rows });
   });
 
   /* ---------- দৈনিক auto-discovery (প্রতি ঘণ্টায় চেক, ২৪ ঘণ্টা পরপর চলে) ---------- */

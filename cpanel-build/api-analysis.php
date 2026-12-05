@@ -1685,8 +1685,12 @@ if ($route === '/bot/chat' && $method === 'POST') {
     $question = substr(trim((string) ($body['question'] ?? '')), 0, 2000);
     $pair = substr(trim((string) ($body['pair'] ?? '')), 0, 40);
     $tf = substr(trim((string) ($body['tf'] ?? '')), 0, 10);
+    $modelId = substr(trim((string) ($body['modelId'] ?? '')), 0, 160);
     if ($question === '') tb_json_out(['status' => 'error', 'error' => 'প্রশ্ন লিখুন।'], 400);
     $ctx = tb_ai_gather();
+    $votes = tb_ai_load_votes();
+    $ctx['elo'] = $votes['elo'];
+    if ($modelId !== '') $ctx['preferModelId'] = $modelId;
     $knowledge = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
     // ধাপ ৫: পেয়ার/টাইমফ্রেম দিলে আসল মার্কেট ডেটা এনে যাচাই করি (ডেমো নয়)।
     $marketSummary = null; $marketVerdict = null; $marketSource = null;
@@ -1699,6 +1703,84 @@ if ($route === '/bot/chat' && $method === 'POST') {
     if (!$result['ok']) tb_json_out(['status' => 'error', 'error' => $result['error'], 'tried' => $result['tried'], 'disclaimer' => TB_BOT_DISCLAIMER]);
     $st = tb_ai_load_settings(); $st['lastSuccess'][$result['providerId']] = tb_now_ms(); tb_ai_save_settings($st);
     tb_json_out(['status' => 'success', 'answer' => $result['text'], 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'disclaimer' => TB_BOT_DISCLAIMER]);
+}
+
+/* ---------- Arena: পাশাপাশি ২ মডেল তুলনা (ব্যাটল) ---------- */
+if ($route === '/bot/ai/battle' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $guard = tb_guard_load($TB_GUARD_FILE);
+    if (!tb_rate_limit($guard, tb_client_ip(), 'battle', 4)) {
+        tb_store_save($TB_GUARD_FILE, $guard);
+        tb_json_out(['status' => 'error', 'error' => 'অনেকগুলো তুলনা অনুরোধ। এক মিনিট অপেক্ষা করুন।'], 429);
+    }
+    tb_store_save($TB_GUARD_FILE, $guard);
+    $body = tb_request_body();
+    $question = substr(trim((string) ($body['question'] ?? '')), 0, 2000);
+    $pair = substr(trim((string) ($body['pair'] ?? '')), 0, 40);
+    $tf = substr(trim((string) ($body['tf'] ?? '')), 0, 10);
+    $modelA = substr(trim((string) ($body['modelA'] ?? '')), 0, 160);
+    $modelB = substr(trim((string) ($body['modelB'] ?? '')), 0, 160);
+    if ($question === '') tb_json_out(['status' => 'error', 'error' => 'প্রশ্ন লিখুন।'], 400);
+    $ctx = tb_ai_gather();
+    $votes = tb_ai_load_votes();
+    $knowledge = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    $marketSummary = null; $marketVerdict = null; $marketSource = null;
+    if ($pair !== '' && $tf !== '') {
+        $mctx = tb_data_get_context($pair, $tf, $knowledge, tb_data_keys());
+        $marketSummary = $mctx['summaryBn']; $marketVerdict = $mctx['verdict']; $marketSource = $mctx['chosen'];
+    }
+    $messages = tb_ai_build_chat($knowledge, $question, $pair, $tf, $marketSummary);
+    $keyBool = [];
+    foreach ($ctx['providers'] as $p) $keyBool[$p['id']] = count($ctx['keyMap'][$p['id']]) > 0;
+    $ranked = tb_ai_rank('analysis', $ctx['registry'], $ctx['providers'], $ctx['usage'], tb_now_ms(), $keyBool, $ctx['settings']['disabledModels'], $votes['elo']);
+    $pairPick = tb_ai_pick_battle_pair($ranked, $modelA, $modelB);
+    if (count($pairPick) < 2) tb_json_out(['status' => 'error', 'error' => 'তুলনার জন্য কমপক্ষে ২টি সক্রিয় ফ্রি মডেল দরকার (ভিন্ন প্রোভাইডার)। অ্যাডমিন প্যানেলে আরও key যোগ করে "সব পরীক্ষা করুন" চাপুন।', 'disclaimer' => TB_BOT_DISCLAIMER]);
+    $pname = []; foreach ($ctx['providers'] as $p) $pname[$p['id']] = $p['name'];
+    $sides = [];
+    foreach ([$pairPick[0], $pairPick[1]] as $pick) {
+        $sideCtx = $ctx;
+        $sideCtx['settings']['secondOpinion'] = false;
+        $sideCtx['onlyModelId'] = $pick['model']['id'];
+        $r = tb_ai_run('analysis', $messages, $sideCtx);
+        $sides[] = ['providerId' => $pick['provider']['id'], 'providerName' => isset($pname[$pick['provider']['id']]) ? $pname[$pick['provider']['id']] : $pick['provider']['id'], 'modelId' => $pick['model']['id'], 'ok' => $r['ok'], 'answer' => $r['ok'] ? $r['text'] : '', 'error' => $r['ok'] ? null : $r['error']];
+    }
+    $st = tb_ai_load_settings();
+    if ($sides[0]['ok']) $st['lastSuccess'][$sides[0]['providerId']] = tb_now_ms();
+    if ($sides[1]['ok']) $st['lastSuccess'][$sides[1]['providerId']] = tb_now_ms();
+    if ($sides[0]['ok'] || $sides[1]['ok']) tb_ai_save_settings($st);
+    $battleId = 'battle_' . base_convert((string) tb_now_ms(), 10, 36) . substr(bin2hex(random_bytes(3)), 0, 6);
+    tb_json_out(['status' => 'success', 'battleId' => $battleId, 'a' => $sides[0], 'b' => $sides[1], 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'canVote' => $sides[0]['ok'] && $sides[1]['ok'], 'disclaimer' => TB_BOT_DISCLAIMER]);
+}
+
+/* ---------- Arena: ভোট → Elo আপডেট ---------- */
+if ($route === '/bot/ai/vote' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $a = substr(trim((string) ($body['a'] ?? '')), 0, 160);
+    $b = substr(trim((string) ($body['b'] ?? '')), 0, 160);
+    $winner = substr(trim((string) ($body['winner'] ?? '')), 0, 4);
+    if ($a === '' || $b === '' || $a === $b) tb_json_out(['status' => 'error', 'error' => 'দুটি ভিন্ন মডেল আইডি দরকার।'], 400);
+    if (!in_array($winner, ['a', 'b', 'tie'], true)) tb_json_out(['status' => 'error', 'error' => 'winner অবশ্যই a, b বা tie হতে হবে।'], 400);
+    $ctx = tb_ai_gather();
+    $byId = []; foreach ($ctx['registry']['models'] as $m) $byId[$m['id']] = $m;
+    if (!isset($byId[$a]) || !isset($byId[$b]) || $byId[$a]['status'] !== 'active' || $byId[$b]['status'] !== 'active' || $byId[$a]['removedAt'] != 0 || $byId[$b]['removedAt'] != 0) {
+        tb_json_out(['status' => 'error', 'error' => 'মডেল দুটি সক্রিয় ফ্রি তালিকায় নেই।'], 400);
+    }
+    $votes = tb_ai_apply_vote(tb_ai_load_votes(), $a, $b, $winner, tb_now_ms());
+    tb_ai_save_votes($votes);
+    tb_json_out(['status' => 'success', 'votes' => $votes['votes'], 'leaderboard' => tb_ai_leaderboard($votes, $ctx['registry']), 'disclaimer' => TB_BOT_DISCLAIMER]);
+}
+
+/* ---------- Arena: leaderboard ---------- */
+if ($route === '/bot/ai/leaderboard' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $ctx = tb_ai_gather();
+    $votes = tb_ai_load_votes();
+    $pname = []; foreach ($ctx['providers'] as $p) $pname[$p['id']] = $p['name'];
+    $rows = tb_ai_leaderboard($votes, $ctx['registry']);
+    foreach ($rows as &$row) $row['providerName'] = isset($pname[$row['providerId']]) ? $pname[$row['providerId']] : $row['providerId'];
+    unset($row);
+    tb_json_out(['status' => 'success', 'totalVotes' => $votes['votes'], 'leaderboard' => $rows]);
 }
 
 /* ---------- ধাপ ৫: মার্কেট ডেটা (শুধু আসল — ডেমো নয়) ---------- */

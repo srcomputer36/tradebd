@@ -16,10 +16,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bot, Sparkles, KeyRound, BookOpen, Loader2, CheckCircle2, XCircle, AlertTriangle, BarChart3,
-  Plus, Trash2, Pencil, Power, Download, Upload, ShieldCheck, ChevronDown, ChevronUp,
+  Plus, Trash2, Pencil, Power, Download, Upload, ShieldCheck, ChevronDown, ChevronUp, Swords,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
 import { AgentMode, type AgentSeed } from './AgentMode';
+import { ModelArena } from './ModelArena';
 import { useLanguage } from '../../context/LanguageContext';
 
 const DISCLAIMER = 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
@@ -377,7 +378,7 @@ export const AgentSimple: React.FC<{ auth: AnalysisAuth; renderAnalysis?: (onAsk
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const t = (bn: string, en: string) => (isBn ? bn : en);
-  const [tab, setTab] = useState<'agent' | 'analysis' | 'setup'>('agent');
+  const [tab, setTab] = useState<'agent' | 'arena' | 'analysis' | 'setup'>('agent');
   const [agentSeed, setAgentSeed] = useState<AgentSeed | null>(null);
   // ড্যাশবোর্ড থেকে "এজেন্টকে জিজ্ঞেস করুন" → এজেন্ট ট্যাবে সেই পেয়ার/টাইমফ্রেম দিয়ে শুরু।
   const handleAskAgent = useCallback((pair: string, tf: string) => { setAgentSeed({ pair, tf }); setTab('agent'); }, []);
@@ -393,6 +394,7 @@ export const AgentSimple: React.FC<{ auth: AnalysisAuth; renderAnalysis?: (onAsk
 
   const tabs: Array<[typeof tab, string, string, React.ReactNode]> = [
     ['agent', t('এজেন্ট', 'Agent'), 'Agent', <Sparkles className="w-4 h-4" key="a" />],
+    ['arena', t('মডেল আরেনা', 'Model Arena'), 'Model Arena', <Swords className="w-4 h-4" key="r" />],
     ['analysis', t('মার্কেট অ্যানালাইসিস', 'Market Analysis'), 'Market Analysis', <BarChart3 className="w-4 h-4" key="m" />],
     ['setup', t('key ও নলেজ', 'Keys & Knowledge'), 'Keys & Knowledge', <KeyRound className="w-4 h-4" key="k" />],
   ];
@@ -417,6 +419,7 @@ export const AgentSimple: React.FC<{ auth: AnalysisAuth; renderAnalysis?: (onAsk
 
       {/* এজেন্ট মোড সবসময় mounted (লুকানো) — ট্যাব বদলালে কথোপকথন/চলমান কাজ হারায় না */}
       <div className={tab === 'agent' ? '' : 'hidden'}><AgentMode auth={auth} isBn={isBn} seed={agentSeed} onSeedConsumed={() => setAgentSeed(null)} /></div>
+      <div className={tab === 'arena' ? '' : 'hidden'}><ModelArena auth={auth} isBn={isBn} /></div>
       {tab === 'analysis' && renderAnalysis?.(handleAskAgent)}
       {tab === 'setup' && (
         <>
