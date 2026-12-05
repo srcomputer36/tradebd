@@ -815,7 +815,7 @@ const PositionCalculator: React.FC<{ analysis: FullAnalysis; settings: BrokerSet
 /* Authenticated dashboard                                             */
 /* ------------------------------------------------------------------ */
 
-export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
+export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pair: string, tf: string) => void }> = ({ auth, onAskAgent }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const { authFetch } = auth; // stable callback — safe in effect deps
@@ -1320,6 +1320,16 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) =>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          {onAskAgent && selectedAsset && (
+            <button
+              type="button"
+              onClick={() => onAskAgent(selectedAsset.symbol, timeframe)}
+              className="flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-lg bg-[#a855f7]/15 border border-[#a855f7]/50 text-[#c084fc] hover:bg-[#a855f7]/25 transition"
+              title={isBn ? 'এই পেয়ার/টাইমফ্রেম দিয়ে এজেন্টকে জিজ্ঞেস করুন' : 'Ask the agent about this pair/timeframe'}
+            >
+              <Sparkles className="w-3 h-3" />{isBn ? 'এজেন্টকে জিজ্ঞেস করুন' : 'Ask agent'}
+            </button>
+          )}
           <span
             className={`flex items-center gap-1.5 text-[10px] font-bold px-2 py-1 rounded-lg border ${
               aiEnabled
@@ -2950,5 +2960,5 @@ export const AiMarketAnalysis: React.FC = () => {
     return <AnalysisLogin auth={auth} />;
   }
 
-  return <AgentSimple auth={auth} analysisPanel={<AnalysisDashboard auth={auth} />} />;
+  return <AgentSimple auth={auth} renderAnalysis={(onAskAgent) => <AnalysisDashboard auth={auth} onAskAgent={onAskAgent} />} />;
 };

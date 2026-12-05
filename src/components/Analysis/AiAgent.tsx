@@ -25,7 +25,7 @@ const assetIdOf = (pair: string) => pair.toLowerCase().replace(/\//g, '-');
 /* ------------------------------------------------------------------ */
 /*  সাজেশন কার্ড (§৮)                                                   */
 /* ------------------------------------------------------------------ */
-interface SuggestCard {
+export interface SuggestCard {
   pair: string; direction: 'BUY' | 'SELL'; tf: string; score: number;
   entry: number | null; slPrice: number | null; slPips: number | null; tp1: number | null; tp2: number | null;
   rr: number | null; lot: number | null; riskAmount: number | null;

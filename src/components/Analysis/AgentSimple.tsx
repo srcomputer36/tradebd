@@ -15,11 +15,11 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Bot, Sparkles, KeyRound, BookOpen, Loader2, CheckCircle2, AlertTriangle, BarChart3,
+  Bot, Sparkles, KeyRound, BookOpen, Loader2, CheckCircle2, XCircle, AlertTriangle, BarChart3,
   Plus, Trash2, Pencil, Power, Download, Upload, ShieldCheck, ChevronDown, ChevronUp,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
-import { AgentRunner } from './AiAgent';
+import { AgentMode, type AgentSeed } from './AgentMode';
 import { useLanguage } from '../../context/LanguageContext';
 
 const DISCLAIMER = 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
@@ -51,6 +51,8 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
   const [val, setVal] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  // key কাজ করছে কি না — প্রতি key-র টেস্ট ফল (ok + কারণ)
+  const [testResult, setTestResult] = useState<Record<string, { ok: boolean; detailBn: string; testing?: boolean }>>({});
 
   const load = useCallback(async () => {
     try {
@@ -98,6 +100,38 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
     setBusy(null);
   }, [authFetch, load, t]);
 
+  // একটি এআই প্রোভাইডারের key পরীক্ষা (আসল মডেল-তালিকা কল)
+  const testAi = useCallback(async (pid: string) => {
+    setTestResult(r => ({ ...r, [pid]: { ok: false, detailBn: t('পরীক্ষা চলছে…', 'Testing…'), testing: true } }));
+    try {
+      const r = await authFetch(`/api/analysis/bot/ai/providers/${pid}/test`, { method: 'POST', body: JSON.stringify({}) });
+      const j = await r.json();
+      setTestResult(x => ({ ...x, [pid]: { ok: !!j.ok, detailBn: j.detailBn || j.error || t('অজানা ফল', 'Unknown result') } }));
+    } catch { setTestResult(x => ({ ...x, [pid]: { ok: false, detailBn: t('পরীক্ষা করা যায়নি — সংযোগ ত্রুটি।', 'Could not test — connection error.') } })); }
+  }, [authFetch, t]);
+
+  // একটি মার্কেট-ডাটা সোর্সের key পরীক্ষা (আসল ডেটা ফেচ)
+  const testData = useCallback(async (source: string) => {
+    setTestResult(r => ({ ...r, [source]: { ok: false, detailBn: t('পরীক্ষা চলছে…', 'Testing…'), testing: true } }));
+    try {
+      const r = await authFetch(`/api/analysis/bot/data/test?source=${source}`);
+      const j = await r.json();
+      setTestResult(x => ({ ...x, [source]: { ok: !!j.ok, detailBn: j.detailBn || j.error || t('অজানা ফল', 'Unknown result') } }));
+    } catch { setTestResult(x => ({ ...x, [source]: { ok: false, detailBn: t('পরীক্ষা করা যায়নি — সংযোগ ত্রুটি।', 'Could not test — connection error.') } })); }
+  }, [authFetch, t]);
+
+  // সব key একসাথে পরীক্ষা
+  const testAll = useCallback(async () => {
+    setMsg(t('সব key পরীক্ষা করা হচ্ছে… (আসল কল, কিছুটা সময় লাগতে পারে)', 'Testing all keys… (real calls, may take a moment)'));
+    const jobs: Promise<void>[] = [];
+    for (const p of providers) if (p.keyPresent) jobs.push(testAi(p.id));
+    jobs.push(testData('yahoo'));
+    if (dataCfg?.keyPresent?.twelvedata) jobs.push(testData('twelvedata'));
+    if (dataCfg?.keyPresent?.alphavantage) jobs.push(testData('alphavantage'));
+    await Promise.all(jobs);
+    setMsg(t('সব key পরীক্ষা সম্পন্ন — নিচে ফল দেখুন।', 'All keys tested — see results below.'));
+  }, [providers, dataCfg, testAi, testData, t]);
+
   const toggleOpen = (id: string) => { setOpen(o => o === id ? null : id); setVal(''); setMsg(null); };
 
   const keyEditor = (id: string, present: boolean, source: string | undefined, onSave: () => void, onRemove: () => void) => (
@@ -116,9 +150,35 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
     { id: 'alphavantage', name: 'Alpha Vantage', hint: t('ফ্রি টিয়ার: ~২৫ কল/দিন। alphavantage.co থেকে key নিন।', 'Free tier ~25 calls/day. Get a key at alphavantage.co.') },
   ];
 
+  // একটি key-র টেস্ট ফল দেখানো (সবুজ=কাজ করছে, লাল=করছে না)
+  const testLine = (id: string) => {
+    const r = testResult[id];
+    if (!r) return null;
+    return (
+      <div className={`mt-1.5 flex items-start gap-1.5 text-[10px] rounded-lg px-2 py-1.5 border ${r.testing ? 'bg-[#0f172a] border-[#1e293b] text-slate-400' : r.ok ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200' : 'bg-rose-500/10 border-rose-500/40 text-rose-200'}`}>
+        {r.testing ? <Loader2 className="w-3 h-3 mt-0.5 shrink-0 animate-spin" /> : r.ok ? <CheckCircle2 className="w-3 h-3 mt-0.5 shrink-0" /> : <XCircle className="w-3 h-3 mt-0.5 shrink-0" />}
+        <span>{r.detailBn}</span>
+      </div>
+    );
+  };
+  const testBtn = (id: string, present: boolean, onTest: () => void) => (
+    <button type="button" onClick={onTest} disabled={!present || !!testResult[id]?.testing} className={btnGhost} title={present ? t('key কাজ করছে কি না পরীক্ষা করুন', 'Test whether the key works') : t('আগে key যুক্ত করুন', 'Connect a key first')}>
+      {testResult[id]?.testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}{t('পরীক্ষা', 'Test')}
+    </button>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       {msg && <div className="rounded-lg bg-[#0f172a] border border-[#1e293b] px-3 py-2 text-[11px] text-slate-300">{msg}</div>}
+
+      {/* সব key পরীক্ষা */}
+      <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-4 py-3 flex items-center gap-2 flex-wrap">
+        <div className="flex-1 min-w-0">
+          <h3 className="text-[12px] font-extrabold text-slate-100 flex items-center gap-1.5"><ShieldCheck className="w-4 h-4 text-[#06b6d4]" />{t('কোন key কাজ করছে না?', 'Which keys are not working?')}</h3>
+          <p className="text-[10px] text-slate-500">{t('প্রতিটি key-র পাশে "পরীক্ষা" চাপুন — আসল কল দিয়ে যাচাই হয়। সবুজ = কাজ করছে, লাল = করছে না (কারণসহ)।', 'Tap "Test" next to a key — verified with a real call. Green = working, red = not working (with reason).')}</p>
+        </div>
+        <button type="button" onClick={testAll} className={btnPrimary}><ShieldCheck className="w-3.5 h-3.5" />{t('সব পরীক্ষা করুন', 'Test all')}</button>
+      </div>
 
       {/* এআই মডেল */}
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-4 py-3.5 flex flex-col gap-2">
@@ -131,8 +191,10 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
                 <span className="text-[12px] font-bold text-slate-200 flex-1 min-w-0 truncate">{p.name}</span>
                 {p.modelCounts.active > 0 && <span className="text-[10px] text-emerald-300 font-bold">{p.modelCounts.active} {t('মডেল সক্রিয়', 'active')}</span>}
                 <KeyBadge present={p.keyPresent} source={p.keySource} isBn={isBn} />
+                {testBtn(p.id, p.keyPresent, () => testAi(p.id))}
                 <button type="button" onClick={() => toggleOpen(p.id)} className={btnGhost}>{open === p.id ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}{p.keyPresent ? t('বদলান', 'Change') : t('key দিন', 'Add key')}</button>
               </div>
+              {testLine(p.id)}
               {open === p.id && keyEditor(p.id, p.keyPresent, p.keySource, () => saveAi(p.id), () => removeAi(p.id))}
             </div>
           ))}
@@ -144,9 +206,13 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
         <h3 className="text-[13px] font-extrabold text-slate-100 flex items-center gap-2"><KeyRound className="w-4 h-4 text-[#06b6d4]" />{t('লাইভ মার্কেট ডাটা', 'Live market data')}</h3>
         <p className="text-[11px] text-slate-500">{t('Yahoo বিনা key-তে চলে। আরও নির্ভুলতার জন্য TwelveData / AlphaVantage key দিতে পারেন। শুধু আসল ডেটা — ডেমো নয়।', 'Yahoo works without a key. Add TwelveData / AlphaVantage for more accuracy. Real data only — no demo.')}</p>
         <div className="flex flex-col divide-y divide-[#1e293b]">
-          <div className="py-2.5 flex items-center gap-2 flex-wrap">
-            <span className="text-[12px] font-bold text-slate-200 flex-1">Yahoo Finance</span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/10 border-emerald-500/40 text-emerald-300">{t('key ছাড়া চলে', 'Keyless')}</span>
+          <div className="py-2.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[12px] font-bold text-slate-200 flex-1">Yahoo Finance</span>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/10 border-emerald-500/40 text-emerald-300">{t('key ছাড়া চলে', 'Keyless')}</span>
+              {testBtn('yahoo', true, () => testData('yahoo'))}
+            </div>
+            {testLine('yahoo')}
           </div>
           {dataSources.map(ds => {
             const present = !!dataCfg?.keyPresent?.[ds.id];
@@ -156,8 +222,10 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[12px] font-bold text-slate-200 flex-1">{ds.name}</span>
                   <KeyBadge present={present} source={source} isBn={isBn} />
+                  {testBtn(ds.id, present, () => testData(ds.id))}
                   <button type="button" onClick={() => toggleOpen(ds.id)} className={btnGhost}>{open === ds.id ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}{present ? t('বদলান', 'Change') : t('key দিন', 'Add key')}</button>
                 </div>
+                {testLine(ds.id)}
                 {open === ds.id && (<div className="flex flex-col gap-1"><p className="text-[10px] text-slate-500 pt-1">{ds.hint}</p>{keyEditor(ds.id, present, source, () => saveData(ds.id), () => removeData(ds.id))}</div>)}
               </div>
             );
@@ -301,11 +369,14 @@ export const KnowledgePanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = (
 /* ------------------------------------------------------------------ */
 /*  মূল শেল — ৩ ট্যাব                                                   */
 /* ------------------------------------------------------------------ */
-export const AgentSimple: React.FC<{ auth: AnalysisAuth; analysisPanel?: React.ReactNode }> = ({ auth, analysisPanel }) => {
+export const AgentSimple: React.FC<{ auth: AnalysisAuth; renderAnalysis?: (onAskAgent: (pair: string, tf: string) => void) => React.ReactNode }> = ({ auth, renderAnalysis }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const t = (bn: string, en: string) => (isBn ? bn : en);
   const [tab, setTab] = useState<'agent' | 'analysis' | 'setup'>('agent');
+  const [agentSeed, setAgentSeed] = useState<AgentSeed | null>(null);
+  // ড্যাশবোর্ড থেকে "এজেন্টকে জিজ্ঞেস করুন" → এজেন্ট ট্যাবে সেই পেয়ার/টাইমফ্রেম দিয়ে শুরু।
+  const handleAskAgent = useCallback((pair: string, tf: string) => { setAgentSeed({ pair, tf }); setTab('agent'); }, []);
 
   if (auth.status !== 'authed') {
     return (
@@ -340,9 +411,9 @@ export const AgentSimple: React.FC<{ auth: AnalysisAuth; analysisPanel?: React.R
         ))}
       </div>
 
-      {/* এজেন্ট সবসময় mounted থাকে (লুকানো) — ট্যাব বদলালে চলমান রান/রিপোর্ট হারায় না */}
-      <div className={tab === 'agent' ? '' : 'hidden'}><AgentRunner auth={auth} isBn={isBn} /></div>
-      {tab === 'analysis' && analysisPanel}
+      {/* এজেন্ট মোড সবসময় mounted (লুকানো) — ট্যাব বদলালে কথোপকথন/চলমান কাজ হারায় না */}
+      <div className={tab === 'agent' ? '' : 'hidden'}><AgentMode auth={auth} isBn={isBn} seed={agentSeed} onSeedConsumed={() => setAgentSeed(null)} /></div>
+      {tab === 'analysis' && renderAnalysis?.(handleAskAgent)}
       {tab === 'setup' && (
         <>
           <KeysPanel auth={auth} isBn={isBn} />

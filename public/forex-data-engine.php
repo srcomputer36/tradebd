@@ -428,3 +428,94 @@ function tb_data_get_context($pairSymbol, $tf, $knowledge, $keyMap, $force = fal
     tb_store_save($cacheFile, $cache);
     return $ctx;
 }
+
+/* ------------------------------------------------------------------ */
+/*  Key ডায়াগনস্টিক — একটি সোর্সের key আসলে কাজ করছে কি না            */
+/*  (server-forex-data.ts-এর interpretDataSourceTest/testDataSource মিরর) */
+/* ------------------------------------------------------------------ */
+
+// HTTP প্রোব — status + body + json ফেরত দেয় (এরর কোডেও body হারায় না)।
+function tb_data_http_probe($url, $timeoutSec, $userAgent = null) {
+    $body = false; $code = 0;
+    if (function_exists('curl_init')) {
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSec);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeoutSec);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        if ($userAgent !== null) curl_setopt($ch, CURLOPT_USERAGENT, $userAgent);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+    } else {
+        $http = ['timeout' => $timeoutSec, 'ignore_errors' => true];
+        if ($userAgent !== null) $http['header'] = 'User-Agent: ' . $userAgent . "\r\n";
+        $ctx = stream_context_create(['http' => $http]);
+        $body = @file_get_contents($url, false, $ctx);
+        if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $m)) $code = (int) $m[1];
+    }
+    $ok = ($body !== false && $code >= 200 && $code < 300);
+    $json = ($body !== false) ? json_decode($body, true) : null;
+    return ['ok' => $ok, 'status' => $code, 'json' => $json];
+}
+
+// বিশুদ্ধ ব্যাখ্যা (নেটওয়ার্ক ছাড়া) — Node↔PHP প্যারিটি এখানে পরীক্ষা হয়।
+function tb_data_test_interpret($source, $key, $ok, $status, $json) {
+    $src = strtolower((string) $source);
+    $keyPresent = ($src === 'yahoo') ? true : ($key !== '');
+    $base = ['source' => $src, 'ok' => false, 'keyPresent' => $keyPresent, 'bars' => 0, 'lastClose' => null, 'apiMessage' => null, 'detailBn' => ''];
+    if (!in_array($src, ['yahoo', 'twelvedata', 'alphavantage'], true)) { $base['detailBn'] = 'অজানা সোর্স।'; return $base; }
+    if ($src !== 'yahoo' && $key === '') { $base['detailBn'] = 'key নেই — আগে key যুক্ত করুন।'; return $base; }
+    $apiMessage = null;
+    if ($src === 'twelvedata' && is_array($json) && ((isset($json['status']) && $json['status'] === 'error') || isset($json['code']))) {
+        $apiMessage = (string) (isset($json['message']) ? $json['message'] : (isset($json['code']) ? $json['code'] : ''));
+    }
+    if ($src === 'alphavantage' && is_array($json)) {
+        if (isset($json['Error Message'])) $apiMessage = $json['Error Message'];
+        elseif (isset($json['Note'])) $apiMessage = $json['Note'];
+        elseif (isset($json['Information'])) $apiMessage = $json['Information'];
+    }
+    if ($src === 'yahoo' && is_array($json) && isset($json['chart']['error'])) {
+        $err = $json['chart']['error'];
+        $apiMessage = (string) (isset($err['description']) ? $err['description'] : (isset($err['code']) ? $err['code'] : ''));
+    }
+    $parsed = null;
+    if ($src === 'yahoo') $parsed = tb_data_parse_yahoo($json, null);
+    elseif ($src === 'twelvedata') $parsed = tb_data_parse_td($json);
+    else $parsed = tb_data_parse_av($json, null);
+    if ($parsed && count($parsed)) {
+        $last = $parsed[count($parsed) - 1]['close'];
+        $base['ok'] = true; $base['bars'] = count($parsed); $base['lastClose'] = $last;
+        $base['detailBn'] = 'কাজ করছে — ' . count($parsed) . 'টি ক্যান্ডেল, সর্বশেষ দাম ' . $last . '।';
+        return $base;
+    }
+    if ($apiMessage !== null && $apiMessage !== '') { $base['apiMessage'] = $apiMessage; $base['detailBn'] = 'API ত্রুটি: ' . $apiMessage; return $base; }
+    if (!$ok) { $base['detailBn'] = 'সার্ভার সাড়া দেনি (HTTP ' . $status . ') — key ভুল বা কোটা শেষ হতে পারে।'; return $base; }
+    $base['detailBn'] = 'ডেটা পাওয়া যায়নি — key ভুল/কোটা শেষ হতে পারে।';
+    return $base;
+}
+
+// একটি সোর্সের key দিয়ে আসল EUR/USD 1h ডেটা এনে পরীক্ষা (শুধু ডায়াগনস্টিক)।
+function tb_data_test_source($source, $key, $now) {
+    $src = strtolower((string) $source);
+    if (!in_array($src, ['yahoo', 'twelvedata', 'alphavantage'], true)) return tb_data_test_interpret($src, $key, false, 0, null);
+    if ($src !== 'yahoo' && $key === '') return tb_data_test_interpret($src, $key, false, 0, null);
+    $pairs = tb_data_default_pairs();
+    $pair = null; foreach ($pairs as $p) if ($p['symbol'] === 'EUR/USD') { $pair = $p; break; }
+    $tfs = tb_data_tf(); $map = $tfs['1h'];
+    $url = ''; $ua = null; $timeout = 10;
+    if ($src === 'yahoo') {
+        $url = 'https://query1.finance.yahoo.com/v8/finance/chart/' . rawurlencode($pair['yahoo']) . '?interval=' . $map['yahoo']['interval'] . '&range=' . $map['yahoo']['range'] . '&includePrePost=false';
+        $ua = TB_MARKET_UA; $timeout = 8;
+    } elseif ($src === 'twelvedata') {
+        $url = 'https://api.twelvedata.com/time_series?symbol=' . rawurlencode($pair['twelvedata']) . '&interval=' . $map['td'] . '&outputsize=' . TB_DATA_TARGET_BARS . '&apikey=' . rawurlencode($key);
+    } else {
+        $parts = explode('/', $pair['alphavantage']); $from = $parts[0]; $to = isset($parts[1]) ? $parts[1] : '';
+        $url = 'https://www.alphavantage.co/query?function=' . $map['avFn'] . '&from_symbol=' . $from . '&to_symbol=' . $to . '&outputsize=full&apikey=' . rawurlencode($key);
+        if (!empty($map['av'])) $url .= '&interval=' . $map['av'];
+        $timeout = 12;
+    }
+    $probe = tb_data_http_probe($url, $timeout, $ua);
+    return tb_data_test_interpret($src, $key, $probe['ok'], $probe['status'], $probe['json']);
+}
