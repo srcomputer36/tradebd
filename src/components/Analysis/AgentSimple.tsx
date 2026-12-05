@@ -2,18 +2,20 @@
  * ============================================================================
  *  Tradebd AI এজেন্ট — ক্লিন ও সিম্পল UI (নতুন)
  * ============================================================================
- *  ব্যবহারকারীর চায়া অনুযায়ী শুধু তিনটি জিনিস সামনে থাকে:
+ *  ব্যবহারকারীর চায়া অনুযায়ী সামনে তিনটি ট্যাব:
  *    ১) এজেন্ট — এক ক্লিকে মার্কেট অ্যানালাইসিস (ডেটা→বিশ্লেষণ→নিউজ→সাজেশন→AI)
- *    ২) API key — এআই মডেল ও লাইভ মার্কেট ডাটা-র key সংযোগ
- *    ৩) নলেজ — বটকে শেখানোর তথ্য যোগ/সম্পাদনা + ব্যাকআপ
- *  বাকি সব (মডেল রেজিস্ট্রি, জার্নাল, বাল্ক ইম্পোর্ট, অ্যাডভান্সড চার্ট, আলাদা
- *  চ্যাট/ডেটা টেস্টার) ব্যাকএন্ডে থাকে — এজেন্ট নিজেই সেগুলো ব্যবহার করে।
+ *    ২) মার্কেট অ্যানালাইসিস — আগের পূর্ণ ড্যাশবোর্ড (চার্ট/ইন্ডিকেটর/স্ক্যান/
+ *       MTF/ফিবোনাচি/ব্যাকটেস্ট) — AnalysisDashboard, প্রপ হিসেবে আসে
+ *    ৩) key ও নলেজ — এআই মডেল + লাইভ মার্কেট ডাটা-র key সংযোগ এবং নলেজ
+ *       যোগ/সম্পাদনা + ব্যাকআপ — এক ট্যাবে একসাথে
+ *  বাকি সব (মডেল রেজিস্ট্রি, জার্নাল, বাল্ক ইম্পোর্ট, আলাদা চ্যাট/ডেটা টেস্টার)
+ *  ব্যাকএন্ডে থাকে — এজেন্ট নিজেই সেগুলো ব্যবহার করে।
  *  key কখনো ব্রাউজারে ফেরত আসে না; শুধু "আছে/নেই" স্ট্যাটাস দেখানো হয়।
  * ============================================================================
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Bot, Sparkles, KeyRound, BookOpen, Loader2, CheckCircle2, AlertTriangle,
+  Bot, Sparkles, KeyRound, BookOpen, Loader2, CheckCircle2, AlertTriangle, BarChart3,
   Plus, Trash2, Pencil, Power, Download, Upload, ShieldCheck, ChevronDown, ChevronUp,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
@@ -297,11 +299,11 @@ export const KnowledgePanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = (
 /* ------------------------------------------------------------------ */
 /*  মূল শেল — ৩ ট্যাব                                                   */
 /* ------------------------------------------------------------------ */
-export const AgentSimple: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
+export const AgentSimple: React.FC<{ auth: AnalysisAuth; analysisPanel?: React.ReactNode }> = ({ auth, analysisPanel }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const t = (bn: string, en: string) => (isBn ? bn : en);
-  const [tab, setTab] = useState<'agent' | 'keys' | 'knowledge'>('agent');
+  const [tab, setTab] = useState<'agent' | 'analysis' | 'setup'>('agent');
 
   if (auth.status !== 'authed') {
     return (
@@ -314,8 +316,8 @@ export const AgentSimple: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
 
   const tabs: Array<[typeof tab, string, string, React.ReactNode]> = [
     ['agent', t('এজেন্ট', 'Agent'), 'Agent', <Sparkles className="w-4 h-4" key="a" />],
-    ['keys', t('API key', 'API keys'), 'API keys', <KeyRound className="w-4 h-4" key="k" />],
-    ['knowledge', t('নলেজ', 'Knowledge'), 'Knowledge', <BookOpen className="w-4 h-4" key="n" />],
+    ['analysis', t('মার্কেট অ্যানালাইসিস', 'Market Analysis'), 'Market Analysis', <BarChart3 className="w-4 h-4" key="m" />],
+    ['setup', t('key ও নলেজ', 'Keys & Knowledge'), 'Keys & Knowledge', <KeyRound className="w-4 h-4" key="k" />],
   ];
 
   return (
@@ -330,15 +332,20 @@ export const AgentSimple: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       </div>
 
       {/* ট্যাব */}
-      <div className="flex gap-1.5 rounded-xl bg-[#0a0f1e] border border-[#1e293b] p-1.5">
+      <div className="flex flex-wrap gap-1.5 rounded-xl bg-[#0a0f1e] border border-[#1e293b] p-1.5">
         {tabs.map(([key, label, , icon]) => (
-          <button key={key} type="button" onClick={() => setTab(key)} className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[12px] font-bold transition ${tab === key ? 'bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc]' : 'text-slate-400 border border-transparent hover:text-slate-200'}`}>{icon}{label}</button>
+          <button key={key} type="button" onClick={() => setTab(key)} className={`flex-1 min-w-[120px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[12px] font-bold transition ${tab === key ? 'bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc]' : 'text-slate-400 border border-transparent hover:text-slate-200'}`}>{icon}{label}</button>
         ))}
       </div>
 
       {tab === 'agent' && <AgentRunner auth={auth} isBn={isBn} />}
-      {tab === 'keys' && <KeysPanel auth={auth} isBn={isBn} />}
-      {tab === 'knowledge' && <KnowledgePanel auth={auth} isBn={isBn} />}
+      {tab === 'analysis' && analysisPanel}
+      {tab === 'setup' && (
+        <>
+          <KeysPanel auth={auth} isBn={isBn} />
+          <KnowledgePanel auth={auth} isBn={isBn} />
+        </>
+      )}
 
       <p className="text-[10px] text-slate-600 italic text-center">{DISCLAIMER}</p>
     </div>
