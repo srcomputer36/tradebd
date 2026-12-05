@@ -10,7 +10,7 @@ import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import {
   filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
-  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY, providerStatus,
+  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY, providerStatus, probeModel,
   setProviderKey, removeProviderKey, getKeys, keySource,
   eloExpected, eloUpdate, applyVote, voteBoost, pickBattlePair, leaderboard, loadVotes, saveVotes,
   ELO_START, ELO_K,
@@ -351,6 +351,49 @@ const gqNode = await discoverProvider(gqP, gqN.t, 'GROQKEY', '');
 const gqPhp = await phpDiscover(gqP, 'GROQKEY', '', gqList);
 ck('groq discovery parity', eq(gqNode, gqPhp.result));
 ck('groq Bearer header + approved model', gqN.cap.headers.Authorization === 'Bearer GROQKEY' && eq(gqNode.map(m => m.modelId), ['llama-3.3-70b-versatile']));
+
+/* ---------------- NVIDIA Nemotron: modelParams + timeout + discovery ---------------- */
+console.log('--- NVIDIA Nemotron (modelParams / timeout / discovery) ---');
+const NEMO = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+const nvP: Provider = { ...baseDecl, id: 'nvidia', adapter: 'openai', baseUrl: 'https://integrate.api.nvidia.com/v1', keyEnv: 'NVIDIA_API_KEY', modelsEndpoint: '/models', approvedFreeModels: ['meta/llama-3.3-70b-instruct', NEMO],
+  modelParams: { [NEMO]: { temperature: 1, top_p: 0.95, max_tokens: 16384, seed: 42, chat_template_kwargs: { enable_thinking: true }, timeoutMs: 120000 } } };
+// isFreeModel: approved nemotron is free; unapproved is not
+ck('nemotron isFreeModel approved', isFreeModel(nvP, NEMO, []) === true);
+ck('nemotron unapproved model not free', isFreeModel(nvP, 'nvidia/some-paid', []) === false);
+// deriveTags: 120b -> big (parity)
+ck('deriveTags 120b -> big (Node)', deriveTags({ id: NEMO }).includes('big'));
+ck('deriveTags 120b big parity', eq(deriveTags({ id: NEMO }), await phpFn('tb_ai_derive_tags', [{ id: NEMO }])));
+// Node adapter: modelParams merged into body, timeoutMs stripped + passed to transport
+let nvBody: any = null; let nvTimeout: any = null;
+const nvMock: Transport = async (_url, opts) => { nvBody = JSON.parse(opts.body || '{}'); nvTimeout = opts.timeoutMs; return { ok: true, status: 200, json: { choices: [{ message: { content: 'OK' } }] }, text: '' }; };
+const nvProbe = await probeModel(nvP, NEMO, 'nvkey-test', '', nvMock);
+ck('nemotron probe ok', nvProbe.ok === true);
+ck('nemotron body has enable_thinking', nvBody?.chat_template_kwargs?.enable_thinking === true, JSON.stringify(nvBody));
+ck('nemotron body max_tokens=16384 top_p=0.95 seed=42 temp=1', nvBody?.max_tokens === 16384 && nvBody?.top_p === 0.95 && nvBody?.seed === 42 && nvBody?.temperature === 1, JSON.stringify(nvBody));
+ck('nemotron timeoutMs stripped from body', !('timeoutMs' in (nvBody || {})), JSON.stringify(nvBody));
+ck('nemotron timeoutMs=120000 passed to transport', nvTimeout === 120000, String(nvTimeout));
+ck('nemotron body model id correct', nvBody?.model === NEMO);
+// PHP adapter parity: capture body + timeout via mock tb_ai_http
+const nvArgs = JSON.stringify([nvP, 'nvkey-test', NEMO, [{ role: 'user', content: 'Reply with the single word OK.' }], '']).replace(/'/g, "\\'");
+const nvCode = `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);
+  if(!function_exists('tb_ai_http')){ function tb_ai_http($u,$m,$h,$b,$t=null){ $GLOBALS['cap']=['body'=>json_decode($b,true),'timeout'=>$t,'url'=>$u]; return ['ok'=>true,'status'=>200,'json'=>['choices'=>[['message'=>['content'=>'OK']]]],'text'=>'']; } }
+  require_once '/www/analysis-engine.php'; require_once '/www/ai-providers-engine.php';
+  $a=json_decode('${nvArgs}',true); $txt=tb_ai_call_adapter(...$a);
+  echo json_encode(['txt'=>$txt,'cap'=>$GLOBALS['cap']],JSON_UNESCAPED_UNICODE);`;
+const nvPhp = JSON.parse((await phpD.run({ code: nvCode })).text);
+ck('nemotron PHP adapter returns OK', nvPhp.txt === 'OK', JSON.stringify(nvPhp).slice(0, 120));
+ck('nemotron PHP body parity with Node', eq(nvPhp.cap.body, nvBody), JSON.stringify({ php: nvPhp.cap.body, node: nvBody }));
+ck('nemotron PHP timeout=120000 parity', nvPhp.cap.timeout === 120000, String(nvPhp.cap.timeout));
+ck('nemotron PHP url correct', nvPhp.cap.url === 'https://integrate.api.nvidia.com/v1/chat/completions', nvPhp.cap.url);
+// discovery: nemotron discovered with big + reasoning tags (enable_thinking)
+const nvList = { data: [{ id: 'meta/llama-3.3-70b-instruct' }, { id: NEMO }] };
+const nvN = capDiscover(nvList);
+const nvNode = await discoverProvider(nvP, nvN.t, 'nvkey-test', '');
+const nvPhpD = await phpDiscover(nvP, 'nvkey-test', '', nvList);
+ck('nemotron discovery parity', eq(nvNode, nvPhpD.result), JSON.stringify({ n: nvNode, p: nvPhpD.result }));
+const nemoNode = nvNode.find(m => m.modelId === NEMO);
+ck('nemotron discovered free', !!nemoNode && nemoNode.free === true);
+ck('nemotron tags big + reasoning', !!nemoNode && nemoNode.tags.includes('big') && nemoNode.tags.includes('reasoning'), JSON.stringify(nemoNode?.tags));
 
 /* ---------------- admin key store (Node) ---------------- */
 console.log('--- admin key store (Node) ---');

@@ -34,7 +34,7 @@ function tb_ai_derive_tags($meta) {
     $id = strtolower((string) (isset($meta['id']) ? $meta['id'] : (isset($meta['name']) ? $meta['name'] : '')));
     $ctx = (float) (isset($meta['context_length']) ? $meta['context_length'] : (isset($meta['contextLength']) ? $meta['contextLength'] : 0));
     $tags = [];
-    if (preg_match('/(70b|72b|405b|65b|34b|large)/', $id) || $ctx >= 32000) $tags[] = 'big';
+    if (preg_match('/(70b|72b|405b|65b|34b|[0-9]{3}b|large)/', $id) || $ctx >= 32000) $tags[] = 'big';
     if (preg_match('/(r1|reason|qwq|think|o1|o3|deepseek-r)/', $id)) $tags[] = 'reasoning';
     if (preg_match('/(flash|mini|small|8b|7b|3b|1b|instant|lite)/', $id)) $tags[] = 'fast';
     if ($ctx >= 100000) $tags[] = 'large-context';
@@ -230,11 +230,12 @@ function tb_ai_gather() {
 /* ------------------------------------------------------------------ */
 // টেস্টে মক করা যায় বলে function_exists গার্ড (প্রোডাকশনে একবারই সংজ্ঞা হয়)।
 if (!function_exists('tb_ai_http')) {
-function tb_ai_http($url, $method, $headers, $body) {
+function tb_ai_http($url, $method, $headers, $body, $timeoutMs = null) {
     $ch = curl_init($url);
     $hh = [];
     foreach ($headers as $k => $v) $hh[] = "$k: $v";
-    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => $hh, CURLOPT_SSL_VERIFYPEER => true]);
+    $timeoutSec = ($timeoutMs !== null && $timeoutMs > 0) ? (int) ceil($timeoutMs / 1000) : 30;
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => $timeoutSec, CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => $hh, CURLOPT_SSL_VERIFYPEER => true]);
     if ($body !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
     $text = curl_exec($ch);
     $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -247,7 +248,12 @@ function tb_ai_http($url, $method, $headers, $body) {
 function tb_ai_call_adapter($p, $key, $modelId, $messages, $account) {
     if ($p['adapter'] === 'openai') {
         $h = array_merge(['Content-Type' => 'application/json', 'Authorization' => 'Bearer ' . $key], isset($p['extraHeaders']) ? $p['extraHeaders'] : []);
-        $r = tb_ai_http($p['baseUrl'] . '/chat/completions', 'POST', $h, json_encode(['model' => $modelId, 'temperature' => 0.2, 'messages' => $messages]));
+        // per-model অতিরিক্ত প্যারামিটার (NVIDIA Nemotron: enable_thinking, max_tokens ইত্যাদি)।
+        $mp = (isset($p['modelParams'][$modelId]) && is_array($p['modelParams'][$modelId])) ? $p['modelParams'][$modelId] : [];
+        $timeoutMs = (isset($mp['timeoutMs']) && is_numeric($mp['timeoutMs'])) ? $mp['timeoutMs'] : null;
+        unset($mp['timeoutMs']); // body-তে যায় না — শুধু transport timeout
+        $bodyArr = array_merge(['model' => $modelId, 'temperature' => 0.2, 'messages' => $messages], $mp);
+        $r = tb_ai_http($p['baseUrl'] . '/chat/completions', 'POST', $h, json_encode($bodyArr), $timeoutMs);
         if (!$r['ok']) throw new Exception('HTTP_' . $r['status']);
         $c = isset($r['json']['choices'][0]['message']['content']) ? $r['json']['choices'][0]['message']['content'] : null;
         if (!is_string($c) || $c === '') throw new Exception('BAD_FORMAT');
@@ -327,7 +333,11 @@ function tb_ai_discover_provider($p, $key, $account) {
         $meta = [];
         foreach ($list as $m) { if ($normId($m) === $id) { $meta = $m; break; } }
         $meta['id'] = $id; // normalized ID থেকে ট্যাগ
-        $out[] = ['modelId' => $id, 'name' => $id, 'tags' => tb_ai_derive_tags($meta), 'free' => true];
+        $tags = tb_ai_derive_tags($meta);
+        // কনফিগে thinking চালু থাকলে reasoning ট্যাগ (বিশ্লেষণ র‍্যাঙ্কিংয়ে এগিয়ে)।
+        $mp = (isset($p['modelParams'][$id]) && is_array($p['modelParams'][$id])) ? $p['modelParams'][$id] : [];
+        if (!empty($mp['chat_template_kwargs']['enable_thinking']) && !in_array('reasoning', $tags, true)) $tags[] = 'reasoning';
+        $out[] = ['modelId' => $id, 'name' => $id, 'tags' => $tags, 'free' => true];
     }
     return $out;
 }
