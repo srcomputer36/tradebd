@@ -68,8 +68,7 @@ import {
   DEFAULT_SPEC_SETTINGS,
 } from './types';
 import { SpecReportPanel, SpecSettingsControls } from './SpecCompliance';
-import { ForexBot } from './ForexBot';
-import { AiAgent } from './AiAgent';
+import { AgentSimple } from './AgentSimple';
 
 const AUTO_SCAN_SECONDS = 300; // 5 minutes
 const REFRESH_COOLDOWN_SECONDS = 30;
@@ -2951,5 +2950,5 @@ export const AiMarketAnalysis: React.FC = () => {
     return <AnalysisLogin auth={auth} />;
   }
 
-  return <AiAgent auth={auth} AdvancedView={AnalysisDashboard} />;
+  return <AgentSimple auth={auth} />;
 };

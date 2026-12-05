@@ -16,7 +16,7 @@ import { buildKnowledgeExport, mergeKnowledgeImport } from '../server-forex-bot'
 import {
   parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, sanitizeBotCandles, aggregateBot,
   botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary,
-  getMarketContext, clearDataCache, fetchBotFeed, DEFAULT_PAIRS, BOT_TF,
+  getMarketContext, clearDataCache, fetchBotFeed, dataKeys, dataKeySources, DEFAULT_PAIRS, BOT_TF,
   type BotCandle, type BotFeed, type Transport,
 } from '../server-forex-data';
 
@@ -232,6 +232,39 @@ r = await req('/api/analysis/bot/knowledge/import', { method: 'POST', token, bod
 ck('knowledge/import without CSRF → 403', r.status === 403);
 r = await req('/api/analysis/bot/knowledge/import', { method: 'POST', token, csrf, body: { entries: [{ type: 'article', title: 'Backup test', body: 'hello' }], mode: 'merge' } });
 ck('knowledge/import with CSRF → imported', r.status === 200 && r.json.imported === 1);
+
+/* ---------------- মার্কেট-ডাটা প্যানেল key (Node↔PHP প্যারিটি + রুট) ---------------- */
+console.log('--- market-data panel keys ---');
+const KEYF = '.tradebd-ai-keys.php';
+const KGUARD = "<?php http_response_code(403); exit('Forbidden'); ?>";
+const writeKeys = (keys: Record<string, string>) => { const c = KGUARD + '\n' + JSON.stringify({ version: 1, keys }); fs.writeFileSync(KEYF, c); php.writeFile('/www/' + KEYF, c); };
+const phpKeys = async (fn: string) => {
+  const r = await php.run({ code: `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);require_once '/www/analysis-engine.php';require_once '/www/ai-providers-engine.php';require_once '/www/forex-data-engine.php';echo json_encode(${fn}(),JSON_UNESCAPED_UNICODE);` });
+  return JSON.parse(r.text);
+};
+process.env.TWELVE_DATA_API_KEY = 'env-td-key';
+writeKeys({ twelvedata: 'panel-td-1,panel-td-2' });
+ck('dataKeys panel-first parity', eq(dataKeys(), await phpKeys('tb_data_keys')));
+ck('dataKeys panel overrides env + first of multi', dataKeys().twelvedata === 'panel-td-1');
+ck('dataKeySources parity', eq(dataKeySources(), await phpKeys('tb_data_key_sources')));
+ck('dataKeySources panel/none', dataKeySources().twelvedata === 'panel' && dataKeySources().alphavantage === 'none');
+writeKeys({});
+ck('dataKeys env fallback value (Node)', dataKeys().twelvedata === 'env-td-key');
+const phpEmpty = await phpKeys('tb_data_keys');
+ck('dataKeys no-panel no-env → empty (PHP)', phpEmpty.twelvedata === '' && phpEmpty.alphavantage === '');
+delete process.env.TWELVE_DATA_API_KEY;
+try { fs.unlinkSync(KEYF); } catch { /* cleanup */ }
+// PHP রুট: key সংযোগ/মুছে ফেলা (অ্যাডমিন+CSRF)
+r = await req('/api/analysis/bot/data/keys', { method: 'POST', token, body: { source: 'twelvedata', key: 'x' } });
+ck('data/keys without CSRF → 403', r.status === 403);
+r = await req('/api/analysis/bot/data/keys', { method: 'POST', token, csrf, body: { source: 'bad', key: 'x' } });
+ck('data/keys bad source → 400', r.status === 400);
+r = await req('/api/analysis/bot/data/keys', { method: 'POST', token, csrf, body: { source: 'twelvedata', key: 'td-test-key' } });
+ck('data/keys saves panel key', r.status === 200 && r.json.keyPresent === true && r.json.keySource === 'panel');
+r = await req('/api/analysis/bot/data/config', { token });
+ck('data/config shows panel keySource', r.status === 200 && r.json.keySource?.twelvedata === 'panel');
+r = await req('/api/analysis/bot/data/keys/remove', { method: 'POST', token, csrf, body: { source: 'twelvedata' } });
+ck('data/keys/remove clears panel key', r.status === 200 && r.json.keyPresent === false);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

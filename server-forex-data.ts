@@ -18,7 +18,7 @@
 import type { Express, Request, Response } from 'express';
 import { requireAnalysisAdmin, requireAnalysisCsrf } from './server-analysis-auth';
 import { loadKnowledge } from './server-forex-bot';
-import { fetchTransport, type Transport } from './server-ai-providers';
+import { fetchTransport, loadKeyStore, saveKeyStore, type Transport } from './server-ai-providers';
 export type { Transport } from './server-ai-providers';
 
 /* ------------------------------------------------------------------ */
@@ -532,10 +532,23 @@ export function buildSummary(pair: string, tf: string, pairCfg: BotPair | null, 
 /* ------------------------------------------------------------------ */
 
 export function dataKeys(): Record<string, string> {
-  // key শুধু .env থেকে (সার্ভার-দিক)। ব্রাউজারে কখনো যায় না।
-  const td = (process.env.TWELVE_DATA_API_KEY || '').split(',').map(s => s.trim()).filter(Boolean)[0] || '';
-  const av = (process.env.ALPHA_VANTAGE_API_KEY || '').split(',').map(s => s.trim()).filter(Boolean)[0] || '';
-  return { twelvedata: td, alphavantage: av };
+  // key আগে অ্যাডমিন প্যানেলের সুরক্ষিত স্টোর থেকে, না থাকলে .env (সার্ভার-দিক)।
+  // ব্রাউজারে কখনো যায় না — শুধু keyPresent/keySource স্ট্যাটাস দেখানো হয়।
+  const store = loadKeyStore();
+  const pick = (id: string, envName: string): string => {
+    const panel = String(store[id] || '').trim();
+    const raw = panel || (process.env[envName] || '');
+    return raw.split(',').map(x => x.trim()).filter(Boolean)[0] || '';
+  };
+  return { twelvedata: pick('twelvedata', 'TWELVE_DATA_API_KEY'), alphavantage: pick('alphavantage', 'ALPHA_VANTAGE_API_KEY') };
+}
+
+/** key-র উৎস (UI স্ট্যাটাসের জন্য; key নিজে কখনো ফেরত যায় না)। */
+export function dataKeySources(): Record<string, 'panel' | 'env' | 'none'> {
+  const store = loadKeyStore();
+  const one = (id: string, envName: string): 'panel' | 'env' | 'none' =>
+    String(store[id] || '').trim() ? 'panel' : (process.env[envName] || '').trim() ? 'env' : 'none';
+  return { twelvedata: one('twelvedata', 'TWELVE_DATA_API_KEY'), alphavantage: one('alphavantage', 'ALPHA_VANTAGE_API_KEY') };
 }
 
 export function registerForexDataRoutes(app: Express): void {
@@ -553,8 +566,38 @@ export function registerForexDataRoutes(app: Express): void {
       pairs: config.pairs.map(p => p.symbol),
       timeframes: Object.keys(BOT_TF),
       keyPresent: { twelvedata: !!keys.twelvedata, alphavantage: !!keys.alphavantage, yahoo: true },
+      keySource: { ...dataKeySources(), yahoo: 'none' as const },
       noteBn: 'সোর্স/পেয়ার বাাতে নলেজ প্যানেলে sources/pairs ধরনের JSON এন্ট্রি যোগ করুন। শুধু আসল ডেটা ব্যবহার হয় — ডেমো নয়।',
     });
+  });
+
+  // প্যানেল থেকে মার্কেট-ডাটা key সংযোগ (AI key-র মতোই সুরক্ষিত স্টোরে)।
+  app.post(`${BASE}/data/keys`, requireAnalysisAdmin, (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const source = String(req.body?.source || '').trim().toLowerCase();
+    if (source !== 'twelvedata' && source !== 'alphavantage') {
+      return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন (twelvedata / alphavantage)।' });
+    }
+    const key = String(req.body?.key ?? '').trim().slice(0, 500);
+    if (!key || /\s/.test(key.replace(/,/g, ''))) return res.status(400).json({ status: 'error', error: 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।' });
+    const store = loadKeyStore();
+    store[source] = key;
+    if (!saveKeyStore(store)) return res.status(500).json({ status: 'error', error: 'key সংরক্ষণ ব্যর্থ হয়েছে।' });
+    clearDataCache(); // নতুন key-তে পরের কল থেকে নতুন সোর্স ব্যবহার হয়
+    res.json({ status: 'success', source, keyPresent: true, keySource: 'panel' });
+  });
+
+  // মার্কেট-ডাটা key মুছে ফেলা (প্যানেলেরটাই; .env অক্ষত)।
+  app.post(`${BASE}/data/keys/remove`, requireAnalysisAdmin, (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const source = String(req.body?.source || '').trim().toLowerCase();
+    if (source !== 'twelvedata' && source !== 'alphavantage') return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন।' });
+    const store = loadKeyStore();
+    delete store[source];
+    if (!saveKeyStore(store)) return res.status(500).json({ status: 'error', error: 'মুছে ফেলা ব্যর্থ হয়েছে।' });
+    clearDataCache();
+    const keys = dataKeys();
+    res.json({ status: 'success', source, keyPresent: !!(keys as any)[source], keySource: dataKeySources()[source] });
   });
 
   // একটি পেয়ার/টাইমফ্রেমের আসল মার্কেট ডেটা + যাচাই ফল।

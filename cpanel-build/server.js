@@ -5084,9 +5084,18 @@ function buildSummary(pair, tf, pairCfg, status, quality, candles) {
   ].filter(Boolean).join("\n");
 }
 function dataKeys() {
-  const td = (process.env.TWELVE_DATA_API_KEY || "").split(",").map((s) => s.trim()).filter(Boolean)[0] || "";
-  const av = (process.env.ALPHA_VANTAGE_API_KEY || "").split(",").map((s) => s.trim()).filter(Boolean)[0] || "";
-  return { twelvedata: td, alphavantage: av };
+  const store = loadKeyStore();
+  const pick = (id, envName) => {
+    const panel = String(store[id] || "").trim();
+    const raw = panel || (process.env[envName] || "");
+    return raw.split(",").map((x) => x.trim()).filter(Boolean)[0] || "";
+  };
+  return { twelvedata: pick("twelvedata", "TWELVE_DATA_API_KEY"), alphavantage: pick("alphavantage", "ALPHA_VANTAGE_API_KEY") };
+}
+function dataKeySources() {
+  const store = loadKeyStore();
+  const one = (id, envName) => String(store[id] || "").trim() ? "panel" : (process.env[envName] || "").trim() ? "env" : "none";
+  return { twelvedata: one("twelvedata", "TWELVE_DATA_API_KEY"), alphavantage: one("alphavantage", "ALPHA_VANTAGE_API_KEY") };
 }
 function registerForexDataRoutes(app2) {
   const BASE2 = "/api/analysis/bot";
@@ -5101,8 +5110,34 @@ function registerForexDataRoutes(app2) {
       pairs: config.pairs.map((p) => p.symbol),
       timeframes: Object.keys(BOT_TF),
       keyPresent: { twelvedata: !!keys.twelvedata, alphavantage: !!keys.alphavantage, yahoo: true },
+      keySource: { ...dataKeySources(), yahoo: "none" },
       noteBn: "\u09B8\u09CB\u09B0\u09CD\u09B8/\u09AA\u09C7\u09DF\u09BE\u09B0 \u09AC\u09BE\u09BE\u09A4\u09C7 \u09A8\u09B2\u09C7\u099C \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2\u09C7 sources/pairs \u09A7\u09B0\u09A8\u09C7\u09B0 JSON \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AF\u09CB\u0997 \u0995\u09B0\u09C1\u09A8\u0964 \u09B6\u09C1\u09A7\u09C1 \u0986\u09B8\u09B2 \u09A1\u09C7\u099F\u09BE \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u09B9\u09AF\u09BC \u2014 \u09A1\u09C7\u09AE\u09CB \u09A8\u09AF\u09BC\u0964"
     });
+  });
+  app2.post(`${BASE2}/data/keys`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const source = String(req.body?.source || "").trim().toLowerCase();
+    if (source !== "twelvedata" && source !== "alphavantage") {
+      return res.status(400).json({ status: "error", error: "\u09B8\u09CB\u09B0\u09CD\u09B8 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C1\u09A8 (twelvedata / alphavantage)\u0964" });
+    }
+    const key = String(req.body?.key ?? "").trim().slice(0, 500);
+    if (!key || /\s/.test(key.replace(/,/g, ""))) return res.status(400).json({ status: "error", error: "\u09B8\u09A0\u09BF\u0995 key \u09A6\u09BF\u09A8 (\u0995\u09AE\u09BE \u099B\u09BE\u09DC\u09BE \u09AB\u09BE\u0981\u0995/\u09A8\u09A4\u09C1\u09A8 \u09B2\u09BE\u0987\u09A8 \u09A5\u09BE\u0995\u09AC\u09C7 \u09A8\u09BE)\u0964" });
+    const store = loadKeyStore();
+    store[source] = key;
+    if (!saveKeyStore(store)) return res.status(500).json({ status: "error", error: "key \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    clearDataCache();
+    res.json({ status: "success", source, keyPresent: true, keySource: "panel" });
+  });
+  app2.post(`${BASE2}/data/keys/remove`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const source = String(req.body?.source || "").trim().toLowerCase();
+    if (source !== "twelvedata" && source !== "alphavantage") return res.status(400).json({ status: "error", error: "\u09B8\u09CB\u09B0\u09CD\u09B8 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C1\u09A8\u0964" });
+    const store = loadKeyStore();
+    delete store[source];
+    if (!saveKeyStore(store)) return res.status(500).json({ status: "error", error: "\u09AE\u09C1\u099B\u09C7 \u09AB\u09C7\u09B2\u09BE \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    clearDataCache();
+    const keys = dataKeys();
+    res.json({ status: "success", source, keyPresent: !!keys[source], keySource: dataKeySources()[source] });
   });
   app2.get(`${BASE2}/data/quote`, requireAnalysisAdmin, async (req, res) => {
     const pair = String(req.query.pair || "").trim();

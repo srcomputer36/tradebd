@@ -15,9 +15,6 @@ import {
   BookOpen, LineChart, RefreshCw, Zap, Radar, Clock, ClipboardList, Upload,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
-import { ForexBot } from './ForexBot';
-import { JournalPanel, ImportPanel } from './JournalImport';
-import { useLanguage } from '../../context/LanguageContext';
 
 const DISCLAIMER = 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
 const CARD_FOOTER = 'এটি আর্থিক পরামর্শ নয়। কোনো লাভের নিশ্চয়তা নেই। স্টপ-লস ছাড়া ট্রেড করবেন না। আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
@@ -36,7 +33,7 @@ interface SuggestCard {
   blocked: boolean; blockReasons: string[]; footerBn: string;
 }
 
-const SuggestCardView: React.FC<{ card: SuggestCard; isBn: boolean }> = ({ card, isBn }) => {
+export const SuggestCardView: React.FC<{ card: SuggestCard; isBn: boolean }> = ({ card, isBn }) => {
   const t = (bn: string, en: string) => (isBn ? bn : en);
   const buy = card.direction === 'BUY';
   const fmt = (n: number | null) => (n == null ? '—' : String(n));
@@ -112,7 +109,7 @@ const StepIcon: React.FC<{ status: StepStatus }> = ({ status }) => {
   return <div className="w-3.5 h-3.5 rounded-full border border-[#334155]" />;
 };
 
-const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, isBn }) => {
+export const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, isBn }) => {
   const t = (bn: string, en: string) => (isBn ? bn : en);
   const [pair, setPair] = useState('EUR/USD');
   const [tf, setTf] = useState('1h');
@@ -274,144 +271,6 @@ const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, is
           <p className="text-[8px] text-slate-600 italic border-t border-[#1e293b] pt-2">{DISCLAIMER}</p>
         </div>
       )}
-    </div>
-  );
-};
-
-/* ------------------------------------------------------------------ */
-/*  সাজেশন প্যানেল — সব পেয়ার স্ক্যান                                   */
-/* ------------------------------------------------------------------ */
-const SuggestionsPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, isBn }) => {
-  const t = (bn: string, en: string) => (isBn ? bn : en);
-  const [tf, setTf] = useState('1h');
-  const [balance, setBalance] = useState(1000);
-  const [riskPct, setRiskPct] = useState(1);
-  const [threshold, setThreshold] = useState(80);
-  const [busy, setBusy] = useState(false);
-  const [cards, setCards] = useState<SuggestCard[]>([]);
-  const [rejected, setRejected] = useState<SuggestCard[]>([]);
-  const [scanned, setScanned] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-
-  const scan = useCallback(async () => {
-    setBusy(true); setError(null);
-    try {
-      const r = await auth.authFetch('/api/analysis/bot/suggest', { method: 'POST', body: JSON.stringify({ tf, settings: { balance, riskPct, threshold } }) });
-      const j = await r.json();
-      if (j.status === 'success') { setCards(j.cards || []); setRejected(j.rejected || []); setScanned(j.scanned || 0); setDone(true); }
-      else setError(j.error || t('স্ক্যান ব্যর্থ।', 'Scan failed.'));
-    } catch (e: any) { if (e?.message !== 'AUTH_REQUIRED') setError(t('সার্ভারে সংযোগ করা যায়নি।', 'Could not reach server.')); }
-    finally { setBusy(false); }
-  }, [auth.authFetch, tf, balance, riskPct, threshold, isBn]);
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-3 flex flex-col gap-2">
-        <div className="text-[11px] font-bold text-[#c084fc] flex items-center gap-1.5"><Target className="w-3.5 h-3.5" />{t('সব পেয়ার স্ক্যান — রুল-ম্যাচ সাজেশন', 'Scan all pairs — rule-match suggestions')}</div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <label className="flex flex-col gap-1 text-[10px]"><span className="text-slate-400">{t('টাইমফ্রেম', 'Timeframe')}</span>
-            <select value={tf} onChange={e => setTf(e.target.value)} className="bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px]">{TFS.map(x => <option key={x} value={x}>{x}</option>)}</select></label>
-          <label className="flex flex-col gap-1 text-[10px]"><span className="text-slate-400">{t('ব্যালেন্স', 'Balance')}</span>
-            <input type="number" min={1} value={balance} onChange={e => setBalance(Math.max(1, Number(e.target.value) || 0))} className="bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px]" /></label>
-          <label className="flex flex-col gap-1 text-[10px]"><span className="text-slate-400">{t('ঝুঁকি %', 'Risk %')}</span>
-            <input type="number" min={0.1} max={2} step={0.1} value={riskPct} onChange={e => setRiskPct(Math.min(2, Math.max(0.1, Number(e.target.value) || 1)))} className="bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px]" /></label>
-          <label className="flex flex-col gap-1 text-[10px]"><span className="text-slate-400">{t('থ্রেশহোল্ড %', 'Threshold %')}</span>
-            <input type="number" min={1} max={100} value={threshold} onChange={e => setThreshold(Math.min(100, Math.max(1, Number(e.target.value) || 80)))} className="bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px]" /></label>
-        </div>
-        <button type="button" onClick={scan} disabled={busy} className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc] text-[11px] font-extrabold disabled:opacity-60">
-          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Radar className="w-4 h-4" />}{busy ? t('স্ক্যান হচ্ছে… (ফ্রি-লিমিট অনুযায়ী ধীরে)', 'Scanning… (paced for free limits)') : t('সব পেয়ার স্ক্যান করুন', 'Scan all pairs')}
-        </button>
-        <p className="text-[9px] text-slate-500">{t('স্কোর = নিয়ম মেলার অনুপাত (কখনো win% নয়)। সেরা ৩টি কার্ড; বাকিগুলো "মেলেনি"। লট/RR প্রোগ্রাম হিসাব করে।', 'Score = rule-match ratio (never win%). Top 3 cards; the rest go to "not matched". Lot/RR computed by the program.')}</p>
-        {error && <div className="rounded-lg bg-rose-500/10 border border-rose-500/40 px-2.5 py-2 text-[11px] text-rose-300 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />{error}</div>}
-      </div>
-
-      {done && (
-        <>
-          <div className="text-[10px] text-slate-400">{t(`${scanned}টি পেয়ার স্ক্যান করা হয়েছে।`, `Scanned ${scanned} pairs.`)}</div>
-          {cards.length > 0 ? (
-            <div className="flex flex-col gap-2">
-              <div className="text-[10px] font-bold text-emerald-300 flex items-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" />{t(`সেরা ${cards.length}টি সেটআপ`, `Top ${cards.length} setups`)}</div>
-              {cards.map(c => <SuggestCardView key={c.pair + c.direction} card={c} isBn={isBn} />)}
-            </div>
-          ) : (
-            <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-4 text-center text-[11px] text-slate-400">{t('থ্রেশহোল্ড মিলে এমন কোনো সেটআপ নেই — এখন ট্রেড নয়।', 'No setup meets the threshold — no trade now.')}</div>
-          )}
-          {rejected.length > 0 && (
-            <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-3">
-              <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1.5 mb-1.5"><ListChecks className="w-3.5 h-3.5" />{t(`মেলেনি (${rejected.length})`, `Not matched (${rejected.length})`)}</div>
-              <div className="flex flex-col gap-1">
-                {rejected.map(c => (
-                  <div key={c.pair + c.direction} className="flex items-center justify-between gap-2 text-[9px] text-slate-500 border-b border-[#1e293b]/50 pb-1">
-                    <span className="text-slate-300 font-bold">{c.pair} · {c.direction}</span>
-                    <span className="truncate">{c.blocked ? c.blockReasons[0] : `${t('স্কোর', 'score')} ${c.score}%`}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </>
-      )}
-      <p className="text-[8px] text-slate-600 italic text-center">{CARD_FOOTER}</p>
-    </div>
-  );
-};
-
-/* ------------------------------------------------------------------ */
-/*  মূল এজেন্ট — ট্যাব + পরিচয়                                         */
-/* ------------------------------------------------------------------ */
-export const AiAgent: React.FC<{ auth: AnalysisAuth; AdvancedView: React.FC<{ auth: AnalysisAuth }> }> = ({ auth, AdvancedView }) => {
-  const { language } = useLanguage();
-  const isBn = language === 'bn';
-  const t = (bn: string, en: string) => (isBn ? bn : en);
-  const [tab, setTab] = useState<'agent' | 'suggest' | 'journal' | 'import' | 'tools' | 'advanced'>('agent');
-
-  if (auth.status !== 'authed') {
-    return (
-      <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-4 py-8 text-center">
-        <ShieldCheck className="w-9 h-9 text-[#06b6d4] mx-auto mb-2" />
-        <p className="text-sm text-slate-300 font-bold">{t('অ্যাডমিন লগইন প্রয়োজন', 'Admin login required')}</p>
-      </div>
-    );
-  }
-
-  const tabs: Array<[typeof tab, string, React.ReactNode]> = [
-    ['agent', t('এজেন্ট', 'Agent'), <Sparkles className="w-3.5 h-3.5" key="a" />],
-    ['suggest', t('সাজেশন', 'Suggestions'), <Target className="w-3.5 h-3.5" key="s" />],
-    ['journal', t('জার্নাল', 'Journal'), <ClipboardList className="w-3.5 h-3.5" key="j" />],
-    ['import', t('ইম্পোর্ট', 'Import'), <Upload className="w-3.5 h-3.5" key="i" />],
-    ['tools', t('বট ও নলেজ', 'Bot & knowledge'), <BookOpen className="w-3.5 h-3.5" key="t" />],
-    ['advanced', t('অ্যাডভান্সড চার্ট', 'Advanced chart'), <LineChart className="w-3.5 h-3.5" key="d" />],
-  ];
-
-  return (
-    <div className="flex flex-col gap-4 flex-1">
-      {/* এজেন্ট পরিচয় */}
-      <div className="rounded-2xl bg-gradient-to-br from-[#130a1e] via-[#0a0f1e] to-[#083344]/40 border border-[#a855f7]/30 px-4 py-3.5">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#a855f7]/40 to-[#06b6d4]/40 border border-[#a855f7]/50 flex items-center justify-center shrink-0"><Bot className="w-5 h-5 text-[#c084fc]" /></div>
-          <div className="flex-1 min-w-0">
-            <h2 className="text-sm font-extrabold text-slate-100 flex items-center gap-1.5">{t('Tradebd AI এজেন্ট', 'Tradebd AI Agent')}<span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[8px] font-bold">{t('সক্রিয়', 'active')}</span></h2>
-            <p className="text-[10px] text-slate-400 leading-snug">{t('অ্যানালাইসিস, সাজেশন, মার্কেট যাচাই ও নিউজ — সব একসাথে, এক ক্লিকে। শুধু আসল ডেটা।', 'Analysis, suggestions, market verification & news — all together, one click. Real data only.')}</p>
-          </div>
-        </div>
-      </div>
-
-      {/* ট্যাব */}
-      <div className="flex gap-1 rounded-xl bg-[#0a0f1e] border border-[#1e293b] p-1">
-        {tabs.map(([key, label, icon]) => (
-          <button key={key} type="button" onClick={() => setTab(key)} className={`flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-bold transition ${tab === key ? 'bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc]' : 'text-slate-400 border border-transparent hover:text-slate-200'}`}>{icon}<span className="hidden sm:inline">{label}</span><span className="sm:hidden">{label.split(' ')[0]}</span></button>
-        ))}
-      </div>
-
-      {tab === 'agent' && <AgentRunner auth={auth} isBn={isBn} />}
-      {tab === 'suggest' && <SuggestionsPanel auth={auth} isBn={isBn} />}
-      {tab === 'journal' && <JournalPanel auth={auth} isBn={isBn} />}
-      {tab === 'import' && <ImportPanel auth={auth} isBn={isBn} />}
-      {tab === 'tools' && <ForexBot auth={auth} isBn={isBn} />}
-      {tab === 'advanced' && <AdvancedView auth={auth} />}
-
-      <p className="text-[9px] text-slate-600 italic text-center">{DISCLAIMER}</p>
     </div>
   );
 };

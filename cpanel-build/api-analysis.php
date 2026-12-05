@@ -136,21 +136,7 @@ function tb_set_session_cookie($token, $maxAge) {
     header('Set-Cookie: ' . $attrs, false);
 }
 
-/** Guarded data files: PHP-exit first line + JSON payload (same trick as the blog hash file). */
-function tb_store_load($file, $default) {
-    if (!file_exists($file)) return $default;
-    $raw = @file_get_contents($file);
-    if ($raw === false || $raw === '') return $default;
-    $nl = strpos($raw, "\n");
-    $json = $nl === false ? '' : substr($raw, $nl + 1);
-    $decoded = json_decode($json, true);
-    return is_array($decoded) ? $decoded : $default;
-}
-
-function tb_store_save($file, $data) {
-    $content = "<?php http_response_code(403); exit('Forbidden'); ?>\n" . json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    return @file_put_contents($file, $content, LOCK_EX) !== false;
-}
+/** tb_store_load/tb_store_save এখন analysis-engine.php-এ (সব ইঞ্জিনের জন্য শেয়ার্ড)। */
 
 /* ------------------------------------------------------------------ */
 /* Password (shared with the blog panel)                               */
@@ -1489,7 +1475,31 @@ if ($route === '/bot/data/config' && $method === 'GET') {
     $config = tb_data_load_config(tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE));
     $keys = tb_data_keys();
     $symbols = []; foreach ($config['pairs'] as $p) $symbols[] = $p['symbol'];
-    tb_json_out(['status' => 'success', 'sources' => $config['sources'], 'cacheMinutes' => $config['cacheMinutes'], 'crossCheck' => $config['crossCheck'], 'pairs' => $symbols, 'timeframes' => array_keys(tb_data_tf()), 'keyPresent' => ['twelvedata' => $keys['twelvedata'] !== '', 'alphavantage' => $keys['alphavantage'] !== '', 'yahoo' => true], 'noteBn' => 'সোর্স/পেয়ার বাাতে নলেজ প্যানেলে sources/pairs ধরনের JSON এন্ট্রি যোগ করুন। শুধু আসল ডেটা ব্যবহার হয় — ডেমো নয়।']);
+    tb_json_out(['status' => 'success', 'sources' => $config['sources'], 'cacheMinutes' => $config['cacheMinutes'], 'crossCheck' => $config['crossCheck'], 'pairs' => $symbols, 'timeframes' => array_keys(tb_data_tf()), 'keyPresent' => ['twelvedata' => $keys['twelvedata'] !== '', 'alphavantage' => $keys['alphavantage'] !== '', 'yahoo' => true], 'keySource' => array_merge(tb_data_key_sources(), ['yahoo' => 'none']), 'noteBn' => 'সোর্স/পেয়ার বাাতে নলেজ প্যানেলে sources/pairs ধরনের JSON এন্ট্রি যোগ করুন। শুধু আসল ডেটা ব্যবহার হয় — ডেমো নয়।']);
+}
+
+/* প্যানেল থেকে মার্কেট-ডাটা key সংযোগ (AI key-র মতোই সুরক্ষিত স্টোরে)। */
+if ($route === '/bot/data/keys' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $source = strtolower(trim((string) ($body['source'] ?? '')));
+    if ($source !== 'twelvedata' && $source !== 'alphavantage') tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন (twelvedata / alphavantage)।'], 400);
+    $key = substr(trim((string) ($body['key'] ?? '')), 0, 500);
+    if ($key === '' || preg_match('/\s/', str_replace(',', '', $key))) tb_json_out(['status' => 'error', 'error' => 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।'], 400);
+    if (!tb_ai_set_key($source, $key)) tb_json_out(['status' => 'error', 'error' => 'key সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    $cacheFile = tb_data_cache_file(); if (file_exists($cacheFile)) @unlink($cacheFile);
+    tb_json_out(['status' => 'success', 'source' => $source, 'keyPresent' => true, 'keySource' => 'panel']);
+}
+
+if ($route === '/bot/data/keys/remove' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $source = strtolower(trim((string) ($body['source'] ?? '')));
+    if ($source !== 'twelvedata' && $source !== 'alphavantage') tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন।'], 400);
+    if (!tb_ai_remove_key($source)) tb_json_out(['status' => 'error', 'error' => 'মুছে ফেলা ব্যর্থ হয়েছে।'], 500);
+    $cacheFile = tb_data_cache_file(); if (file_exists($cacheFile)) @unlink($cacheFile);
+    $keys = tb_data_keys(); $srcs = tb_data_key_sources();
+    tb_json_out(['status' => 'success', 'source' => $source, 'keyPresent' => $keys[$source] !== '', 'keySource' => $srcs[$source]]);
 }
 
 if ($route === '/bot/data/quote' && $method === 'GET') {

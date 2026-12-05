@@ -43,6 +43,25 @@ function tb_mulberry32($seed) {
 }
 
 function tb_now_ms() { return (int) round(microtime(true) * 1000); }
+
+/** Guarded data files: PHP-exit first line + JSON payload (সব ইঞ্জিন শেয়ার করে)। */
+if (!function_exists('tb_store_load')) {
+function tb_store_load($file, $default) {
+    if (!file_exists($file)) return $default;
+    $raw = @file_get_contents($file);
+    if ($raw === false || $raw === '') return $default;
+    $nl = strpos($raw, "\n");
+    $json = $nl === false ? '' : substr($raw, $nl + 1);
+    $decoded = json_decode($json, true);
+    return is_array($decoded) ? $decoded : $default;
+}
+}
+if (!function_exists('tb_store_save')) {
+function tb_store_save($file, $data) {
+    $content = "<?php http_response_code(403); exit('Forbidden'); ?>\n" . json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return @file_put_contents($file, $content, LOCK_EX) !== false;
+}
+}
 function tb_round($v, $p) { return round($v, $p); }
 function tb_num($v, $d) { return (float) number_format((float) $v, $d, '.', ''); }
 function tb_fixed($v, $d) { return number_format((float) $v, $d, '.', ''); }
