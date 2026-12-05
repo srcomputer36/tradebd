@@ -10,7 +10,7 @@ import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import {
   filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
-  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, FREE_ONLY,
+  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY,
   setProviderKey, removeProviderKey, getKeys, keySource,
   type Provider, type ModelEntry, type RegistryStore, type UsageStore, type SettingsStore, type Transport,
 } from '../server-ai-providers';
@@ -181,6 +181,70 @@ const dr = await runDiscovery({ providers: [orProvider], settings: discSettings,
 ck('auto-setup adds only free models (paid excluded)', dr.added === 3 && dr.registry.models.every(m => m.modelId !== 'paid-model'), JSON.stringify({ added: dr.added }));
 ck('auto-setup probeLimit activates only 2', dr.active === 2 && dr.registry.models.filter(m => m.status === 'active').length === 2 && dr.registry.models.filter(m => m.status === 'testing').length === 1, JSON.stringify({ active: dr.active }));
 ck('auto-setup marks discovered free set', eq(dr.discoveredFree.openrouter?.sort(), ['m1:free', 'm2:free', 'm3:free']));
+
+/* ---------------- per-adapter discovery fix (Gemini/Cloudflare/GitHub/Groq) ---------------- */
+console.log('--- per-adapter model discovery (non-OpenRouter keys) ---');
+// Node mock transport: captures url+headers, returns canned list.
+const capDiscover = (listJson: any) => { const cap: any = {}; const t: Transport = async (url, opts) => { cap.url = url; cap.headers = opts.headers || {}; cap.method = opts.method || 'GET'; return { ok: true, status: 200, json: listJson, text: '' }; }; return { t, cap }; };
+// Fresh PHP runtime with a MOCK tb_ai_http (defined before the engine so the guard keeps the mock).
+const rtD = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 2 } });
+const phpD = new PHP(rtD); phpD.mkdir('/www');
+for (const f of ['analysis-engine.php', 'ai-providers-engine.php']) phpD.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
+const phpDiscover = async (p: Provider, key: string, account: string, mockJson: any) => {
+  const aj = JSON.stringify([p, key, account]).replace(/'/g, "\\'");
+  const mj = JSON.stringify(mockJson).replace(/'/g, "\\'");
+  const code = `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);
+    if(!function_exists('tb_ai_http')){ function tb_ai_http($u,$m,$h,$b){ $GLOBALS['cap']=['url'=>$u,'headers'=>$h,'method'=>$m]; return ['ok'=>true,'status'=>200,'json'=>json_decode($GLOBALS['mj'],true),'text'=>'']; } }
+    $GLOBALS['mj']='${mj}';
+    require_once '/www/analysis-engine.php'; require_once '/www/ai-providers-engine.php';
+    $a=json_decode('${aj}',true); $res=tb_ai_discover_provider(...$a);
+    echo json_encode(['result'=>$res,'cap'=>$GLOBALS['cap']],JSON_UNESCAPED_UNICODE);`;
+  const r = await phpD.run({ code });
+  return JSON.parse(r.text);
+};
+const baseDecl: Provider = { ...orProvider, freeRule: 'declared' };
+
+// Gemini: x-goog-api-key header (not Bearer) + strip "models/" prefix + only approved free.
+const gemP: Provider = { ...baseDecl, id: 'gemini', adapter: 'gemini', baseUrl: 'https://gl', modelsEndpoint: '/models', approvedFreeModels: ['gemini-2.5-flash', 'gemini-2.0-flash'] };
+const gemList = { models: [{ name: 'models/gemini-2.5-flash', inputTokenLimit: 1000000 }, { name: 'models/gemini-2.0-flash' }, { name: 'models/gemini-2.5-pro' }] };
+const gemN = capDiscover(gemList);
+const gemNode = await discoverProvider(gemP, gemN.t, 'AIzaTESTKEY123', '');
+const gemPhp = await phpDiscover(gemP, 'AIzaTESTKEY123', '', gemList);
+ck('gemini discovery parity', eq(gemNode, gemPhp.result), JSON.stringify({ n: gemNode, p: gemPhp.result }));
+ck('gemini strips models/ prefix + only approved', eq(gemNode.map(m => m.modelId), ['gemini-2.5-flash', 'gemini-2.0-flash']));
+ck('gemini uses x-goog-api-key header (Node)', gemN.cap.headers['x-goog-api-key'] === 'AIzaTESTKEY123' && !gemN.cap.headers.Authorization);
+ck('gemini uses x-goog-api-key header (PHP)', gemPhp.cap.headers['x-goog-api-key'] === 'AIzaTESTKEY123' && !gemPhp.cap.headers.Authorization);
+
+// Cloudflare: prefer name (@cf/…) over UUID id; account substituted in URL.
+const cfP: Provider = { ...baseDecl, id: 'cloudflare', adapter: 'cloudflare', baseUrl: 'https://cf', modelsEndpoint: '/accounts/{account}/ai/models/search', approvedFreeModels: ['@cf/meta/llama-3.1-8b-instruct'] };
+const cfList = { result: [{ id: 'uuid-123', name: '@cf/meta/llama-3.1-8b-instruct' }, { id: 'uuid-456', name: '@cf/other-model' }] };
+const cfN = capDiscover(cfList);
+const cfNode = await discoverProvider(cfP, cfN.t, 'CFKEY', 'acct1');
+const cfPhp = await phpDiscover(cfP, 'CFKEY', 'acct1', cfList);
+ck('cloudflare discovery parity', eq(cfNode, cfPhp.result));
+ck('cloudflare uses name not UUID', eq(cfNode.map(m => m.modelId), ['@cf/meta/llama-3.1-8b-instruct']));
+ck('cloudflare account in URL (Node)', String(cfN.cap.url).includes('/accounts/acct1/'));
+ck('cloudflare account in URL (PHP)', String(cfPhp.cap.url).includes('/accounts/acct1/'));
+
+// GitHub: absolute catalog endpoint + case-insensitive match returns real casing.
+const ghP: Provider = { ...baseDecl, id: 'github', adapter: 'openai', baseUrl: 'https://models.github.ai/inference', modelsEndpoint: 'https://models.github.ai/catalog/models', approvedFreeModels: ['openai/gpt-4o-mini', 'meta/meta-llama-3.1-8b-instruct'] };
+const ghList = [{ id: 'openai/gpt-4o-mini' }, { id: 'meta/Meta-Llama-3.1-8B-Instruct' }, { id: 'openai/gpt-5' }];
+const ghN = capDiscover(ghList);
+const ghNode = await discoverProvider(ghP, ghN.t, 'GHTOKEN', '');
+const ghPhp = await phpDiscover(ghP, 'GHTOKEN', '', ghList);
+ck('github discovery parity', eq(ghNode, ghPhp.result));
+ck('github absolute catalog URL (Node)', ghN.cap.url === 'https://models.github.ai/catalog/models');
+ck('github absolute catalog URL (PHP)', ghPhp.cap.url === 'https://models.github.ai/catalog/models');
+ck('github case-insensitive match → real casing', eq(ghNode.map(m => m.modelId), ['openai/gpt-4o-mini', 'meta/Meta-Llama-3.1-8B-Instruct']));
+
+// Groq (standard OpenAI /models + Bearer): still works.
+const gqP: Provider = { ...baseDecl, id: 'groq', adapter: 'openai', baseUrl: 'https://groq', modelsEndpoint: '/models', approvedFreeModels: ['llama-3.3-70b-versatile'] };
+const gqList = { data: [{ id: 'llama-3.3-70b-versatile' }, { id: 'other' }] };
+const gqN = capDiscover(gqList);
+const gqNode = await discoverProvider(gqP, gqN.t, 'GROQKEY', '');
+const gqPhp = await phpDiscover(gqP, 'GROQKEY', '', gqList);
+ck('groq discovery parity', eq(gqNode, gqPhp.result));
+ck('groq Bearer header + approved model', gqN.cap.headers.Authorization === 'Bearer GROQKEY' && eq(gqNode.map(m => m.modelId), ['llama-3.3-70b-versatile']));
 
 /* ---------------- admin key store (Node) ---------------- */
 console.log('--- admin key store (Node) ---');

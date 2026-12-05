@@ -226,6 +226,8 @@ function tb_ai_gather() {
 /* ------------------------------------------------------------------ */
 /*  HTTP + অ্যাডাপ্টার                                                  */
 /* ------------------------------------------------------------------ */
+// টেস্টে মক করা যায় বলে function_exists গার্ড (প্রোডাকশনে একবারই সংজ্ঞা হয়)।
+if (!function_exists('tb_ai_http')) {
 function tb_ai_http($url, $method, $headers, $body) {
     $ch = curl_init($url);
     $hh = [];
@@ -237,6 +239,7 @@ function tb_ai_http($url, $method, $headers, $body) {
     curl_close($ch);
     $json = json_decode((string) $text, true);
     return ['ok' => $code >= 200 && $code < 300, 'status' => $code, 'json' => $json, 'text' => (string) $text];
+}
 }
 
 function tb_ai_call_adapter($p, $key, $modelId, $messages, $account) {
@@ -280,9 +283,15 @@ function tb_ai_discover_provider($p, $key, $account) {
         $out = []; foreach ($p['approvedFreeModels'] as $id) $out[] = ['modelId' => $id, 'name' => $id, 'tags' => [], 'free' => true];
         return $out;
     }
-    $url = $p['baseUrl'] . str_replace('{account}', $account, $p['modelsEndpoint']);
+    // Absolute modelsEndpoint সাপোর্ট (যেমন GitHub Models catalog আলাদা path-এ)।
+    $endpoint = str_replace('{account}', $account, $p['modelsEndpoint']);
+    $url = preg_match('/^https?:\/\//i', $endpoint) ? $endpoint : $p['baseUrl'] . $endpoint;
     $h = isset($p['extraHeaders']) ? $p['extraHeaders'] : [];
-    if ($key !== '') $h['Authorization'] = 'Bearer ' . $key;
+    if ($key !== '') {
+        // Gemini API key আলাদা হেডারে (Bearer নয়) — ভুল হেডারে তালিকা 401, মডেল যুক্ত হয় না।
+        if ($p['adapter'] === 'gemini') $h['x-goog-api-key'] = $key;
+        else $h['Authorization'] = 'Bearer ' . $key;
+    }
     $r = tb_ai_http($url, 'GET', $h, null);
     if (!$r['ok']) throw new Exception('HTTP_' . $r['status']);
     if ($p['adapter'] === 'gemini') $list = isset($r['json']['models']) ? $r['json']['models'] : [];
@@ -294,14 +303,28 @@ function tb_ai_discover_provider($p, $key, $account) {
         foreach ($list as $m) if (in_array((string) $m['id'], $freeIds, true)) $out[] = ['modelId' => (string) $m['id'], 'name' => (string) $m['id'], 'tags' => tb_ai_derive_tags($m), 'free' => true];
         return $out;
     }
+    // declared: প্রতি-অ্যাডাপ্টার থেকে সঠিক ID বের করি (Gemini prefix বাদ, Cloudflare name), তারপর অনুমোদিত ফ্রি তালিকার সাথে মেলাই।
+    $normId = function ($m) use ($p) {
+        if ($p['adapter'] === 'gemini') return preg_replace('/^models\//', '', (string) (isset($m['name']) ? $m['name'] : (isset($m['id']) ? $m['id'] : '')));
+        if ($p['adapter'] === 'cloudflare') return (string) (isset($m['name']) ? $m['name'] : (isset($m['id']) ? $m['id'] : ''));
+        return (string) (isset($m['id']) ? $m['id'] : (isset($m['name']) ? $m['name'] : ''));
+    };
     $approved = $p['approvedFreeModels'];
-    $availableIds = [];
-    foreach ($list as $m) { $id = (string) (isset($m['id']) ? $m['id'] : (isset($m['name']) ? $m['name'] : '')); if ($id !== '') $availableIds[] = $id; }
-    $useIds = count($availableIds) ? array_values(array_filter($approved, function ($id) use ($availableIds) { return in_array($id, $availableIds, true); })) : $approved;
+    $available = [];
+    foreach ($list as $m) { $id = $normId($m); if ($id !== '') $available[] = $id; }
+    // case-insensitive মেলানো; মিললে আসল (সঠিক casing) ID ব্যবহার করি।
+    $useIds = [];
+    foreach ($approved as $a) {
+        if (count($available) === 0) { if (!in_array($a, $useIds, true)) $useIds[] = $a; continue; }
+        $hit = null;
+        foreach ($available as $x) { if (strtolower($x) === strtolower($a)) { $hit = $x; break; } }
+        if ($hit !== null && !in_array($hit, $useIds, true)) $useIds[] = $hit;
+    }
     $out = [];
     foreach ($useIds as $id) {
-        $meta = ['id' => $id];
-        foreach ($list as $m) if ((string) (isset($m['id']) ? $m['id'] : (isset($m['name']) ? $m['name'] : '')) === $id) { $meta = $m; break; }
+        $meta = [];
+        foreach ($list as $m) { if ($normId($m) === $id) { $meta = $m; break; } }
+        $meta['id'] = $id; // normalized ID থেকে ট্যাগ
         $out[] = ['modelId' => $id, 'name' => $id, 'tags' => tb_ai_derive_tags($meta), 'free' => true];
     }
     return $out;

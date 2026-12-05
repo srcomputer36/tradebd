@@ -4422,9 +4422,13 @@ async function discoverProvider(p, transport, key, account) {
   if (!p.modelsEndpoint) {
     return (p.approvedFreeModels || []).map((id) => ({ modelId: id, name: id, tags: [], free: true }));
   }
-  const url = p.baseUrl + p.modelsEndpoint.replace("{account}", account);
+  const endpoint = p.modelsEndpoint.replace("{account}", account);
+  const url = /^https?:\/\//i.test(endpoint) ? endpoint : p.baseUrl + endpoint;
   const headers = { ...p.extraHeaders || {} };
-  if (key) headers.Authorization = `Bearer ${key}`;
+  if (key) {
+    if (p.adapter === "gemini") headers["x-goog-api-key"] = key;
+    else headers.Authorization = `Bearer ${key}`;
+  }
   const r = await transport(url, { method: "GET", headers });
   if (!r.ok) throw new Error(`HTTP_${r.status}`);
   let list = [];
@@ -4435,12 +4439,25 @@ async function discoverProvider(p, transport, key, account) {
     const freeIds = filterOpenRouterFree(list);
     return list.filter((m) => freeIds.includes(String(m.id))).map((m) => ({ modelId: String(m.id), name: String(m.id), tags: deriveTags(m), free: true }));
   }
+  const normId = (m) => {
+    if (p.adapter === "gemini") return String(m?.name ?? m?.id ?? "").replace(/^models\//, "");
+    if (p.adapter === "cloudflare") return String(m?.name ?? m?.id ?? "");
+    return String(m?.id ?? m?.name ?? "");
+  };
   const approved = p.approvedFreeModels || [];
-  const availableIds = list.map((m) => String(m.id ?? m.name ?? "")).filter(Boolean);
-  const useIds = availableIds.length ? approved.filter((id) => availableIds.includes(id)) : approved;
+  const available = list.map(normId).filter(Boolean);
+  const useIds = [];
+  for (const a of approved) {
+    if (available.length === 0) {
+      if (!useIds.includes(a)) useIds.push(a);
+      continue;
+    }
+    const hit = available.find((x) => x.toLowerCase() === a.toLowerCase());
+    if (hit && !useIds.includes(hit)) useIds.push(hit);
+  }
   return useIds.map((id) => {
-    const meta = list.find((m) => String(m.id ?? m.name ?? "") === id) || { id };
-    return { modelId: id, name: id, tags: deriveTags(meta), free: true };
+    const meta = list.find((m) => normId(m) === id) || {};
+    return { modelId: id, name: id, tags: deriveTags({ ...meta, id }), free: true };
   });
 }
 async function probeModel(p, modelId, key, account, transport) {

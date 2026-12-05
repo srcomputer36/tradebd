@@ -419,9 +419,15 @@ export async function discoverProvider(p: Provider, transport: Transport, key: s
     // তালিকা endpoint নেই (যেমন HF) → শুধু অনুমোদিত ফ্রি মডেল
     return (p.approvedFreeModels || []).map(id => ({ modelId: id, name: id, tags: [], free: true }));
   }
-  const url = p.baseUrl + p.modelsEndpoint.replace('{account}', account);
+  // Absolute modelsEndpoint সাপোর্ট (যেমন GitHub Models catalog আলাদা path-এ থাকে)।
+  const endpoint = p.modelsEndpoint.replace('{account}', account);
+  const url = /^https?:\/\//i.test(endpoint) ? endpoint : p.baseUrl + endpoint;
   const headers: Record<string, string> = { ...(p.extraHeaders || {}) };
-  if (key) headers.Authorization = `Bearer ${key}`;
+  if (key) {
+    // Gemini API key আলাদা হেডারে যায় (Bearer নয়) — ভুল হেডারে তালিকা 401 দেয়, মডেল যুক্ত হয় না।
+    if (p.adapter === 'gemini') headers['x-goog-api-key'] = key;
+    else headers.Authorization = `Bearer ${key}`;
+  }
   const r = await transport(url, { method: 'GET', headers });
   if (!r.ok) throw new Error(`HTTP_${r.status}`);
   let list: any[] = [];
@@ -433,13 +439,26 @@ export async function discoverProvider(p: Provider, transport: Transport, key: s
     const freeIds = filterOpenRouterFree(list);
     return list.filter((m: any) => freeIds.includes(String(m.id))).map((m: any) => ({ modelId: String(m.id), name: String(m.id), tags: deriveTags(m), free: true }));
   }
-  // declared: শুধু অনুমোদিত তালিকা (অনুমান করে কিছু ফ্রি ধরা হয় না)
+  // declared: প্রতি-অ্যাডাপ্টার থেকে সঠিক মডেল-ID বের করি, তারপর অনুমোদিত ফ্রি তালিকার সাথে মেলাই।
+  // (অনুমান করে কিছু ফ্রি ধরা হয় না — শুধু অনুমোদিতগুলো।)
+  const normId = (m: any): string => {
+    // Gemini: name = "models/gemini-…" → prefix বাদ; Cloudflare: আসল নাম name-এ (id UUID)।
+    if (p.adapter === 'gemini') return String(m?.name ?? m?.id ?? '').replace(/^models\//, '');
+    if (p.adapter === 'cloudflare') return String(m?.name ?? m?.id ?? '');
+    return String(m?.id ?? m?.name ?? '');
+  };
   const approved = p.approvedFreeModels || [];
-  const availableIds = list.map((m: any) => String(m.id ?? m.name ?? '')).filter(Boolean);
-  const useIds = availableIds.length ? approved.filter(id => availableIds.includes(id)) : approved;
+  const available = list.map(normId).filter(Boolean);
+  // case-insensitive মেলানো; মিললে আসল (সঠিক casing-এর) ID ব্যবহার করি (GitHub ইত্যাদিতে কাজে লাগে)।
+  const useIds: string[] = [];
+  for (const a of approved) {
+    if (available.length === 0) { if (!useIds.includes(a)) useIds.push(a); continue; } // তালিকা খালি → অনুমোদিতগুলো বিশ্বাস করি
+    const hit = available.find(x => x.toLowerCase() === a.toLowerCase());
+    if (hit && !useIds.includes(hit)) useIds.push(hit);
+  }
   return useIds.map(id => {
-    const meta = list.find((m: any) => String(m.id ?? m.name ?? '') === id) || { id };
-    return { modelId: id, name: id, tags: deriveTags(meta), free: true };
+    const meta = list.find((m: any) => normId(m) === id) || {};
+    return { modelId: id, name: id, tags: deriveTags({ ...meta, id }), free: true };
   });
 }
 
