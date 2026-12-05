@@ -2950,5 +2950,5 @@ export const AiMarketAnalysis: React.FC = () => {
     return <AnalysisLogin auth={auth} />;
   }
 
-  return <AgentSimple auth={auth} />;
+  return <AgentSimple auth={auth} analysisPanel={<AnalysisDashboard auth={auth} />} />;
 };
