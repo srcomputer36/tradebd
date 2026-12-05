@@ -870,21 +870,27 @@ function effectiveProviders(settings) {
     };
   });
 }
+var keyStoreCache = null;
 function loadKeyStore() {
   try {
-    if (!fs2.existsSync(KEYS_FILE)) return {};
+    const st = fs2.statSync(KEYS_FILE);
+    if (keyStoreCache && keyStoreCache.mtimeMs === st.mtimeMs && keyStoreCache.size === st.size) return { ...keyStoreCache.keys };
     const raw = fs2.readFileSync(KEYS_FILE, "utf-8");
     const nl = raw.indexOf("\n");
     const json = nl === -1 ? "" : raw.slice(nl + 1);
     const parsed = JSON.parse(json);
-    return parsed && typeof parsed.keys === "object" ? parsed.keys : {};
+    const keys = parsed && typeof parsed.keys === "object" ? parsed.keys : {};
+    keyStoreCache = { mtimeMs: st.mtimeMs, size: st.size, keys };
+    return { ...keys };
   } catch {
+    keyStoreCache = null;
     return {};
   }
 }
 function saveKeyStore(keys) {
   try {
     fs2.writeFileSync(KEYS_FILE, KEY_GUARD + "\n" + JSON.stringify({ version: 1, keys }, null, 2), "utf-8");
+    keyStoreCache = null;
     return true;
   } catch {
     return false;
@@ -1502,12 +1508,36 @@ function tdConsumeCredits(n) {
 var PROVIDER_BUDGETS = {
   alphavantage: { windowMs: 864e5, max: 20 },
   tiingo: { windowMs: 36e5, max: 45 },
+  tiingo_daily: { windowMs: 864e5, max: 900 },
   polygon: { windowMs: 6e4, max: 4 }
 };
+var BUDGETS_FILE = path3.resolve(__dirname3, "market-analysis-budgets.json");
 var providerBudgetState = {};
+var budgetStateLoaded = false;
+function loadBudgetState() {
+  if (budgetStateLoaded) return;
+  budgetStateLoaded = true;
+  try {
+    const j = JSON.parse(fs3.readFileSync(BUDGETS_FILE, "utf-8"));
+    if (j && typeof j === "object") {
+      for (const k of Object.keys(PROVIDER_BUDGETS)) {
+        const s = j[k];
+        if (s && Number.isFinite(s.start) && Number.isFinite(s.used) && s.used >= 0) providerBudgetState[k] = { start: s.start, used: s.used };
+      }
+    }
+  } catch {
+  }
+}
+function saveBudgetState() {
+  try {
+    fs3.writeFileSync(BUDGETS_FILE, JSON.stringify(providerBudgetState), "utf-8");
+  } catch {
+  }
+}
 function providerBudgetRemaining(name) {
   const cfg = PROVIDER_BUDGETS[name];
   if (!cfg) return Infinity;
+  loadBudgetState();
   const now = Date.now();
   const st = providerBudgetState[name] || (providerBudgetState[name] = { start: now, used: 0 });
   if (now - st.start >= cfg.windowMs) {
@@ -1519,6 +1549,7 @@ function providerBudgetRemaining(name) {
 function providerBudgetConsume(name, n) {
   providerBudgetRemaining(name);
   providerBudgetState[name].used += n;
+  saveBudgetState();
 }
 async function prewarmForexCache(assets, tfKey) {
   const stillNeeded = () => assets.filter((a) => {
@@ -2068,10 +2099,6 @@ async function fetchYahooCandles(asset, tfKey) {
 }
 var TIINGO_FREQ = { "5m": "5min", "15m": "15min", "1h": "1hour", "4h": "4hour", "1d": "1day", "1w": "1week" };
 var POLYGON_TF = {
-  "5m": { mult: 5, span: "minute" },
-  "15m": { mult: 15, span: "minute" },
-  "1h": { mult: 1, span: "hour" },
-  "4h": { mult: 4, span: "hour" },
   "1d": { mult: 1, span: "day" },
   "1w": { mult: 1, span: "week" }
 };
@@ -2152,8 +2179,9 @@ async function fetchAlphaVantageCandles(asset, tfKey, key) {
 async function fetchTiingoCandles(asset, tfKey, key) {
   if (!key || providerBlocked("tiingo")) return null;
   const freq = TIINGO_FREQ[tfKey];
-  if (!freq || providerBudgetRemaining("tiingo") <= 0) return null;
+  if (!freq || providerBudgetRemaining("tiingo") <= 0 || providerBudgetRemaining("tiingo_daily") <= 0) return null;
   providerBudgetConsume("tiingo", 1);
+  providerBudgetConsume("tiingo_daily", 1);
   const start2 = new Date(Date.now() - CANDLE_COUNT * TIMEFRAMES[tfKey].ms * 2).toISOString().slice(0, 10);
   const url = `https://api.tiingo.com/tiingo/fx/${tiingoTicker(asset)}/prices?startDate=${start2}&resampleFreq=${freq}&token=${encodeURIComponent(key)}`;
   try {
@@ -3521,8 +3549,9 @@ function specSettingsSig(s) {
 function sourcePriority(name) {
   const n = String(name || "").toLowerCase();
   if (n === "broker" || n === "oanda") return 0;
-  if (n === "twelvedata" || n === "alphavantage" || n === "binance") return 1;
+  if (n === "twelvedata" || n === "alphavantage" || n === "binance" || n === "tiingo") return 1;
   if (n === "yahoo") return 2;
+  if (n === "polygon") return 3;
   if (n === "simulated" || n === "live-unreachable") return 9;
   return 5;
 }
@@ -4321,7 +4350,7 @@ async function runAnalysis(asset, tfKey, mode, specSettings = DEFAULT_SPEC_SETTI
   const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
   const feeds = [{ source: note || dataSource, fetchedAt: Date.now(), candles: allCandles }];
   const CROSS_CHECK_IDS = ["eur-usd", "gbp-usd", "usd-jpy", "xau-usd"];
-  if (note === "twelvedata" && asset.category === "forex" && CROSS_CHECK_IDS.includes(asset.id)) {
+  if ((note === "twelvedata" || note === "tiingo" || note === "alphavantage") && asset.category === "forex" && CROSS_CHECK_IDS.includes(asset.id)) {
     try {
       const yc = await fetchYahooCandles(asset, tfKey);
       if (yc && yc.length) feeds.push({ source: "yahoo", fetchedAt: Date.now(), candles: yc });
@@ -5173,14 +5202,19 @@ function crossCheckBot(feeds, tf, now, quality) {
 }
 var TIINGO_FREQ2 = { "5m": "5min", "15m": "15min", "1h": "1hour", "4h": "4hour", "1d": "1day" };
 var POLYGON_TF2 = {
-  "5m": { mult: 5, span: "minute" },
-  "15m": { mult: 15, span: "minute" },
-  "1h": { mult: 1, span: "hour" },
-  "4h": { mult: 4, span: "hour" },
   "1d": { mult: 1, span: "day" }
 };
 var tiingoTicker2 = (pair) => pair.symbol.replace(/\//g, "").toLowerCase();
 var polygonTicker2 = (pair) => "C:" + pair.symbol.replace(/\//g, "").toUpperCase();
+function pipSizeOf(symbol) {
+  const hit = DEFAULT_PAIRS.find((p) => p.symbol === symbol);
+  if (hit) return hit.pip;
+  const s = String(symbol || "").toUpperCase();
+  if (s.endsWith("JPY")) return 0.01;
+  if (s.startsWith("XAU")) return 0.01;
+  if (s.startsWith("XAG")) return 1e-3;
+  return 1e-4;
+}
 function parseBotTiingo(json) {
   if (!Array.isArray(json)) return null;
   const candles = [];
@@ -5307,8 +5341,8 @@ async function testDataSource(source, key, transport, now) {
     url = `https://api.tiingo.com/tiingo/fx/${tiingoTicker2(pair)}/prices?startDate=${start2}&resampleFreq=${TIINGO_FREQ2["1h"]}&token=${encodeURIComponent(key)}`;
     timeoutMs = 12e3;
   } else if (src === "polygon") {
-    const pt = POLYGON_TF2["1h"];
-    const from = now - TARGET_BARS * map.ms * 2;
+    const pt = POLYGON_TF2["1d"];
+    const from = now - TARGET_BARS * 864e5 * 2;
     url = `https://api.polygon.io/v2/aggs/ticker/${polygonTicker2(pair)}/range/${pt.mult}/${pt.span}/${from}/${now}?adjusted=true&sort=asc&limit=50000&apiKey=${encodeURIComponent(key)}`;
     timeoutMs = 12e3;
   } else {
@@ -5836,7 +5870,14 @@ function calcLot(balance, riskPct, slPips, pipValue) {
   if (!(slPips > 0) || !(pipValue > 0) || !(balance > 0)) return null;
   const riskAmount = balance * (riskPct / 100);
   const lot = riskAmount / (slPips * pipValue);
-  return Math.max(0.01, Math.round(lot * 100) / 100);
+  return Math.max(0.01, Math.floor(lot * 100) / 100);
+}
+function spreadAssessment(asset, price, sessionState) {
+  const pip = pipSizeOf(asset.symbol);
+  const mult = sessionState === "ROLLOVER" ? 3 : 1;
+  const spreadPips = Math.round(estimateSpreadPrice(asset, price) * mult / pip * 10) / 10;
+  const maxSpreadPips = asset.symbol.startsWith("XAU") || asset.symbol.startsWith("XAG") ? 30 : 2.5;
+  return { spreadPips, maxSpreadPips };
 }
 function riskAmountOf(balance, riskPct) {
   return Math.round(balance * (riskPct / 100) * 100) / 100;
@@ -5931,12 +5972,14 @@ async function scanSuggestions(opts) {
       const score = ruleMatchScore(matched.length, totalRules);
       const entry = sug.entryLow != null && sug.entryHigh != null ? (sug.entryLow + sug.entryHigh) / 2 : sug.entryLow ?? sug.entryHigh;
       const sl = sug.stopLoss;
-      const pip = asset.symbol.endsWith("JPY") ? 0.01 : asset.symbol.startsWith("XAU") ? 0.01 : asset.symbol.startsWith("XAG") ? 1e-3 : 1e-4;
+      const pip = pipSizeOf(asset.symbol);
       const slPips = entry != null && sl != null ? pipsBetween(entry, sl, pip) : null;
       const lot = entry != null && slPips != null ? calcLot(settings.balance, settings.riskPct, slPips, settings.pipValue) : null;
       const rr = sug.riskReward ?? (entry != null && sl != null && sug.takeProfit1 != null ? calcRR(entry, sl, sug.takeProfit1) : null);
       const dataOk = analysis.source.verdict === "OK" && analysis.dataSource === "live";
       const newsActive = analysis.fundamental?.newsBlackout?.active === true;
+      const sessState = analysis.broker?.session?.state || "OPEN";
+      const spread = spreadAssessment(asset, entry ?? asset.basePrice, sessState);
       const openSameBase = Math.max(...baseCurrencies(asset.symbol).map((c) => opts.openSameBase?.[c] ?? 0), 0);
       const blockReasons = suggestBlocks({
         dataOk,
@@ -5944,6 +5987,8 @@ async function scanSuggestions(opts) {
         score,
         threshold: settings.threshold,
         hasSL: sl != null,
+        spreadPips: entry != null ? spread.spreadPips : null,
+        maxSpreadPips: spread.maxSpreadPips,
         openSameBase,
         maxOpenSameBase: settings.maxOpenSameBase,
         tradesToday: opts.tradesToday ?? 0,
@@ -6069,6 +6114,17 @@ function computePerformance(entries, costPips = 0) {
     return { strategy, trades: s.total, wins: s.winCount, losses: s.lossCount, winRate: round2(s.P, 4), avgPips: round2(s.total > 0 ? s.totalPips / s.total : 0, 1), expectancy: round2(s.expectancy, 2) };
   }).sort((a, b) => b.trades - a.trades);
   const reliable = c.total >= PERF_MIN_SAMPLE;
+  const sortedDecided = [...decided].sort((a, b) => a.at - b.at);
+  let streakKind = "NONE";
+  let streakCount = 0;
+  for (let i = sortedDecided.length - 1; i >= 0; i--) {
+    const r = sortedDecided[i].result;
+    if (streakKind === "NONE") {
+      streakKind = r;
+      streakCount = 1;
+    } else if (r === streakKind) streakCount++;
+    else break;
+  }
   return {
     total: c.total,
     wins: c.winCount,
@@ -6082,6 +6138,7 @@ function computePerformance(entries, costPips = 0) {
     totalPips: round2(c.totalPips, 1),
     maxDrawdownPips: round2(c.maxDD, 1),
     profitFactor: c.profitFactor != null ? round2(c.profitFactor, 2) : null,
+    currentStreak: { kind: streakKind, count: streakCount },
     perStrategy,
     reliable,
     bannerBn: reliable ? null : PERF_BANNER_BN
@@ -6159,6 +6216,19 @@ function splitBulkPaste(text) {
     out.push({ title, body, type: autoType(title, body) });
   }
   return out;
+}
+function previewBulkPaste(text) {
+  const chunks = splitBulkPaste(String(text || "").slice(0, 2e5));
+  let sensitive = 0, willSkip = 0;
+  const items = chunks.map((c) => {
+    const s = sanitizeSensitiveText(c.body);
+    sensitive += s.removedCount;
+    const ct = sanitizeSensitiveText(c.title);
+    const v = validateEntry({ type: c.type, title: ct.text, body: s.text });
+    if (!v.ok) willSkip++;
+    return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160), valid: v.ok };
+  });
+  return { count: items.length, items, sensitiveRemoved: sensitive, sensitiveNoteBn: sensitive > 0 ? SENSITIVE_NOTE_BN : null, willSkip };
 }
 function autoType(title, body) {
   const hay = `${title} ${body}`.toLowerCase();
@@ -6255,15 +6325,8 @@ function registerForexImportRoutes(app2) {
   });
   app2.post(`${BASE2}/import/preview`, requireAnalysisAdmin, (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;
-    const text = String(req.body?.text || "").slice(0, 2e5);
-    const chunks = splitBulkPaste(text);
-    let sensitive = 0;
-    const preview = chunks.map((c) => {
-      const s = sanitizeSensitiveText(c.body);
-      sensitive += s.removedCount;
-      return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160) };
-    });
-    res.json({ status: "success", count: preview.length, items: preview, sensitiveRemoved: sensitive, sensitiveNoteBn: sensitive > 0 ? SENSITIVE_NOTE_BN : null });
+    const r = previewBulkPaste(String(req.body?.text || ""));
+    res.json({ status: "success", ...r });
   });
   app2.post(`${BASE2}/import`, requireAnalysisAdmin, (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;

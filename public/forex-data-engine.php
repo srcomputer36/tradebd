@@ -221,10 +221,21 @@ function tb_data_tiingo_freq() {
     return ['5m' => '5min', '15m' => '15min', '1h' => '1hour', '4h' => '4hour', '1d' => '1day'];
 }
 function tb_data_polygon_tf() {
-    return ['5m' => ['mult' => 5, 'span' => 'minute'], '15m' => ['mult' => 15, 'span' => 'minute'], '1h' => ['mult' => 1, 'span' => 'hour'], '4h' => ['mult' => 4, 'span' => 'hour'], '1d' => ['mult' => 1, 'span' => 'day']];
+    // ফ্রি প্ল্যান শুধু EOD — কেবল দৈনিক বার; intraday-তে কল হয় না (কোটা সুরক্ষা + cross-check সততা)।
+    return ['1d' => ['mult' => 1, 'span' => 'day']];
 }
 function tb_data_tiingo_ticker($pair) { return strtolower(str_replace('/', '', $pair['symbol'])); }
 function tb_data_polygon_ticker($pair) { return 'C:' . strtoupper(str_replace('/', '', $pair['symbol'])); }
+
+/** সিম্বলের পিপ-সাইজ — আগে DEFAULT_PAIRS থেকে, না মিললে হিউরিস্টিক (JPY/মেটাল)। */
+function tb_data_pip_size($symbol) {
+    foreach (tb_data_default_pairs() as $p) if ($p['symbol'] === $symbol) return $p['pip'];
+    $s = strtoupper((string) $symbol);
+    if (substr($s, -3) === 'JPY') return 0.01;
+    if (strpos($s, 'XAU') === 0) return 0.01;
+    if (strpos($s, 'XAG') === 0) return 0.001;
+    return 0.0001;
+}
 
 function tb_data_priority($name) {
     $n = strtolower((string) $name);
@@ -586,8 +597,8 @@ function tb_data_test_source($source, $key, $now) {
         $url = 'https://api.tiingo.com/tiingo/fx/' . tb_data_tiingo_ticker($pair) . '/prices?startDate=' . $start . '&resampleFreq=' . $freqs['1h'] . '&token=' . rawurlencode($key);
         $timeout = 12;
     } elseif ($src === 'polygon') {
-        $ptfs = tb_data_polygon_tf(); $pt = $ptfs['1h'];
-        $from = (int) ($now - TB_DATA_TARGET_BARS * $map['ms'] * 2);
+        $ptfs = tb_data_polygon_tf(); $pt = $ptfs['1d']; // EOD ফ্রি — দৈনিক বার দিয়ে পরীক্ষা
+        $from = (int) ($now - TB_DATA_TARGET_BARS * 86400000 * 2);
         $url = 'https://api.polygon.io/v2/aggs/ticker/' . tb_data_polygon_ticker($pair) . '/range/' . $pt['mult'] . '/' . $pt['span'] . '/' . $from . '/' . (int) $now . '?adjusted=true&sort=asc&limit=50000&apiKey=' . rawurlencode($key);
         $timeout = 12;
     } else {

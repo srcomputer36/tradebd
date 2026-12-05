@@ -422,9 +422,9 @@ function tb_market_data_key($id, $envName) {
 }
 
 /* Rolling-window free-tier budgets for the extra providers (persisted in cache):
- * AlphaVantage ≈ 25/day → 20; Tiingo ≈ 50/hr → 45; Polygon ≈ 5/min → 4. */
+ * AlphaVantage ≈ 25/day → 20; Tiingo ≈ 50/hr → 45 + 1,000/day → 900; Polygon ≈ 5/min → 4. */
 function tb_provider_budget_remaining(&$cache, $name) {
-    $cfg = ['alphavantage' => [86400000, 20], 'tiingo' => [3600000, 45], 'polygon' => [60000, 4]];
+    $cfg = ['alphavantage' => [86400000, 20], 'tiingo' => [3600000, 45], 'tiingo_daily' => [86400000, 900], 'polygon' => [60000, 4]];
     if (!isset($cfg[$name])) return PHP_INT_MAX;
     $now = tb_now_ms();
     if (!isset($cache['providerBudgets'][$name]) || !is_array($cache['providerBudgets'][$name])) {
@@ -444,7 +444,8 @@ function tb_tiingo_freq() {
     return ['5m' => '5min', '15m' => '15min', '1h' => '1hour', '4h' => '4hour', '1d' => '1day', '1w' => '1week'];
 }
 function tb_polygon_tf() {
-    return ['5m' => ['mult' => 5, 'span' => 'minute'], '15m' => ['mult' => 15, 'span' => 'minute'], '1h' => ['mult' => 1, 'span' => 'hour'], '4h' => ['mult' => 4, 'span' => 'hour'], '1d' => ['mult' => 1, 'span' => 'day'], '1w' => ['mult' => 1, 'span' => 'week']];
+    // ফ্রি প্ল্যান শুধু EOD — কেবল 1d/1w; intraday-তে কল হয় না (কোটা সুরক্ষা + সততা)।
+    return ['1d' => ['mult' => 1, 'span' => 'day'], '1w' => ['mult' => 1, 'span' => 'week']];
 }
 function tb_av_tf() {
     return ['5m' => ['fn' => 'FX_INTRADAY', 'interval' => '5min'], '15m' => ['fn' => 'FX_INTRADAY', 'interval' => '15min'], '1h' => ['fn' => 'FX_INTRADAY', 'interval' => '60min'], '4h' => ['fn' => 'FX_INTRADAY', 'interval' => '60min', 'aggregate' => true], '1d' => ['fn' => 'FX_DAILY', 'interval' => null], '1w' => ['fn' => 'FX_WEEKLY', 'interval' => null]];
@@ -529,8 +530,9 @@ function tb_fetch_alphavantage($asset, $tfKey, $key, &$cache) {
 function tb_fetch_tiingo($asset, $tfKey, $key, &$cache) {
     if ($key === '' || tb_provider_blocked($cache, 'tiingo')) return null;
     $freqs = tb_tiingo_freq();
-    if (!isset($freqs[$tfKey]) || tb_provider_budget_remaining($cache, 'tiingo') <= 0) return null;
+    if (!isset($freqs[$tfKey]) || tb_provider_budget_remaining($cache, 'tiingo') <= 0 || tb_provider_budget_remaining($cache, 'tiingo_daily') <= 0) return null;
     tb_provider_budget_consume($cache, 'tiingo', 1);
+    tb_provider_budget_consume($cache, 'tiingo_daily', 1);
     $tfs = tb_timeframes();
     $start = gmdate('Y-m-d', (int) ((tb_now_ms() - 300 * $tfs[$tfKey]['ms'] * 2) / 1000));
     $ticker = strtolower(str_replace('/', '', isset($asset['twelveData']) ? $asset['twelveData'] : $asset['symbol']));
@@ -908,11 +910,12 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     $quality = $qg['quality'];
 
     // §2 source integrity: cross-check focus pairs against a second feed when a
-    // paid primary (Twelve Data) is available; apply priority/freshness/Yahoo rules.
+    // keyed primary (Twelve Data / Tiingo / Alpha Vantage) is available; apply
+    // priority/freshness/Yahoo rules.
     $note = isset($fetch['note']) ? $fetch['note'] : $dataSource;
     $feeds = [['source' => $note, 'fetchedAt' => tb_now_ms(), 'candles' => $allCandles]];
     $crossCheckIds = ['eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
-    if ($note === 'twelvedata' && $asset['category'] === 'forex' && in_array($asset['id'], $crossCheckIds, true)) {
+    if (in_array($note, ['twelvedata', 'tiingo', 'alphavantage'], true) && $asset['category'] === 'forex' && in_array($asset['id'], $crossCheckIds, true)) {
         $yc = tb_fetch_yahoo($asset, $tfKey, $cache);
         if ($yc && count($yc)) $feeds[] = ['source' => 'yahoo', 'fetchedAt' => tb_now_ms(), 'candles' => $yc];
     }
@@ -1837,11 +1840,8 @@ if ($route === '/bot/import/discover' && $method === 'GET') {
 if ($route === '/bot/import/preview' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
     $body = tb_request_body();
-    $text = tb_import_substr((string) ($body['text'] ?? ''), 0, 200000);
-    $chunks = tb_import_split($text);
-    $sensitive = 0; $preview = [];
-    foreach ($chunks as $c) { $cl = tb_import_sanitize($c['body']); $sensitive += $cl['removedCount']; $preview[] = ['title' => $c['title'], 'type' => $c['type'], 'chars' => tb_import_strlen($c['body']), 'excerpt' => tb_import_substr($cl['text'], 0, 160)]; }
-    tb_json_out(['status' => 'success', 'count' => count($preview), 'items' => $preview, 'sensitiveRemoved' => $sensitive, 'sensitiveNoteBn' => $sensitive > 0 ? TB_IMPORT_SENSITIVE_NOTE_BN : null]);
+    $r = tb_import_preview((string) ($body['text'] ?? ''));
+    tb_json_out(array_merge(['status' => 'success'], $r));
 }
 
 if ($route === '/bot/import' && $method === 'POST') {

@@ -149,9 +149,9 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
 
   const dataSources: Array<{ id: 'twelvedata' | 'alphavantage' | 'tiingo' | 'polygon'; name: string; hint: string }> = [
     { id: 'twelvedata', name: 'Twelve Data', hint: t('ফ্রি টিয়ার: ~৮০০ কল/দিন। twelvedata.com থেকে key নিন।', 'Free tier ~800 calls/day. Get a key at twelvedata.com.') },
-    { id: 'tiingo', name: 'Tiingo', hint: t('ফ্রি টিয়ার: ৫০ কল/ঘণ্টা, ১০০/দিন। tiingo.com থেকে key নিন। ইন্ট্রাডে ডেটা।', 'Free tier: 50 calls/hour, 1000/day. Get a key at tiingo.com. Intraday data.') },
+    { id: 'tiingo', name: 'Tiingo', hint: t('ফ্রি টিয়ার: ৫০ কল/ঘণ্টা, ১,০০০/দিন। tiingo.com থেকে key নিন। ইন্ট্রাডে ডেটা।', 'Free tier: 50 calls/hour, 1000/day. Get a key at tiingo.com. Intraday data.') },
     { id: 'alphavantage', name: 'Alpha Vantage', hint: t('ফ্রি টিয়ার: ~২৫ কল/দিন। alphavantage.co থেকে key নিন।', 'Free tier ~25 calls/day. Get a key at alphavantage.co.') },
-    { id: 'polygon', name: 'Polygon / Massive', hint: t('ফ্রি টিয়ার: ৫ কল/মিনিট, দিন-শেষ (EOD) ডেটা। polygon.io থেকে key নিন।', 'Free tier: 5 calls/min, end-of-day data. Get a key at polygon.io.') },
+    { id: 'polygon', name: 'Polygon / Massive', hint: t('ফ্রি টিয়ার: ৫ কল/মিনিট, শুধু দৈনিক/সাপ্তাহিক (EOD) ডেটা। polygon.io থেকে key নিন।', 'Free tier: 5 calls/min, daily/weekly (EOD) data only. Get a key at polygon.io.') },
   ];
 
   // একটি key-র টেস্ট ফল দেখানো (সবুজ=কাজ করছে, লাল=করছে না)

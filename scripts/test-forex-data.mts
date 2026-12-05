@@ -17,10 +17,11 @@ import {
   parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, parseBotTiingo, parseBotPolygon, sanitizeBotCandles, aggregateBot,
   botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary,
   getMarketContext, clearDataCache, fetchBotFeed, dataKeys, dataKeySources, DEFAULT_PAIRS, BOT_TF,
-  interpretDataSourceTest, testDataSource, tiingoTicker, polygonTicker, TIINGO_FREQ, POLYGON_TF,
+  interpretDataSourceTest, testDataSource, tiingoTicker, polygonTicker, TIINGO_FREQ, POLYGON_TF, pipSizeOf,
   type BotCandle, type BotFeed, type Transport,
 } from '../server-forex-data';
-import { parseTiingo as aParseTiingo, parsePolygon as aParsePolygon, parseAlphaVantage as aParseAlphaVantage } from '../server-analysis';
+import { parseTiingo as aParseTiingo, parsePolygon as aParsePolygon, parseAlphaVantage as aParseAlphaVantage, sourcePriority, providerBudgetRemaining, providerBudgetConsume } from '../server-analysis';
+import { loadKeyStore } from '../server-ai-providers';
 
 let pass = 0, fail = 0;
 const ck = (n: string, c: boolean, x = '') => { c ? (pass++, console.log('  PASS  ' + n)) : (fail++, console.log('  FAIL  ' + n + ' ' + x)); };
@@ -197,17 +198,34 @@ ck('unknown pair → NO_DATA', ctxUnknown.verdict === 'NO_DATA' && ctxUnknown.ca
 ck('fetchBotFeed yahoo failure → null', (await fetchBotFeed('yahoo', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
 ck('fetchBotFeed twelvedata no key → null', (await fetchBotFeed('twelvedata', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
 ck('fetchBotFeed tiingo no key → null', (await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
-ck('fetchBotFeed polygon no key → null', (await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', '', failTransport, nowFixed)) === null);
+ck('fetchBotFeed polygon no key → null', (await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1d', '', failTransport, nowFixed)) === null);
 ck('fetchBotFeed tiingo failure → null', (await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', 'k', failTransport, nowFixed)) === null);
-ck('fetchBotFeed polygon failure → null', (await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', 'k', failTransport, nowFixed)) === null);
+ck('fetchBotFeed polygon failure → null', (await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1d', 'k', failTransport, nowFixed)) === null);
 const tiingoTransport: Transport = async (url) => ({ ok: true, status: 200, json: url.includes('tiingo') ? tiingoJson(genCandles(80, 3600000, 1.08)) : null, text: '' });
-const polygonTransport: Transport = async (url) => ({ ok: true, status: 200, json: url.includes('polygon') ? polygonJson(genCandles(80, 3600000, 1.08)) : null, text: '' });
+const polygonTransport: Transport = async (url) => ({ ok: true, status: 200, json: url.includes('polygon') ? polygonJson(genCandles(80, 86400000, 1.08)) : null, text: '' });
 const tiingoFeed = await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', 'k', tiingoTransport, nowFixed);
 ck('fetchBotFeed tiingo real bars', !!tiingoFeed && tiingoFeed.source === 'tiingo' && tiingoFeed.candles.length === 80);
-const polygonFeed = await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', 'k', polygonTransport, nowFixed);
+const polygonFeed = await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1d', 'k', polygonTransport, nowFixed);
 ck('fetchBotFeed polygon real bars', !!polygonFeed && polygonFeed.source === 'polygon' && polygonFeed.candles.length === 80);
 ck('tiingo url has token + resampleFreq', await (async () => { let u = ''; const tr: Transport = async (url) => { u = url; return { ok: false, status: 0, json: null, text: '' }; }; await fetchBotFeed('tiingo', DEFAULT_PAIRS[0], '1h', 'mykey', tr, nowFixed); return u.includes('token=mykey') && u.includes('resampleFreq=1hour') && u.includes('/tiingo/fx/eurusd/prices'); })());
-ck('polygon url has apiKey + C: ticker', await (async () => { let u = ''; const tr: Transport = async (url) => { u = url; return { ok: false, status: 0, json: null, text: '' }; }; await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', 'mykey', tr, nowFixed); return u.includes('apiKey=mykey') && u.includes('/ticker/C:EURUSD/range/1/hour/'); })());
+ck('polygon url has apiKey + C: ticker (daily)', await (async () => { let u = ''; const tr: Transport = async (url) => { u = url; return { ok: false, status: 0, json: null, text: '' }; }; await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1d', 'mykey', tr, nowFixed); return u.includes('apiKey=mykey') && u.includes('/ticker/C:EURUSD/range/1/day/'); })());
+// EOD গার্ড: intraday-তে Polygon কল হয় না (কোটা সুরক্ষা + false MISMATCH প্রতিরোধ)
+ck('polygon intraday guarded — zero API calls', await (async () => { let calls = 0; const tr: Transport = async () => { calls++; return { ok: true, status: 200, json: polygonJson(genCandles(80, 3600000, 1.08)), text: '' }; }; const f = await fetchBotFeed('polygon', DEFAULT_PAIRS[0], '1h', 'k', tr, nowFixed); return f === null && calls === 0; })());
+ck('POLYGON_TF daily-only parity', eq(POLYGON_TF, await phpFn('tb_data_polygon_tf', [])));
+ck('analysis tb_polygon_tf only 1d/1w', eq(await phpAnalysisFn('tb_polygon_tf', []), { '1d': { mult: 1, span: 'day' }, '1w': { mult: 1, span: 'week' } }));
+
+console.log('--- pip size helper parity ---');
+for (const sym of ['EUR/USD', 'USD/JPY', 'XAU/USD', 'XAG/USD', 'GBP/JPY', 'USD/BDT']) {
+  ck(`pipSizeOf ${sym} parity`, pipSizeOf(sym) === await phpFn('tb_data_pip_size', [sym]));
+}
+ck('pipSizeOf JPY heuristic fallback', pipSizeOf('XXX/JPY') === 0.01);
+
+console.log('--- analysis source priority parity (tiingo/polygon) ---');
+for (const s of ['broker', 'twelvedata', 'tiingo', 'alphavantage', 'binance', 'yahoo', 'polygon', 'simulated', 'unknown']) {
+  ck(`sourcePriority ${s} parity`, sourcePriority(s) === await phpAnalysisFn('tb_source_priority', [s]));
+}
+ck('analysis tiingo == td priority', sourcePriority('tiingo') === sourcePriority('twelvedata'));
+ck('analysis polygon below yahoo', sourcePriority('polygon') > sourcePriority('yahoo'));
 
 console.log('--- working transport → real data + cache ---');
 const goodTransport: Transport = async (url) => {
@@ -309,6 +327,10 @@ ck('dataKeys env fallback value (Node)', dataKeys().twelvedata === 'env-td-key')
 ck('dataKeys tiingo env fallback (Node)', dataKeys().tiingo === 'env-tiingo-key');
 const phpEmpty = await phpKeys('tb_data_keys');
 ck('dataKeys no-panel no-env → empty (PHP)', phpEmpty.twelvedata === '' && phpEmpty.alphavantage === '');
+writeKeys({ tiingo: 'cache-bust-1' });
+ck('key store cache reloads on external write', dataKeys().tiingo === 'cache-bust-1');
+ck('loadKeyStore mutation-safe copy', (() => { const a = loadKeyStore(); a.tiingo = 'HACK'; return loadKeyStore().tiingo === 'cache-bust-1'; })());
+writeKeys({});
 delete process.env.TWELVE_DATA_API_KEY;
 delete process.env.TIINGO_API_KEY;
 try { fs.unlinkSync(KEYF); } catch { /* cleanup */ }
@@ -381,6 +403,7 @@ ck('testDataSource Tiingo mock ok', (await testDataSource('tiingo', 'k', mockTii
 ck('testDataSource Polygon mock ok', (await testDataSource('polygon', 'k', mockPolygon, BASE)).ok === true);
 ck('testDataSource Tiingo no-key short-circuit', (await testDataSource('tiingo', '', mockTiingo, BASE)).keyPresent === false);
 ck('testDataSource Polygon no-key short-circuit', (await testDataSource('polygon', '', mockPolygon, BASE)).keyPresent === false);
+ck('polygon diagnostic probes daily (EOD) bars', await (async () => { let u = ''; const tr: Transport = async (url) => { u = url; return { ok: false, status: 0, json: null, text: '' }; }; await testDataSource('polygon', 'k', tr, BASE); return u.includes('/range/1/day/'); })());
 // PHP রুট: data/test
 r = await req('/api/analysis/bot/data/test?source=twelvedata');
 ck('data/test gated 401', r.status === 401);
@@ -401,6 +424,16 @@ r = await req('/api/analysis/bot/ai/providers/openrouter/test', { method: 'POST'
 ck('ai provider test no-key → keyPresent false', r.status === 200 && r.json.keyPresent === false && r.json.ok === false);
 r = await req('/api/analysis/bot/ai/providers/nope/test', { method: 'POST', token, csrf });
 ck('ai provider test unknown → 404', r.status === 404);
+
+console.log('--- provider budgets (persisted + tiingo daily cap) ---');
+try { fs.unlinkSync('market-analysis-budgets.json'); } catch { /* fresh */ }
+ck('tiingo daily cap 900 fresh', providerBudgetRemaining('tiingo_daily') === 900);
+providerBudgetConsume('tiingo_daily', 3);
+ck('tiingo daily consume → 897', providerBudgetRemaining('tiingo_daily') === 897);
+ck('budget persisted to file', fs.existsSync('market-analysis-budgets.json') && JSON.parse(fs.readFileSync('market-analysis-budgets.json', 'utf-8')).tiingo_daily.used === 3);
+ck('unknown provider budget infinite', providerBudgetRemaining('nope') === Infinity);
+ck('tiingo hourly cap 45', providerBudgetRemaining('tiingo') === 45);
+try { fs.unlinkSync('market-analysis-budgets.json'); } catch { /* cleanup */ }
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -26,4 +26,5 @@ forex-bot-ai-settings.json
 # downloadable deploy package (regenerable)
 tradebd-cpanel-upload.zip
 market-analysis-learning.json
+market-analysis-budgets.json
 .tradebd-forex-data.php

@@ -389,14 +389,27 @@ export function crossCheckBot(feeds: BotFeed[], tf: string, now: number, quality
 /*  আসল ফেচ: প্রতিটি সোর্স থেকে ক্যান্ডেল (ব্যর্থ হলে null — বানাই না)    */
 /* ------------------------------------------------------------------ */
 
-/* নতুন ফ্রি প্রোভাইডার: Tiingo (১০০ কল/দিন) ও Polygon/Massive (৫ কল/মিনিট)।
-   শুধু key দিলেই চলে; সিম্বল pair.symbol থেকে তৈরি হয়। */
+/* নতুন ফ্রি প্রোভাইডার: Tiingo (১,০০০ কল/দিন) ও Polygon/Massive (৫ কল/মিনিট)।
+   শুধু key দিলেই চলে; সিম্বল pair.symbol থেকে তৈরি হয়।
+   Polygon ফ্রি প্ল্যান শুধু EOD — তাই কেবল দৈনিক (1d) বার অনুমোদিত; intraday-তে
+   কল হয় না (কোটা নষ্ট হয় না, cross-check-এ false MISMATCH হয় না)। */
 export const TIINGO_FREQ: Record<string, string> = { '5m': '5min', '15m': '15min', '1h': '1hour', '4h': '4hour', '1d': '1day' };
 export const POLYGON_TF: Record<string, { mult: number; span: string }> = {
-  '5m': { mult: 5, span: 'minute' }, '15m': { mult: 15, span: 'minute' }, '1h': { mult: 1, span: 'hour' }, '4h': { mult: 4, span: 'hour' }, '1d': { mult: 1, span: 'day' },
+  '1d': { mult: 1, span: 'day' },
 };
 export const tiingoTicker = (pair: BotPair): string => pair.symbol.replace(/\//g, '').toLowerCase();
 export const polygonTicker = (pair: BotPair): string => 'C:' + pair.symbol.replace(/\//g, '').toUpperCase();
+
+/** সিম্বলের পিপ-সাইজ — আগে DEFAULT_PAIRS থেকে, না মিললে হিউরিস্টিক (JPY/মেটাল)। */
+export function pipSizeOf(symbol: string): number {
+  const hit = DEFAULT_PAIRS.find(p => p.symbol === symbol);
+  if (hit) return hit.pip;
+  const s = String(symbol || '').toUpperCase();
+  if (s.endsWith('JPY')) return 0.01;
+  if (s.startsWith('XAU')) return 0.01;
+  if (s.startsWith('XAG')) return 0.001;
+  return 0.0001;
+}
 
 // Tiingo fx prices: [{date, open, high, low, close}] (আরোহী ক্রমে)।
 export function parseBotTiingo(json: any): BotCandle[] | null {
@@ -545,8 +558,9 @@ export async function testDataSource(source: string, key: string, transport: Tra
     const start = new Date(now - TARGET_BARS * map.ms * 2).toISOString().slice(0, 10);
     url = `https://api.tiingo.com/tiingo/fx/${tiingoTicker(pair)}/prices?startDate=${start}&resampleFreq=${TIINGO_FREQ['1h']}&token=${encodeURIComponent(key)}`; timeoutMs = 12000;
   } else if (src === 'polygon') {
-    const pt = POLYGON_TF['1h'];
-    const from = now - TARGET_BARS * map.ms * 2;
+    // ফ্রি প্ল্যান EOD — দৈনিক বার দিয়ে পরীক্ষা (1h দিলে বৈধ key-ও ব্যর্থ দেখাত)।
+    const pt = POLYGON_TF['1d'];
+    const from = now - TARGET_BARS * 86_400_000 * 2;
     url = `https://api.polygon.io/v2/aggs/ticker/${polygonTicker(pair)}/range/${pt.mult}/${pt.span}/${from}/${now}?adjusted=true&sort=asc&limit=50000&apiKey=${encodeURIComponent(key)}`; timeoutMs = 12000;
   } else {
     const [from, to] = (pair.alphavantage || '').split('/');

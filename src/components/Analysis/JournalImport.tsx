@@ -29,6 +29,7 @@ interface StrategyPerf { strategy: string; trades: number; wins: number; losses:
 interface PerformanceReport {
   total: number; wins: number; losses: number; skipped: number; winRate: number; avgWinPips: number; avgLossPips: number;
   costPips: number; expectancy: number; totalPips: number; maxDrawdownPips: number; profitFactor: number | null;
+  currentStreak?: { kind: 'WIN' | 'LOSS' | 'NONE'; count: number };
   perStrategy: StrategyPerf[]; reliable: boolean; bannerBn: string | null;
 }
 
@@ -135,6 +136,7 @@ export const JournalPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
               <Stat label={t('মোট পিপ', 'Total pips')} value={String(report.totalPips)} tone={report.totalPips >= 0 ? 'text-emerald-300' : 'text-rose-300'} />
               <Stat label={t('সর্বোচ্চ ড্রডাউন', 'Max drawdown')} value={`${report.maxDrawdownPips} ${t('পিপ', 'pips')}`} tone="text-amber-300" />
               <Stat label={t('প্রফিট ফ্যাক্টর', 'Profit factor')} value={report.profitFactor == null ? '—' : String(report.profitFactor)} />
+              <Stat label={t('বর্তমান ধারা', 'Current streak')} value={report.currentStreak && report.currentStreak.count > 0 ? `${report.currentStreak.count} ${report.currentStreak.kind === 'WIN' ? t('জয়', 'wins') : t('লস', 'losses')}` : '—'} tone={report.currentStreak?.kind === 'WIN' ? 'text-emerald-300' : report.currentStreak?.kind === 'LOSS' ? 'text-rose-300' : undefined} />
               <Stat label={t('খরচ (পিপ)', 'Cost')} value={String(report.costPips)} />
               <Stat label={t('নমুনা', 'Sample')} value={report.reliable ? t('পর্যাপ্ত', 'Sufficient') : t('অপর্যাপ্ত', 'Low')} tone={report.reliable ? 'text-emerald-300' : 'text-amber-300'} />
             </div>

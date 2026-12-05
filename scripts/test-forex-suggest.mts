@@ -10,9 +10,10 @@ import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import {
   normalizeSuggestSettings, DEFAULT_SUGGEST_SETTINGS, calcLot, riskAmountOf, calcRR, pipsBetween,
-  ruleMatchScore, suggestBlocks, buildSuggestCard, pickTopCards, SUGGEST_FOOTER_BN,
+  ruleMatchScore, suggestBlocks, buildSuggestCard, pickTopCards, SUGGEST_FOOTER_BN, spreadAssessment,
   type SuggestCard, type BlockInput, type CardInput,
 } from '../server-forex-suggest';
+import { findAssetBySymbol } from '../server-analysis';
 
 let pass = 0, fail = 0;
 const ck = (n: string, c: boolean, x = '') => { c ? (pass++, console.log('  PASS  ' + n)) : (fail++, console.log('  FAIL  ' + n + ' ' + x)); };
@@ -25,7 +26,7 @@ for (const f of ['api-analysis.php', 'analysis-engine.php', 'forex-bot-engine.ph
 php.writeFile('/www/providers.json', fs.readFileSync('providers.json', 'utf8'));
 const phpFn = async (fn: string, args: any[]) => {
   const aj = JSON.stringify(args).replace(/'/g, "\\'");
-  const r = await php.run({ code: `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);require_once '/www/analysis-engine.php';require_once '/www/forex-suggest-engine.php';$a=json_decode('${aj}',true);echo json_encode(${fn}(...$a),JSON_UNESCAPED_UNICODE);` });
+  const r = await php.run({ code: `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);require_once '/www/analysis-engine.php';require_once '/www/forex-data-engine.php';require_once '/www/forex-suggest-engine.php';$a=json_decode('${aj}',true);echo json_encode(${fn}(...$a),JSON_UNESCAPED_UNICODE);` });
   return JSON.parse(r.text);
 };
 
@@ -42,6 +43,19 @@ ck('calcLot parity', eq(calcLot(1000, 1, 20, 10), await phpFn('tb_suggest_lot', 
 ck('lot formula (1000×1%)÷(20×10)=0.05', calcLot(1000, 1, 20, 10) === 0.05);
 ck('lot min 0.01', calcLot(10, 0.1, 500, 10) === 0.01);
 ck('lot null when no SL', calcLot(1000, 1, 0, 10) === null);
+ck('lot floors — never above risk budget (0.1666→0.16)', calcLot(1000, 1, 6, 10) === 0.16);
+ck('lot floor parity', eq(calcLot(1000, 1, 6, 10), await phpFn('tb_suggest_lot', [1000, 1, 6, 10])));
+ck('floored lot risk ≤ budget', calcLot(1000, 1, 6, 10)! * 6 * 10 <= 10);
+
+console.log('--- spread assessment parity (§৮ spread block now live) ---');
+const eurA = findAssetBySymbol('EUR/USD')!; const goldA = findAssetBySymbol('XAU/USD')!;
+ck('spread EUR open parity', eq(spreadAssessment(eurA, 1.08, 'OPEN'), await phpFn('tb_suggest_spread', [eurA, 1.08, 'OPEN'])));
+ck('spread EUR rollover parity', eq(spreadAssessment(eurA, 1.08, 'ROLLOVER'), await phpFn('tb_suggest_spread', [eurA, 1.08, 'ROLLOVER'])));
+ck('spread gold open parity', eq(spreadAssessment(goldA, 2400, 'OPEN'), await phpFn('tb_suggest_spread', [goldA, 2400, 'OPEN'])));
+ck('spread gold rollover parity', eq(spreadAssessment(goldA, 2400, 'ROLLOVER'), await phpFn('tb_suggest_spread', [goldA, 2400, 'ROLLOVER'])));
+ck('rollover spread blocks major', spreadAssessment(eurA, 1.08, 'ROLLOVER').spreadPips > spreadAssessment(eurA, 1.08, 'ROLLOVER').maxSpreadPips);
+ck('open spread passes major', spreadAssessment(eurA, 1.08, 'OPEN').spreadPips <= spreadAssessment(eurA, 1.08, 'OPEN').maxSpreadPips);
+ck('open spread passes gold', spreadAssessment(goldA, 2400, 'OPEN').spreadPips <= spreadAssessment(goldA, 2400, 'OPEN').maxSpreadPips);
 ck('riskAmountOf parity', eq(riskAmountOf(1000, 1), await phpFn('tb_suggest_risk_amount', [1000, 1])));
 ck('riskAmount 1% of 1000 = 10', riskAmountOf(1000, 1) === 10);
 ck('calcRR parity', eq(calcRR(1.1000, 1.0950, 1.1100), await phpFn('tb_suggest_rr', [1.1000, 1.0950, 1.1100])));

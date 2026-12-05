@@ -38,12 +38,14 @@ export function parseAgentIntent(text: string): AgentIntent {
   if (!pair && /gold|সোনা|xau/.test(lower)) pair = 'XAU/USD';
   if (!pair && /silver|রুপা|xag/.test(lower)) pair = 'XAG/USD';
   let tf = '1h';
-  const tfm = lower.match(/\b(5m|15m|1h|4h|1d)\b/);
+  const tfm = lower.match(/\b(5m|15m|1h|4h|1d|1w)\b/);
   if (tfm) tf = tfm[1];
   else if (/৫\s*মিনিট|5\s*min/.test(lower)) tf = '5m';
   else if (/১৫\s*মিনিট|15\s*min/.test(lower)) tf = '15m';
   else if (/৪\s*ঘণ্টা|4\s*hour|4h/.test(lower)) tf = '4h';
+  else if (/সাপ্তাহিক|weekly|1w|সপ্তাহের/.test(lower)) tf = '1w';
   else if (/দৈনিক|daily|1d|দিনের/.test(lower)) tf = '1d';
+  else if (/১\s*ঘণ্টা|1\s*hour|প্রতি ঘণ্টা/.test(lower)) tf = '1h';
   let task: AgentTask;
   if (/স্ক্যান|scan|সেরা|best|top|সব পেয়ার|সব পেয়ার|opportunit|সুযোগ|সাজেশন/.test(lower)) task = 'scan';
   else if (/নিউজ|news|খবর|ইভেন্ট|event|ঝুঁকি.*খবর/.test(lower)) task = 'news';
@@ -132,7 +134,7 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
     const planBn: Record<AgentTask, string> = {
       analyze: 'ডেটা যাচাই → টেকনিক্যাল অ্যানালাইসিস → নিউজ → সাজেশন → AI ব্যাখ্যা',
       scan: 'মার্কেট স্ক্যান → সেরা সেটআপ বাছাই → AI ব্যাখ্যা',
-      news: 'টেকনিক্যাল অ্যানালাইসিস → নিউজ উইন্ডো যাচাই',
+      news: 'টেকনিক্যাল অ্যানালাইসিস → নিউজ উইন্ডো যাচাই → AI ব্যাখ্যা',
       overview: 'মার্কেট স্ক্যান → শীর্ষ সুযোগ → সারসংক্ষেপ',
       chat: 'নলেজ + AI দিয়ে উত্তর',
     };
@@ -149,6 +151,7 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
       ] : intent.task === 'news' ? [
         { key: 'analyze', labelBn: 'টেকনিক্যাল অ্যানালাইসিস', labelEn: 'Technical analysis', status: 'pending' },
         { key: 'news', labelBn: 'নিউজ উইন্ডো যাচাই', labelEn: 'News window check', status: 'pending' },
+        { key: 'ai', labelBn: 'AI ব্যাখ্যা', labelEn: 'AI explanation', status: 'pending' },
       ] : [
         { key: 'ai', labelBn: 'নলেজ + AI উত্তর', labelEn: 'Knowledge + AI answer', status: 'pending' },
       ];
