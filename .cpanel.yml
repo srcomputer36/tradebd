@@ -33,6 +33,7 @@ deployment:
     - /bin/cp -f public/forex-bot-engine.php $DEPLOYPATH/forex-bot-engine.php
     - /bin/cp -f public/ai-providers-engine.php $DEPLOYPATH/ai-providers-engine.php
     - /bin/cp -f public/forex-data-engine.php $DEPLOYPATH/forex-data-engine.php
+    - /bin/cp -f public/forex-suggest-engine.php $DEPLOYPATH/forex-suggest-engine.php
     - /bin/cp -f public/api-analysis-health.php $DEPLOYPATH/api-analysis-health.php
     # ফ্রি AI প্রোভাইডার কনফিগ (key এখানে নেই, শুধু env নাম)
     - /bin/cp -f providers.json $DEPLOYPATH/providers.json

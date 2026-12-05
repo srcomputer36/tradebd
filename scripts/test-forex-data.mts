@@ -12,6 +12,7 @@
 import { PHP, PHPRequestHandler } from '@php-wasm/universal';
 import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
+import { buildKnowledgeExport, mergeKnowledgeImport } from '../server-forex-bot';
 import {
   parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, sanitizeBotCandles, aggregateBot,
   botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary,
@@ -27,11 +28,11 @@ const eq = (a: any, b: any) => JSON.stringify(canon(a)) === JSON.stringify(canon
 /* ---------------- PHP setup ---------------- */
 const runtime = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 1 } });
 const php = new PHP(runtime); php.mkdir('/www');
-for (const f of ['api-analysis.php', 'analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php']) php.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
+for (const f of ['api-analysis.php', 'analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php', 'forex-suggest-engine.php']) php.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
 php.writeFile('/www/providers.json', fs.readFileSync('providers.json', 'utf8'));
 const phpFn = async (fn: string, args: any[]) => {
   const aj = JSON.stringify(args).replace(/'/g, "\\'");
-  const r = await php.run({ code: `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);require_once '/www/analysis-engine.php';require_once '/www/forex-data-engine.php';$a=json_decode('${aj}',true);echo json_encode(${fn}(...$a),JSON_UNESCAPED_UNICODE);` });
+  const r = await php.run({ code: `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);require_once '/www/analysis-engine.php';require_once '/www/forex-bot-engine.php';require_once '/www/forex-data-engine.php';$a=json_decode('${aj}',true);echo json_encode(${fn}(...$a),JSON_UNESCAPED_UNICODE);` });
   return JSON.parse(r.text);
 };
 
@@ -203,6 +204,34 @@ ck('data/refresh with CSRF → cleared', r.status === 200 && r.json.cleared === 
 // chat injects market refusal when data unavailable (no fabricated numbers)
 r = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'EUR/USD now?', pair: 'EUR/USD', tf: '1h' } });
 ck('chat responds (AI may be unavailable, but no crash)', r.status === 200 && (r.json.status === 'success' || r.json.status === 'error'));
+
+console.log('--- BOT.6 knowledge export/import parity ---');
+const kbEntries = [
+  { id: 'kb_1', type: 'strategy', title: 'Breakout', body: 'Buy above high', link: '', tags: ['x'], enabled: true, alwaysSend: false, source: 'admin', createdAt: 1, updatedAt: 1, batchId: null },
+  { id: 'kb_2', type: 'system-rules', title: 'Rules', body: 'Use SL', link: '', tags: [], enabled: true, alwaysSend: true, source: 'admin', createdAt: 2, updatedAt: 2, batchId: null },
+];
+const expNode = buildKnowledgeExport(kbEntries as any, 1700000000000);
+ck('buildKnowledgeExport parity', eq(expNode, await phpFn('tb_bot_build_export', [kbEntries, 1700000000000])));
+ck('export count + version', expNode.count === 2 && expNode.version === 1);
+const incoming = [
+  { type: 'article', title: 'New article', body: 'content', tags: ['a'] },
+  { type: 'strategy', title: 'Breakout', body: 'Buy above high' }, // duplicate
+  { type: 'bogus', title: 'x', body: 'y' }, // invalid type
+];
+const impNode = mergeKnowledgeImport(kbEntries as any, incoming, 'merge', 1700000000000);
+const impPhp = await phpFn('tb_bot_merge_import', [kbEntries, incoming, 'merge', 1700000000000]);
+ck('mergeImport counts parity', impNode.imported === impPhp.imported && impNode.skipped === impPhp.skipped && impNode.duplicates === impPhp.duplicates);
+ck('mergeImport adds 1, skips dup + invalid', impNode.imported === 1 && impNode.duplicates === 1 && impNode.skipped === 1 && impNode.entries.length === 3);
+const repNode = mergeKnowledgeImport(kbEntries as any, incoming, 'replace', 1700000000000);
+// replace: খালি বেস → Breakout আর ডুপ্লিকেট নয়; valid ২টি যোগ, invalid ১টি বাদ।
+ck('replaceImport drops existing', repNode.entries.length === 2 && repNode.imported === 2 && repNode.skipped === 1 && !repNode.entries.some(e => e.title === 'Rules'));
+// PHP routes
+r = await req('/api/analysis/bot/knowledge/export', { token });
+ck('knowledge/export gated returns export', r.status === 200 && r.json.export && typeof r.json.export.count === 'number');
+r = await req('/api/analysis/bot/knowledge/import', { method: 'POST', token, body: { entries: [] } });
+ck('knowledge/import without CSRF → 403', r.status === 403);
+r = await req('/api/analysis/bot/knowledge/import', { method: 'POST', token, csrf, body: { entries: [{ type: 'article', title: 'Backup test', body: 'hello' }], mode: 'merge' } });
+ck('knowledge/import with CSRF → imported', r.status === 200 && r.json.imported === 1);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -65,7 +65,7 @@ export interface AnalysisAsset {
   volatility: number; // per-candle simulated volatility fraction
 }
 
-const ANALYSIS_ASSETS: AnalysisAsset[] = [
+export const ANALYSIS_ASSETS: AnalysisAsset[] = [
   { id: 'btc-usdt', symbol: 'BTC/USDT', name: 'Bitcoin', nameBn: 'বিটকয়েন', category: 'crypto', binance: 'BTCUSDT', yahoo: 'BTC-USD', basePrice: 67450, precision: 2, volatility: 0.0045 },
   { id: 'eth-usdt', symbol: 'ETH/USDT', name: 'Ethereum', nameBn: 'ইথেরিয়াম', category: 'crypto', binance: 'ETHUSDT', yahoo: 'ETH-USD', basePrice: 3480, precision: 2, volatility: 0.005 },
   { id: 'sol-usdt', symbol: 'SOL/USDT', name: 'Solana', nameBn: 'সোলানা', category: 'crypto', binance: 'SOLUSDT', yahoo: 'SOL-USD', basePrice: 178.5, precision: 2, volatility: 0.007 },
@@ -3928,7 +3928,7 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
   return analysis;
 }
 
-async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean, mode: BrokerMode, specSettings: SpecSettings = DEFAULT_SPEC_SETTINGS): Promise<{ analysis: FullAnalysis; cached: boolean }> {
+export async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean, mode: BrokerMode, specSettings: SpecSettings = DEFAULT_SPEC_SETTINGS): Promise<{ analysis: FullAnalysis; cached: boolean }> {
   const key = `${asset.id}|${tfKey}|${mode}|${specSettingsSig(specSettings)}`;
   const hit = analysisCache.get(key);
   const now = Date.now();
@@ -4236,4 +4236,29 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
     }
     res.json({ status: 'success', entry: r.entry, learning: learningSummary() });
   });
+}
+
+/* ------------------------------------------------------------------ */
+/*  Unified-agent helpers (ধাপ ৬+): পেয়ার সিম্বল → asset, TF বৈধতা       */
+/* ------------------------------------------------------------------ */
+
+/** "EUR/USD" / "eur-usd" / "XAU/USD" → AnalysisAsset (না পেলে null)। */
+export function findAssetBySymbol(symbol: string): AnalysisAsset | null {
+  const raw = String(symbol || '').trim();
+  if (!raw) return null;
+  const id = raw.toLowerCase().replace(/\//g, '-').replace(/\s+/g, '');
+  const byId = ANALYSIS_ASSETS.find(a => a.id === id);
+  if (byId) return byId;
+  const norm = raw.toUpperCase().replace(/\s+/g, '');
+  return ANALYSIS_ASSETS.find(a => a.symbol.toUpperCase() === norm) || null;
+}
+
+/** টাইমফ্রেম বৈধ কি না (5m/15m/1h/4h/1d)। */
+export function isValidAnalysisTf(tf: string): boolean {
+  return !!TIMEFRAMES[String(tf || '').toLowerCase()];
+}
+
+/** ফরেক্স+মেটাল asset তালিকা (ক্রিপ্টো বাদ) — এজেন্ট স্ক্যানের জন্য। */
+export function forexAssets(): AnalysisAsset[] {
+  return ANALYSIS_ASSETS.filter(a => a.category === 'forex');
 }

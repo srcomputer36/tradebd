@@ -2714,14 +2714,14 @@ var DEFAULT_SPEC_SETTINGS = { riskPct: 1, maxTradesPerDay: 3, maxTradesPerWeek: 
 function normalizeSpecSettings(raw) {
   const d = DEFAULT_SPEC_SETTINGS;
   if (!raw || typeof raw !== "object") return { ...d };
-  const num = (v, lo, hi, def) => {
+  const num2 = (v, lo, hi, def) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
   };
   return {
-    riskPct: num(raw.riskPct, 0.1, 2, d.riskPct),
-    maxTradesPerDay: Math.round(num(raw.maxTradesPerDay, 1, 20, d.maxTradesPerDay)),
-    maxTradesPerWeek: Math.round(num(raw.maxTradesPerWeek, 1, 100, d.maxTradesPerWeek)),
+    riskPct: num2(raw.riskPct, 0.1, 2, d.riskPct),
+    maxTradesPerDay: Math.round(num2(raw.maxTradesPerDay, 1, 20, d.maxTradesPerDay)),
+    maxTradesPerWeek: Math.round(num2(raw.maxTradesPerWeek, 1, 100, d.maxTradesPerWeek)),
     goldModuleEnabled: raw.goldModuleEnabled === true || raw.goldModuleEnabled === "1",
     strategyTz: raw.strategyTz === "utc" ? "utc" : "broker"
   };
@@ -3697,7 +3697,7 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
     if (!asset) return;
     const tf = resolveTf(req, res);
     if (!tf) return;
-    const num = (v) => {
+    const num2 = (v) => {
       const n = Number(v);
       return Number.isFinite(n) && n > 0 ? n : null;
     };
@@ -3709,17 +3709,17 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
       const o = Number(req.query.offset);
       if (Number.isFinite(o) && o >= -12 && o <= 14) settings.serverOffset = o;
     }
-    const gc = num(req.query.contract);
+    const gc = num2(req.query.contract);
     if (gc != null) settings.goldContract = gc;
-    const ml = num(req.query.maxLot);
+    const ml = num2(req.query.maxLot);
     if (ml != null) settings.maxLot = ml;
-    const price = num(req.query.price) ?? asset.basePrice;
+    const price = num2(req.query.price) ?? asset.basePrice;
     const info = brokerInfo(asset, tf, price, settings);
     const session = brokerSession(asset, Date.now(), settings);
-    const balance = num(req.query.balance);
-    const risk = num(req.query.risk);
-    const entry = num(req.query.entry);
-    const sl = num(req.query.sl);
+    const balance = num2(req.query.balance);
+    const risk = num2(req.query.risk);
+    const entry = num2(req.query.entry);
+    const sl = num2(req.query.sl);
     const lot = balance != null && risk != null && entry != null && sl != null ? brokerLotSuggestion(balance, risk, entry, sl, info) : null;
     res.json({ status: "success", spec: { assetId: asset.id, settings, info, session, lot } });
   });
@@ -3886,6 +3886,21 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
     res.json({ status: "success", entry: r.entry, learning: learningSummary() });
   });
 }
+function findAssetBySymbol(symbol) {
+  const raw = String(symbol || "").trim();
+  if (!raw) return null;
+  const id = raw.toLowerCase().replace(/\//g, "-").replace(/\s+/g, "");
+  const byId = ANALYSIS_ASSETS.find((a) => a.id === id);
+  if (byId) return byId;
+  const norm = raw.toUpperCase().replace(/\s+/g, "");
+  return ANALYSIS_ASSETS.find((a) => a.symbol.toUpperCase() === norm) || null;
+}
+function isValidAnalysisTf(tf) {
+  return !!TIMEFRAMES[String(tf || "").toLowerCase()];
+}
+function forexAssets() {
+  return ANALYSIS_ASSETS.filter((a) => a.category === "forex");
+}
 
 // server-forex-bot.ts
 import fs3 from "fs";
@@ -3982,6 +3997,27 @@ async function fetchArticleText(url) {
     return { ok: false };
   }
 }
+function buildKnowledgeExport(entries, now) {
+  return { version: 1, exportedAt: now, count: entries.length, entries };
+}
+function mergeKnowledgeImport(existing, incoming, mode, now) {
+  const base = mode === "replace" ? [] : [...existing];
+  let imported = 0, skipped = 0, duplicates = 0;
+  for (const raw of Array.isArray(incoming) ? incoming : []) {
+    const v = validateEntry(raw);
+    if (!v.ok || !v.value) {
+      skipped++;
+      continue;
+    }
+    if (isDuplicate(base, v.value.title, v.value.body)) {
+      duplicates++;
+      continue;
+    }
+    base.push({ id: newId(), ...v.value, createdAt: now, updatedAt: now, batchId: null });
+    imported++;
+  }
+  return { entries: base, imported, skipped, duplicates };
+}
 function registerForexBotRoutes(app2) {
   const BASE2 = "/api/analysis/bot";
   app2.get(`${BASE2}/knowledge`, requireAnalysisAdmin, (_req, res) => {
@@ -4033,6 +4069,20 @@ function registerForexBotRoutes(app2) {
     entries[idx].updatedAt = Date.now();
     if (!saveKnowledge(entries)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
     res.json({ status: "success", entry: entries[idx] });
+  });
+  app2.get(`${BASE2}/knowledge/export`, requireAnalysisAdmin, (_req, res) => {
+    const entries = loadKnowledge();
+    res.json({ status: "success", export: buildKnowledgeExport(entries, Date.now()) });
+  });
+  app2.post(`${BASE2}/knowledge/import`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const incoming = req.body?.entries;
+    if (!Array.isArray(incoming)) return res.status(400).json({ status: "error", error: "entries \u0985\u09CD\u09AF\u09BE\u09B0\u09C7 \u09A6\u09BF\u09A8 (\u098F\u0995\u09CD\u09B8\u09AA\u09CB\u09B0\u09CD\u099F \u09AB\u09BE\u0987\u09B2 \u09A5\u09C7\u0995\u09C7)\u0964" });
+    const mode = req.body?.mode === "replace" ? "replace" : "merge";
+    const existing = loadKnowledge();
+    const report = mergeKnowledgeImport(existing, incoming.slice(0, 2e3), mode, Date.now());
+    if (!saveKnowledge(report.entries)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", mode, imported: report.imported, skipped: report.skipped, duplicates: report.duplicates, count: report.entries.length });
   });
   app2.post(`${BASE2}/fetch-article`, requireAnalysisAdmin, async (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;
@@ -5337,6 +5387,211 @@ function registerForexAiRoutes(app2) {
   if (typeof dailyTimer.unref === "function") dailyTimer.unref();
 }
 
+// server-forex-suggest.ts
+var DEFAULT_SUGGEST_SETTINGS = {
+  balance: 1e3,
+  riskPct: 1,
+  threshold: 80,
+  maxCards: 3,
+  style: "intraday",
+  maxOpenSameBase: 2,
+  maxTradesPerDay: 3,
+  maxTradesPerWeek: 10,
+  lossStreakStop: 3,
+  pipValue: 10
+};
+var SUGGEST_FOOTER_BN = "\u098F\u099F\u09BF \u0986\u09B0\u09CD\u09A5\u09BF\u0995 \u09AA\u09B0\u09BE\u09AE\u09B0\u09CD\u09B6 \u09A8\u09AF\u09BC\u0964 \u0995\u09CB\u09A8\u09CB \u09B2\u09BE\u09AD\u09C7\u09B0 \u09A8\u09BF\u09B6\u09CD\u099A\u09AF\u09BC\u09A4\u09BE \u09A8\u09C7\u0987\u0964 \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u099B\u09BE\u09A1\u09BC\u09BE \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u0986\u0997\u09C7 \u09A1\u09C7\u09AE\u09CB \u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964";
+var clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+var num = (v, lo, hi, def) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? clamp(n, lo, hi) : def;
+};
+function normalizeSuggestSettings(raw) {
+  const d = DEFAULT_SUGGEST_SETTINGS;
+  if (!raw || typeof raw !== "object") return { ...d };
+  const style = raw.style === "scalp" || raw.style === "swing" ? raw.style : "intraday";
+  return {
+    balance: num(raw.balance, 1, 1e7, d.balance),
+    riskPct: num(raw.riskPct, 0.1, 2, d.riskPct),
+    threshold: Math.round(num(raw.threshold, 1, 100, d.threshold)),
+    maxCards: Math.round(num(raw.maxCards, 1, 3, d.maxCards)),
+    style,
+    maxOpenSameBase: Math.round(num(raw.maxOpenSameBase, 1, 10, d.maxOpenSameBase)),
+    maxTradesPerDay: Math.round(num(raw.maxTradesPerDay, 1, 20, d.maxTradesPerDay)),
+    maxTradesPerWeek: Math.round(num(raw.maxTradesPerWeek, 1, 100, d.maxTradesPerWeek)),
+    lossStreakStop: Math.round(num(raw.lossStreakStop, 1, 10, d.lossStreakStop)),
+    pipValue: num(raw.pipValue, 0.01, 1e3, d.pipValue)
+  };
+}
+function calcLot(balance, riskPct, slPips, pipValue) {
+  if (!(slPips > 0) || !(pipValue > 0) || !(balance > 0)) return null;
+  const riskAmount = balance * (riskPct / 100);
+  const lot = riskAmount / (slPips * pipValue);
+  return Math.max(0.01, Math.round(lot * 100) / 100);
+}
+function riskAmountOf(balance, riskPct) {
+  return Math.round(balance * (riskPct / 100) * 100) / 100;
+}
+function calcRR(entry, sl, tp) {
+  const risk = Math.abs(entry - sl);
+  if (!(risk > 0)) return null;
+  return Math.round(Math.abs(tp - entry) / risk * 100) / 100;
+}
+function pipsBetween(a, b, pip) {
+  if (!(pip > 0)) return null;
+  return Math.round(Math.abs(a - b) / pip * 10) / 10;
+}
+function ruleMatchScore(matchedCount, totalCount) {
+  if (!(totalCount > 0)) return 0;
+  return Math.round(matchedCount / totalCount * 100);
+}
+function suggestBlocks(inp) {
+  const out = [];
+  if (!inp.dataOk) out.push("\u09A1\u09C7\u099F\u09BE \u09AF\u09BE\u099A\u09BE\u0987 \u09B9\u09AF\u09BC\u09A8\u09BF \u2014 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC");
+  if (inp.newsActive) out.push("\u09AC\u09A1\u09BC \u0996\u09AC\u09B0\u09C7\u09B0 \u0989\u0987\u09A8\u09CD\u09A1\u09CB \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u09A1\u09BC\u09BE\u0993");
+  if (inp.spreadPips != null && inp.maxSpreadPips != null && inp.spreadPips > inp.maxSpreadPips) out.push(`\u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09AC\u09C7\u09B6\u09BF (${inp.spreadPips} \u09AA\u09BF\u09AA)`);
+  if (inp.score < inp.threshold) out.push(`\u09B0\u09C1\u09B2-\u09AE\u09CD\u09AF\u09BE\u099A \u09B8\u09CD\u0995\u09CB\u09B0 ${inp.score}% < \u09A5\u09CD\u09B0\u09C7\u09B6\u09B9\u09CB\u09B2\u09CD\u09A1 ${inp.threshold}%`);
+  if (!inp.hasSL) out.push("\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u09A8\u09C7\u0987 \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC");
+  if (inp.openSameBase >= inp.maxOpenSameBase) out.push(`\u098F\u0995\u0987 \u09AC\u09C7\u09B8 \u0995\u09BE\u09B0\u09C7\u09A8\u09CD\u09B8\u09BF\u09A4\u09C7 \u0987\u09A4\u09BF\u09AE\u09A7\u09CD\u09AF\u09C7 ${inp.openSameBase}\u099F\u09BF \u0993\u09AA\u09C7\u09A8`);
+  if (inp.tradesToday >= inp.maxTradesPerDay) out.push("\u09A6\u09C8\u09A8\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09CD\u09AF\u09BE\u09AA \u09AA\u09C2\u09B0\u09CD\u09A3");
+  if (inp.tradesWeek >= inp.maxTradesPerWeek) out.push("\u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09CD\u09AF\u09BE\u09AA \u09AA\u09C2\u09B0\u09CD\u09A3");
+  if (inp.lossStreak >= inp.lossStreakStop) out.push(`\u09AA\u09B0\u09AA\u09B0 ${inp.lossStreak} \u09B2\u09B8 \u2014 \u0986\u099C \u0986\u09B0 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC`);
+  return out;
+}
+function buildSuggestCard(inp) {
+  const blocked = inp.blockReasons.length > 0;
+  const dirBn = inp.direction === "BUY" ? "\u0995\u09BF\u09A8\u09C1\u09A8 (BUY)" : "\u09AC\u09BF\u0995\u09CD\u09B0\u09BF (SELL)";
+  const invalidationBn = inp.slPrice != null ? `\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 ${inp.slPrice.toFixed(inp.digits)} \u099B\u09C1\u0981\u09B2\u09C7 \u09B8\u09C7\u099F\u0986\u09AA \u09AC\u09BE\u09A4\u09BF\u09B2 \u2014 SL \u0995\u0996\u09A8\u09CB \u09B8\u09B0\u09BE\u09AC\u09C7\u09A8/\u09AC\u09BE\u09DC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964` : "\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09BF\u09A4 \u09A8\u09C7\u0987 \u2014 \u098F\u0987 \u09B8\u09C7\u099F\u0986\u09AA \u09A8\u09C7\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AC\u09C7 \u09A8\u09BE\u0964";
+  const expiryBn = `\u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 ${inp.tf} \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u0995\u09CD\u09B2\u09CB\u099C\u09C7\u09B0 \u09AA\u09B0\u09C7 \u0986\u09AC\u09BE\u09B0 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C1\u09A8; \u09AA\u09C1\u09B0\u09A8\u09CB \u09B8\u09C7\u099F\u0986\u09AA\u09C7 \u09A2\u09C1\u0995\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964`;
+  const warningBn = blocked ? `\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC: ${inp.blockReasons.join("; ")}\u0964` : "\u099D\u09C1\u0981\u0995\u09BF \u09B8\u09C0\u09AE\u09BF\u09A4 \u09B0\u09BE\u0996\u09C1\u09A8; \u09B2\u09B8\u09C7\u09B0 \u09AA\u09B0\u09C7 \u09B2\u099F \u09AC\u09BE\u09DC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u098F\u099F\u09BF \u09B2\u09BE\u09AD\u09C7\u09B0 \u09A8\u09BF\u09B6\u09CD\u099A\u09AF\u09BC\u09A4\u09BE \u09A8\u09AF\u09BC\u0964";
+  return {
+    pair: inp.pair,
+    direction: inp.direction,
+    tf: inp.tf,
+    score: inp.score,
+    entry: inp.entry,
+    slPrice: inp.slPrice,
+    slPips: inp.slPips,
+    tp1: inp.tp1,
+    tp2: inp.tp2,
+    rr: inp.rr,
+    lot: inp.lot,
+    riskAmount: inp.riskAmount,
+    matched: inp.matched,
+    unmatched: inp.unmatched,
+    invalidationBn,
+    expiryBn,
+    warningBn,
+    blocked,
+    blockReasons: inp.blockReasons,
+    footerBn: SUGGEST_FOOTER_BN
+  };
+}
+function pickTopCards(cards, threshold, maxCards) {
+  const eligible = cards.filter((c) => !c.blocked && c.score >= threshold);
+  eligible.sort((a, b) => b.score - a.score || (b.rr ?? 0) - (a.rr ?? 0));
+  const top = eligible.slice(0, maxCards);
+  const topSet = new Set(top);
+  const rejected = cards.filter((c) => !topSet.has(c));
+  return { cards: top, rejected };
+}
+function baseCurrencies(pair) {
+  const [a, b] = pair.split("/");
+  return [a, b].filter(Boolean);
+}
+async function scanSuggestions(opts) {
+  const settings = opts.settings;
+  const tf = opts.tf;
+  const assets = opts.pairs && opts.pairs.length ? opts.pairs.map((p) => findAssetBySymbol(p)).filter((a) => !!a && a.category === "forex") : forexAssets();
+  const specSettings = normalizeSpecSettings({ riskPct: settings.riskPct, maxTradesPerDay: settings.maxTradesPerDay, maxTradesPerWeek: settings.maxTradesPerWeek });
+  const all = [];
+  let scanned = 0;
+  for (const asset of assets) {
+    try {
+      const { analysis } = await getAnalysis(asset, tf, false, "exness", specSettings);
+      scanned++;
+      const sug = analysis.suggestion;
+      if (sug.signal === "NEUTRAL") continue;
+      const direction = sug.signal;
+      const strategies = matchStrategies(asset, analysis.snapshot, tf, specSettings, 0, opts.now ?? Date.now());
+      const aligned = strategies.filter((s) => s.direction === direction);
+      const best = aligned.sort((a, b) => b.matched.length - b.unmatched.length - (a.matched.length - a.unmatched.length))[0] || null;
+      const matched = best ? best.matched : [];
+      const unmatched = best ? best.unmatched : [];
+      const totalRules = matched.length + unmatched.length;
+      const score = ruleMatchScore(matched.length, totalRules);
+      const entry = sug.entryLow != null && sug.entryHigh != null ? (sug.entryLow + sug.entryHigh) / 2 : sug.entryLow ?? sug.entryHigh;
+      const sl = sug.stopLoss;
+      const pip = asset.symbol.endsWith("JPY") ? 0.01 : asset.symbol.startsWith("XAU") ? 0.01 : asset.symbol.startsWith("XAG") ? 1e-3 : 1e-4;
+      const slPips = entry != null && sl != null ? pipsBetween(entry, sl, pip) : null;
+      const lot = entry != null && slPips != null ? calcLot(settings.balance, settings.riskPct, slPips, settings.pipValue) : null;
+      const rr = sug.riskReward ?? (entry != null && sl != null && sug.takeProfit1 != null ? calcRR(entry, sl, sug.takeProfit1) : null);
+      const dataOk = analysis.source.verdict === "OK" && analysis.dataSource === "live";
+      const newsActive = analysis.fundamental?.newsBlackout?.active === true;
+      const openSameBase = Math.max(...baseCurrencies(asset.symbol).map((c) => opts.openSameBase?.[c] ?? 0), 0);
+      const blockReasons = suggestBlocks({
+        dataOk,
+        newsActive,
+        score,
+        threshold: settings.threshold,
+        hasSL: sl != null,
+        openSameBase,
+        maxOpenSameBase: settings.maxOpenSameBase,
+        tradesToday: opts.tradesToday ?? 0,
+        maxTradesPerDay: settings.maxTradesPerDay,
+        tradesWeek: opts.tradesWeek ?? 0,
+        maxTradesPerWeek: settings.maxTradesPerWeek,
+        lossStreak: opts.lossStreak ?? 0,
+        lossStreakStop: settings.lossStreakStop
+      });
+      all.push(buildSuggestCard({
+        pair: asset.symbol,
+        direction,
+        tf,
+        score,
+        entry,
+        slPrice: sl,
+        slPips,
+        tp1: sug.takeProfit1,
+        tp2: sug.takeProfit2,
+        rr,
+        lot,
+        riskAmount: riskAmountOf(settings.balance, settings.riskPct),
+        matched,
+        unmatched,
+        blockReasons,
+        digits: asset.precision
+      }));
+    } catch {
+    }
+  }
+  const { cards, rejected } = pickTopCards(all, settings.threshold, settings.maxCards);
+  return { cards, rejected, scanned, tf };
+}
+function registerForexSuggestRoutes(app2) {
+  const BASE2 = "/api/analysis/bot";
+  app2.get(`${BASE2}/suggest/defaults`, requireAnalysisAdmin, (_req, res) => {
+    res.json({ status: "success", defaults: DEFAULT_SUGGEST_SETTINGS, footerBn: SUGGEST_FOOTER_BN, noteBn: "\u09B8\u09CD\u0995\u09CB\u09B0 = \u09A8\u09BF\u09AF\u09BC\u09AE \u09AE\u09C7\u09B2\u09BE\u09B0 \u0985\u09A8\u09C1\u09AA\u09BE\u09A4 (win% \u09A8\u09AF\u09BC)\u0964 \u09B2\u099F/RR \u09AA\u09CD\u09B0\u09CB\u0997\u09CD\u09B0\u09BE\u09AE \u09B9\u09BF\u09B8\u09BE\u09AC \u0995\u09B0\u09C7\u0964 \u09A5\u09CD\u09B0\u09C7\u09B6\u09B9\u09CB\u09B2\u09CD\u09A1 \u09A1\u09BF\u09AB\u09B2\u09CD\u099F \u09EE\u09E6%\u0964" });
+  });
+  app2.post(`${BASE2}/suggest`, requireAnalysisAdmin, async (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const tf = String(req.body?.tf || "1h").toLowerCase();
+    if (!isValidAnalysisTf(tf)) return res.status(400).json({ status: "error", error: "\u09B8\u09A0\u09BF\u0995 \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09A6\u09BF\u09A8 (5m/15m/1h/4h/1d)\u0964" });
+    const settings = normalizeSuggestSettings(req.body?.settings || {});
+    const pairs = Array.isArray(req.body?.pairs) ? req.body.pairs.map((p) => String(p)).slice(0, 40) : void 0;
+    const result = await scanSuggestions({
+      tf,
+      settings,
+      pairs,
+      openSameBase: req.body?.openSameBase || {},
+      tradesToday: Number(req.body?.tradesToday) || 0,
+      tradesWeek: Number(req.body?.tradesWeek) || 0,
+      lossStreak: Number(req.body?.lossStreak) || 0
+    });
+    res.json({ status: "success", ...result, settings, disclaimer: SUGGEST_FOOTER_BN });
+  });
+}
+
 // server.ts
 dotenv.config();
 var __filename = fileURLToPath5(import.meta.url);
@@ -5714,6 +5969,7 @@ registerMarketAnalysisRoutes(app, () => serverAdminPassword);
 registerForexBotRoutes(app);
 registerForexAiRoutes(app);
 registerForexDataRoutes(app);
+registerForexSuggestRoutes(app);
 var blogsDataFile = fs5.existsSync(path5.resolve(__dirname5, "public")) ? path5.resolve(__dirname5, "public", "blogs-data.json") : path5.resolve(__dirname5, "blogs-data.json");
 function loadStoredBlogs() {
   try {

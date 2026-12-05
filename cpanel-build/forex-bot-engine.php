@@ -115,3 +115,23 @@ function tb_bot_fetch_article($url) {
     if (strlen($text) < 40) return ['ok' => false];
     return ['ok' => true, 'text' => $text, 'title' => $title];
 }
+
+/* BOT.6: নলেজ এক্সপোর্ট/ইম্পোর্ট (Node buildKnowledgeExport/mergeKnowledgeImport-র মিরর)। */
+function tb_bot_build_export($entries, $now) {
+    return ['version' => 1, 'exportedAt' => $now, 'count' => count($entries), 'entries' => array_values($entries)];
+}
+
+function tb_bot_merge_import($existing, $incoming, $mode, $now) {
+    $base = $mode === 'replace' ? [] : $existing;
+    $imported = 0; $skipped = 0; $duplicates = 0;
+    if (!is_array($incoming)) $incoming = [];
+    foreach ($incoming as $raw) {
+        $v = tb_bot_validate_entry($raw);
+        if (empty($v['ok'])) { $skipped++; continue; }
+        $val = $v['value'];
+        if (tb_bot_is_duplicate($base, $val['title'], $val['body'])) { $duplicates++; continue; }
+        $entry = array_merge(['id' => tb_bot_new_id()], $val, ['createdAt' => $now, 'updatedAt' => $now, 'batchId' => null]);
+        $base[] = $entry; $imported++;
+    }
+    return ['entries' => array_values($base), 'imported' => $imported, 'skipped' => $skipped, 'duplicates' => $duplicates];
+}
