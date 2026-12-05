@@ -11,6 +11,7 @@ import fs from 'fs';
 import {
   filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
   circuitUpdate, rankModels, extractDirection, runAI, FREE_ONLY,
+  setProviderKey, removeProviderKey, getKeys, keySource,
   type Provider, type ModelEntry, type RegistryStore, type UsageStore, type SettingsStore, type Transport,
 } from '../server-ai-providers';
 
@@ -161,6 +162,16 @@ ck('second opinion: different direction -> disagree', r2.ok && r2.secondOpinion?
 r2 = await runAI({ task: 'analysis', messages: msgs, registry: { version: 1, updatedAt: 0, models: [] }, providers: [provA], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockFailover, now: nowFixed });
 ck('no model -> Bengali notice', !r2.ok && /কোনো সক্রিয় ফ্রি AI মডেল নেই/.test(r2.error || ''), JSON.stringify(r2.error));
 
+/* ---------------- admin key store (Node) ---------------- */
+console.log('--- admin key store (Node) ---');
+const keyProv: Provider = { ...orProvider, id: 'keytestprov', keyEnv: 'KEYTEST_ENV_NOT_SET' };
+ck('setProviderKey stores key', setProviderKey('keytestprov', 'sk-test-abc123') === true);
+ck('getKeys reads panel key', eq(getKeys(keyProv), ['sk-test-abc123']));
+ck('keySource is panel', keySource(keyProv) === 'panel');
+ck('panel key overrides env (multiple keys)', setProviderKey('keytestprov', 'sk-one,sk-two') && eq(getKeys(keyProv), ['sk-one', 'sk-two']));
+ck('removeProviderKey clears panel key', removeProviderKey('keytestprov') === true && getKeys(keyProv).length === 0 && keySource(keyProv) === 'none');
+try { fs.unlinkSync('.tradebd-ai-keys.php'); } catch { /* cleanup */ }
+
 /* ---------------- PHP routes ---------------- */
 console.log('--- PHP routes (admin-gated) ---');
 const handler = new PHPRequestHandler({ php, documentRoot: '/www', absoluteUrl: 'http://localhost', cookieStore: false, rewriteRules: [{ match: /^\/api\/analysis(\/.*)?$/, replacement: '/api-analysis.php' }] });
@@ -203,6 +214,21 @@ rr = await req('/api/analysis/bot/ai/models/toggle', { method: 'POST', token: to
 ck('model toggle disables', rr.status === 200 && rr.json.enabled === false, JSON.stringify(rr.json));
 rr = await req('/api/analysis/bot/ai/settings', { method: 'POST', token: tok, csrf: undefined, body: { secondOpinion: false } });
 ck('ai settings without CSRF 403', rr.status === 403 && rr.json?.code === 'CSRF_INVALID', JSON.stringify(rr.json));
+
+// admin key connection (panel) — key stored server-side, NEVER returned
+rr = await req('/api/analysis/bot/ai/keys', { method: 'POST', token: tok, csrf, body: { providerId: 'openrouter', key: 'sk-or-secret-test-123456' } });
+ck('set key success + panel source', rr.status === 200 && rr.json.keyPresent === true && rr.json.keySource === 'panel', JSON.stringify(rr.json));
+ck('set key response NEVER leaks the key', !rr.text.includes('sk-or-secret-test-123456'), rr.text);
+rr = await req('/api/analysis/bot/ai/providers', { token: tok });
+ck('providers reflects panel key', rr.json.providers.find((p: any) => p.id === 'openrouter').keyPresent === true && rr.json.providers.find((p: any) => p.id === 'openrouter').keySource === 'panel');
+rr = await req('/api/analysis/bot/ai/keys', { method: 'POST', token: tok, csrf, body: { providerId: 'openrouter', key: 'bad key with space' } });
+ck('set key rejects whitespace 400', rr.status === 400);
+rr = await req('/api/analysis/bot/ai/keys', { method: 'POST', token: tok, body: { providerId: 'openrouter', key: 'sk-x' } });
+ck('set key without CSRF 403', rr.status === 403 && rr.json?.code === 'CSRF_INVALID');
+rr = await req('/api/analysis/bot/ai/keys', { method: 'POST', body: { providerId: 'openrouter', key: 'sk-x' } });
+ck('set key gated 401', rr.status === 401);
+rr = await req('/api/analysis/bot/ai/keys/remove', { method: 'POST', token: tok, csrf, body: { providerId: 'openrouter' } });
+ck('remove key -> no key (no env)', rr.status === 200 && rr.json.keyPresent === false, JSON.stringify(rr.json));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

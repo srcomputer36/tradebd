@@ -94,6 +94,10 @@ const PROVIDERS_FILE = path.resolve(__dirname, 'providers.json');
 const MODELS_FILE = path.resolve(__dirname, 'forex-bot-models.json');
 const USAGE_FILE = path.resolve(__dirname, 'forex-bot-ai-usage.json');
 const SETTINGS_FILE = path.resolve(__dirname, 'forex-bot-ai-settings.json');
+// অ্যাডমিন প্যানেল থেকে দেওয়া key — সুরক্ষিত সার্ভার ফাইলে (git/ব্রাউজারে যায় না)।
+// ফাইলের প্রথম লাইনে PHP guard, তাই সরাসরি ওয়েব থেকে খুললে 403 (কী লিক হয় না)।
+const KEYS_FILE = path.resolve(__dirname, '.tradebd-ai-keys.php');
+const KEY_GUARD = "<?php http_response_code(403); exit('Forbidden'); ?>";
 
 /* ------------------------------------------------------------------ */
 /*  লোড / সেভ                                                         */
@@ -150,10 +154,50 @@ export function effectiveProviders(settings: SettingsStore): Provider[] {
   });
 }
 
-/** একই প্রোভাইডারের একাধিক key কমা দিয়ে .env-তে দেওয়া যায়। */
+/* ------------------------------------------------------------------ */
+/*  অ্যাডমিন-প্যানেল key স্টোর (সুরক্ষিত সার্ভার ফাইল)                    */
+/*  নতুনদের জন্য: .env সম্পাদনা কঠিন হলে প্যানেলে key পেস্ট করুন — এখানে    */
+/*  জমা হয়। key কখনো ব্রাউজারে ফেরত পাঠানো হয় না, শুধু "আছে/নেই" স্ট্যাটাস।  */
+/* ------------------------------------------------------------------ */
+export function loadKeyStore(): Record<string, string> {
+  try {
+    if (!fs.existsSync(KEYS_FILE)) return {};
+    const raw = fs.readFileSync(KEYS_FILE, 'utf-8');
+    const nl = raw.indexOf('\n');
+    const json = nl === -1 ? '' : raw.slice(nl + 1);
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed.keys === 'object' ? parsed.keys : {};
+  } catch { return {}; }
+}
+export function saveKeyStore(keys: Record<string, string>): boolean {
+  try { fs.writeFileSync(KEYS_FILE, KEY_GUARD + '\n' + JSON.stringify({ version: 1, keys }, null, 2), 'utf-8'); return true; }
+  catch { return false; }
+}
+export function setProviderKey(providerId: string, key: string): boolean {
+  const keys = loadKeyStore();
+  const cleaned = String(key || '').trim();
+  if (!cleaned) return false;
+  keys[providerId] = cleaned;
+  return saveKeyStore(keys);
+}
+export function removeProviderKey(providerId: string): boolean {
+  const keys = loadKeyStore();
+  delete keys[providerId];
+  return saveKeyStore(keys);
+}
+
+/** key উৎস: প্যানেলে দেওয়া key আগে, না থাকলে .env। একাধিক key কমা দিয়ে। */
 export function getKeys(p: Provider): string[] {
-  const raw = process.env[p.keyEnv] || '';
+  const stored = loadKeyStore()[p.id];
+  const raw = (stored && stored.trim()) ? stored : (process.env[p.keyEnv] || '');
   return raw.split(',').map(s => s.trim()).filter(Boolean);
+}
+/** key কোথা থেকে এসেছে (UI-তে দেখানোর জন্য)। */
+export function keySource(p: Provider): 'panel' | 'env' | 'none' {
+  const stored = loadKeyStore()[p.id];
+  if (stored && stored.trim()) return 'panel';
+  if ((process.env[p.keyEnv] || '').trim()) return 'env';
+  return 'none';
 }
 export function getAccount(p: Provider): string { return p.accountEnv ? (process.env[p.accountEnv] || '').trim() : ''; }
 
@@ -574,7 +618,7 @@ export function providerStatus(providers: Provider[], settings: SettingsStore, u
     return {
       id: p.id, name: p.name, adapter: p.adapter, enabled: p.enabled, priority: p.priority,
       billingWarning: p.billingWarning, note_bn: p.note_bn || '',
-      keyPresent: keys.length > 0, keyCount: keys.length, keyEnv: p.keyEnv,
+      keyPresent: keys.length > 0, keyCount: keys.length, keyEnv: p.keyEnv, keySource: keySource(p),
       lastSuccess: settings.lastSuccess?.[p.id] || 0,
       usageToday: u && u.dayKey === dk ? u.dayCount : 0,
       limits: p.limits,

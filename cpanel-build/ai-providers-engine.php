@@ -187,11 +187,23 @@ function tb_ai_effective_providers($settings) {
     }
     return $out;
 }
+function tb_ai_keys_file() { return __DIR__ . '/.tradebd-ai-keys.php'; }
+function tb_ai_key_store() { $s = tb_store_load(tb_ai_keys_file(), ['keys' => []]); return isset($s['keys']) && is_array($s['keys']) ? $s['keys'] : []; }
+function tb_ai_set_key($pid, $key) { $keys = tb_ai_key_store(); $key = trim((string) $key); if ($key === '') return false; $keys[$pid] = $key; return tb_store_save(tb_ai_keys_file(), ['version' => 1, 'keys' => $keys]); }
+function tb_ai_remove_key($pid) { $keys = tb_ai_key_store(); unset($keys[$pid]); return tb_store_save(tb_ai_keys_file(), ['version' => 1, 'keys' => $keys]); }
 function tb_ai_keys($p) {
-    $raw = tb_env($p['keyEnv']);
-    if ($raw === null) return [];
+    $store = tb_ai_key_store();
+    $raw = (isset($store[$p['id']]) && trim($store[$p['id']]) !== '') ? $store[$p['id']] : tb_env($p['keyEnv']);
+    if ($raw === null || $raw === '') return [];
     $parts = array_map('trim', explode(',', $raw));
     return array_values(array_filter($parts, function ($x) { return $x !== ''; }));
+}
+function tb_ai_key_source($p) {
+    $store = tb_ai_key_store();
+    if (isset($store[$p['id']]) && trim($store[$p['id']]) !== '') return 'panel';
+    $env = tb_env($p['keyEnv']);
+    if ($env !== null && trim($env) !== '') return 'env';
+    return 'none';
 }
 function tb_ai_account($p) { return isset($p['accountEnv']) ? (string) (tb_env($p['accountEnv']) ?: '') : ''; }
 
@@ -356,7 +368,7 @@ function tb_ai_provider_status($providers, $settings, $usage, $registry, $keyMap
         $out[] = [
             'id' => $p['id'], 'name' => $p['name'], 'adapter' => $p['adapter'], 'enabled' => $p['enabled'], 'priority' => $p['priority'],
             'billingWarning' => $p['billingWarning'], 'note_bn' => isset($p['note_bn']) ? $p['note_bn'] : '',
-            'keyPresent' => count($keys) > 0, 'keyCount' => count($keys), 'keyEnv' => $p['keyEnv'],
+            'keyPresent' => count($keys) > 0, 'keyCount' => count($keys), 'keyEnv' => $p['keyEnv'], 'keySource' => tb_ai_key_source($p),
             'lastSuccess' => isset($settings['lastSuccess'][$p['id']]) ? $settings['lastSuccess'][$p['id']] : 0,
             'usageToday' => ($u && $u['dayKey'] === $dk) ? $u['dayCount'] : 0,
             'limits' => $p['limits'],

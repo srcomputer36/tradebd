@@ -4057,6 +4057,8 @@ var PROVIDERS_FILE = path4.resolve(__dirname4, "providers.json");
 var MODELS_FILE = path4.resolve(__dirname4, "forex-bot-models.json");
 var USAGE_FILE = path4.resolve(__dirname4, "forex-bot-ai-usage.json");
 var SETTINGS_FILE = path4.resolve(__dirname4, "forex-bot-ai-settings.json");
+var KEYS_FILE = path4.resolve(__dirname4, ".tradebd-ai-keys.php");
+var KEY_GUARD = "<?php http_response_code(403); exit('Forbidden'); ?>";
 function loadProviderConfig() {
   try {
     const raw = JSON.parse(fs4.readFileSync(PROVIDERS_FILE, "utf-8"));
@@ -4130,9 +4132,48 @@ function effectiveProviders(settings) {
     };
   });
 }
+function loadKeyStore() {
+  try {
+    if (!fs4.existsSync(KEYS_FILE)) return {};
+    const raw = fs4.readFileSync(KEYS_FILE, "utf-8");
+    const nl = raw.indexOf("\n");
+    const json = nl === -1 ? "" : raw.slice(nl + 1);
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed.keys === "object" ? parsed.keys : {};
+  } catch {
+    return {};
+  }
+}
+function saveKeyStore(keys) {
+  try {
+    fs4.writeFileSync(KEYS_FILE, KEY_GUARD + "\n" + JSON.stringify({ version: 1, keys }, null, 2), "utf-8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+function setProviderKey(providerId, key) {
+  const keys = loadKeyStore();
+  const cleaned = String(key || "").trim();
+  if (!cleaned) return false;
+  keys[providerId] = cleaned;
+  return saveKeyStore(keys);
+}
+function removeProviderKey(providerId) {
+  const keys = loadKeyStore();
+  delete keys[providerId];
+  return saveKeyStore(keys);
+}
 function getKeys(p) {
-  const raw = process.env[p.keyEnv] || "";
+  const stored = loadKeyStore()[p.id];
+  const raw = stored && stored.trim() ? stored : process.env[p.keyEnv] || "";
   return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+function keySource(p) {
+  const stored = loadKeyStore()[p.id];
+  if (stored && stored.trim()) return "panel";
+  if ((process.env[p.keyEnv] || "").trim()) return "env";
+  return "none";
 }
 function getAccount(p) {
   return p.accountEnv ? (process.env[p.accountEnv] || "").trim() : "";
@@ -4507,6 +4548,7 @@ function providerStatus(providers, settings, usage, registry, keyMap, now) {
       keyPresent: keys.length > 0,
       keyCount: keys.length,
       keyEnv: p.keyEnv,
+      keySource: keySource(p),
       lastSuccess: settings.lastSuccess?.[p.id] || 0,
       usageToday: u && u.dayKey === dk ? u.dayCount : 0,
       limits: p.limits,
@@ -4615,6 +4657,26 @@ function registerForexAiRoutes(app2) {
     if (typeof req.body?.dailyDiscovery === "boolean") s.dailyDiscovery = req.body.dailyDiscovery;
     if (!saveSettings(s)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
     res.json({ status: "success", secondOpinion: s.secondOpinion, dailyDiscovery: s.dailyDiscovery, freeOnly: FREE_ONLY, freeOnlyLocked: true });
+  });
+  app2.post(`${BASE}/ai/keys`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const ctx = gatherContext();
+    const providerId = cleanStr2(req.body?.providerId, 40);
+    const key = String(req.body?.key ?? "").trim().slice(0, 1e3);
+    const p = ctx.providers.find((x) => x.id === providerId);
+    if (!p) return res.status(404).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09A8\u09C7\u0987\u0964" });
+    if (!key || /\s/.test(key.replace(/,/g, ""))) return res.status(400).json({ status: "error", error: "\u09B8\u09A0\u09BF\u0995 key \u09A6\u09BF\u09A8 (\u0995\u09AE\u09BE \u099B\u09BE\u09DC\u09BE \u09AB\u09BE\u0981\u0995/\u09A8\u09A4\u09C1\u09A8 \u09B2\u09BE\u0987\u09A8 \u09A5\u09BE\u0995\u09AC\u09C7 \u09A8\u09BE)\u0964" });
+    if (!setProviderKey(providerId, key)) return res.status(500).json({ status: "error", error: "key \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", providerId, keyPresent: true, keyCount: getKeys(p).length, keySource: "panel" });
+  });
+  app2.post(`${BASE}/ai/keys/remove`, requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const ctx = gatherContext();
+    const providerId = cleanStr2(req.body?.providerId, 40);
+    const p = ctx.providers.find((x) => x.id === providerId);
+    if (!p) return res.status(404).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09A8\u09C7\u0987\u0964" });
+    if (!removeProviderKey(providerId)) return res.status(500).json({ status: "error", error: "\u09AE\u09C1\u099B\u09C7 \u09AB\u09C7\u09B2\u09BE \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
+    res.json({ status: "success", providerId, keyPresent: getKeys(p).length > 0, keyCount: getKeys(p).length });
   });
   app2.post(`${BASE}/ai/discover`, requireAnalysisAdmin, async (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;

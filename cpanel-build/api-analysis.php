@@ -1330,6 +1330,28 @@ if ($route === '/bot/ai/settings' && $method === 'POST') {
     if (!tb_ai_save_settings($st)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
     tb_json_out(['status' => 'success', 'secondOpinion' => $st['secondOpinion'], 'dailyDiscovery' => $st['dailyDiscovery'], 'freeOnly' => true, 'freeOnlyLocked' => true]);
 }
+if ($route === '/bot/ai/keys' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $pid = substr(trim((string) ($body['providerId'] ?? '')), 0, 40);
+    $key = substr(trim((string) ($body['key'] ?? '')), 0, 1000);
+    $ctx = tb_ai_gather(); $p = null;
+    foreach ($ctx['providers'] as $pp) if ($pp['id'] === $pid) { $p = $pp; break; }
+    if (!$p) tb_json_out(['status' => 'error', 'error' => 'প্রোভাইডার নেই।'], 404);
+    if ($key === '' || preg_match('/\s/', str_replace(',', '', $key))) tb_json_out(['status' => 'error', 'error' => 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।'], 400);
+    if (!tb_ai_set_key($pid, $key)) tb_json_out(['status' => 'error', 'error' => 'key সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'providerId' => $pid, 'keyPresent' => true, 'keyCount' => count(tb_ai_keys($p)), 'keySource' => 'panel']);
+}
+if ($route === '/bot/ai/keys/remove' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $pid = substr(trim((string) ($body['providerId'] ?? '')), 0, 40);
+    $ctx = tb_ai_gather(); $p = null;
+    foreach ($ctx['providers'] as $pp) if ($pp['id'] === $pid) { $p = $pp; break; }
+    if (!$p) tb_json_out(['status' => 'error', 'error' => 'প্রোভাইডার নেই।'], 404);
+    if (!tb_ai_remove_key($pid)) tb_json_out(['status' => 'error', 'error' => 'মুছে ফেলা ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'providerId' => $pid, 'keyPresent' => count(tb_ai_keys($p)) > 0, 'keyCount' => count(tb_ai_keys($p))]);
+}
 if ($route === '/bot/ai/discover' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
     $ctx = tb_ai_gather(); $now = tb_now_ms(); $registry = $ctx['registry']; $settings = $ctx['settings'];

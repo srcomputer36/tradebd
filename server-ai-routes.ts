@@ -13,6 +13,7 @@ import { loadKnowledge } from './server-forex-bot';
 import {
   effectiveProviders, loadSettings, saveSettings, loadRegistry, saveRegistry, loadUsage, saveUsage,
   getKeys, getAccount, providerStatus, runDiscovery, probeModel, runAI, buildChatMessages,
+  setProviderKey, removeProviderKey,
   fetchTransport, FREE_ONLY, BOT_DISCLAIMER, type Provider, type ModelEntry,
 } from './server-ai-providers';
 
@@ -70,6 +71,29 @@ export function registerForexAiRoutes(app: Express): void {
     // freeOnly ইচ্ছাকৃতভাবে উপেক্ষা করা হয় — কোডে স্থায়ী চালু।
     if (!saveSettings(s)) return res.status(500).json({ status: 'error', error: 'সংরক্ষণ ব্যর্থ হয়েছে।' });
     res.json({ status: 'success', secondOpinion: s.secondOpinion, dailyDiscovery: s.dailyDiscovery, freeOnly: FREE_ONLY, freeOnlyLocked: true });
+  });
+
+  /* ---------- প্যানেল থেকে key সংযোগ (নিরাপদ: key শুধু সার্ভারে জমা হয়) ---------- */
+  app.post(`${BASE}/ai/keys`, requireAnalysisAdmin, (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const ctx = gatherContext();
+    const providerId = cleanStr(req.body?.providerId, 40);
+    const key = String(req.body?.key ?? '').trim().slice(0, 1000);
+    const p = ctx.providers.find(x => x.id === providerId);
+    if (!p) return res.status(404).json({ status: 'error', error: 'প্রোভাইডার নেই।' });
+    if (!key || /\s/.test(key.replace(/,/g, ''))) return res.status(400).json({ status: 'error', error: 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।' });
+    if (!setProviderKey(providerId, key)) return res.status(500).json({ status: 'error', error: 'key সংরক্ষণ ব্যর্থ হয়েছে।' });
+    // key কখনো ফেরত পাঠানো হয় না — শুধু স্ট্যাটাস।
+    res.json({ status: 'success', providerId, keyPresent: true, keyCount: getKeys(p).length, keySource: 'panel' });
+  });
+  app.post(`${BASE}/ai/keys/remove`, requireAnalysisAdmin, (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const ctx = gatherContext();
+    const providerId = cleanStr(req.body?.providerId, 40);
+    const p = ctx.providers.find(x => x.id === providerId);
+    if (!p) return res.status(404).json({ status: 'error', error: 'প্রোভাইডার নেই।' });
+    if (!removeProviderKey(providerId)) return res.status(500).json({ status: 'error', error: 'মুছে ফেলা ব্যর্থ হয়েছে।' });
+    res.json({ status: 'success', providerId, keyPresent: getKeys(p).length > 0, keyCount: getKeys(p).length });
   });
 
   /* ---------- এখনই খুঁজুন (auto-discovery) ---------- */
