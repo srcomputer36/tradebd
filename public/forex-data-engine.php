@@ -46,7 +46,7 @@ function tb_data_default_pairs() {
 
 /* নলেজের sources/pairs এন্ট্রি থেকে কনফিগ (Node loadDataConfig-র মিরর)। */
 function tb_data_load_config($knowledge) {
-    $sources = ['twelvedata', 'alphavantage', 'yahoo'];
+    $sources = ['twelvedata', 'alphavantage', 'tiingo', 'polygon', 'yahoo'];
     $cacheMinutes = 3; $crossCheck = true;
     $pairs = tb_data_default_pairs();
     foreach ($knowledge as $k) {
@@ -57,7 +57,7 @@ function tb_data_load_config($knowledge) {
             $j = json_decode($body, true);
             if (is_array($j)) {
                 if (isset($j['sources']) && is_array($j['sources']) && count($j['sources'])) {
-                    $allowed = ['broker', 'twelvedata', 'alphavantage', 'yahoo'];
+                    $allowed = ['broker', 'twelvedata', 'alphavantage', 'tiingo', 'polygon', 'yahoo'];
                     $list = [];
                     foreach ($j['sources'] as $s) { $s = strtolower((string) $s); if (in_array($s, $allowed, true)) $list[] = $s; }
                     if (count($list)) $sources = $list;
@@ -186,11 +186,52 @@ function tb_data_parse_av($json, $targetTfMs = null) {
     return count($out) >= TB_DATA_MIN_BARS ? $out : null;
 }
 
+/* Tiingo fx prices: [{date, open, high, low, close}] (আরোহী ক্রমে)। */
+function tb_data_parse_tiingo($json) {
+    if (!is_array($json)) return null;
+    $candles = [];
+    foreach ($json as $v) {
+        if (!is_array($v) || !isset($v['date'])) continue;
+        $time = strtotime((string) $v['date']);
+        if ($time === false) continue;
+        $time = $time * 1000;
+        $open = (float) $v['open']; $high = (float) $v['high']; $low = (float) $v['low']; $close = (float) $v['close'];
+        if (!is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => isset($v['volume']) ? (float) $v['volume'] : 0];
+    }
+    $out = array_slice(tb_data_sanitize($candles), -TB_DATA_TARGET_BARS);
+    return count($out) >= TB_DATA_MIN_BARS ? $out : null;
+}
+
+/* Polygon/Massive aggregates: {results:[{t,o,h,l,c,v}]} — t মিলিসেকেন্ডে। */
+function tb_data_parse_polygon($json) {
+    if (!is_array($json) || !isset($json['results']) || !is_array($json['results'])) return null;
+    $candles = [];
+    foreach ($json['results'] as $v) {
+        $time = (float) $v['t']; $open = (float) $v['o']; $high = (float) $v['h']; $low = (float) $v['l']; $close = (float) $v['c'];
+        if (!is_finite($time) || !is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => isset($v['v']) ? (float) $v['v'] : 0];
+    }
+    $out = array_slice(tb_data_sanitize($candles), -TB_DATA_TARGET_BARS);
+    return count($out) >= TB_DATA_MIN_BARS ? $out : null;
+}
+
+/* নতুন ফ্রি প্রোভাইডারের টাইমফ্রেম ম্যাপ + সিম্বল (শুধু key দিলেই চলে)। */
+function tb_data_tiingo_freq() {
+    return ['5m' => '5min', '15m' => '15min', '1h' => '1hour', '4h' => '4hour', '1d' => '1day'];
+}
+function tb_data_polygon_tf() {
+    return ['5m' => ['mult' => 5, 'span' => 'minute'], '15m' => ['mult' => 15, 'span' => 'minute'], '1h' => ['mult' => 1, 'span' => 'hour'], '4h' => ['mult' => 4, 'span' => 'hour'], '1d' => ['mult' => 1, 'span' => 'day']];
+}
+function tb_data_tiingo_ticker($pair) { return strtolower(str_replace('/', '', $pair['symbol'])); }
+function tb_data_polygon_ticker($pair) { return 'C:' . strtoupper(str_replace('/', '', $pair['symbol'])); }
+
 function tb_data_priority($name) {
     $n = strtolower((string) $name);
     if ($n === 'broker' || $n === 'oanda') return 0;
-    if ($n === 'twelvedata' || $n === 'alphavantage') return 1;
+    if ($n === 'twelvedata' || $n === 'alphavantage' || $n === 'tiingo') return 1;
     if ($n === 'yahoo') return 2;
+    if ($n === 'polygon') return 3;   // ফ্রি প্ল্যানে EOD — intraday-তে Yahoo-র নিচে
     return 5;
 }
 
@@ -298,7 +339,7 @@ function tb_data_keys() {
         $parts = array_values(array_filter(array_map('trim', explode(',', $raw)), function ($x) { return $x !== ''; }));
         return isset($parts[0]) ? $parts[0] : '';
     };
-    return ['twelvedata' => $pick('twelvedata', 'TWELVE_DATA_API_KEY'), 'alphavantage' => $pick('alphavantage', 'ALPHA_VANTAGE_API_KEY')];
+    return ['twelvedata' => $pick('twelvedata', 'TWELVE_DATA_API_KEY'), 'alphavantage' => $pick('alphavantage', 'ALPHA_VANTAGE_API_KEY'), 'tiingo' => $pick('tiingo', 'TIINGO_API_KEY'), 'polygon' => $pick('polygon', 'POLYGON_API_KEY')];
 }
 
 /* key-র উৎস (UI স্ট্যাটাস; key নিজে কখনো ফেরত যায় না)। */
@@ -309,7 +350,7 @@ function tb_data_key_sources() {
         $e = function_exists('tb_env') ? tb_env($envName) : getenv($envName);
         return is_string($e) && trim($e) !== '' ? 'env' : 'none';
     };
-    return ['twelvedata' => $one('twelvedata', 'TWELVE_DATA_API_KEY'), 'alphavantage' => $one('alphavantage', 'ALPHA_VANTAGE_API_KEY')];
+    return ['twelvedata' => $one('twelvedata', 'TWELVE_DATA_API_KEY'), 'alphavantage' => $one('alphavantage', 'ALPHA_VANTAGE_API_KEY'), 'tiingo' => $one('tiingo', 'TIINGO_API_KEY'), 'polygon' => $one('polygon', 'POLYGON_API_KEY')];
 }
 
 /* একটি সোর্স থেকে আসল ক্যান্ডেল (ব্যর্থ হলে null — বানানো হয় না)। */
@@ -349,6 +390,27 @@ function tb_data_fetch_feed($source, $pair, $tf, $key, $now) {
         if ($raw === null) return null;
         $parsed = tb_data_parse_av(json_decode($raw, true), !empty($map['avAggregate']) ? $map['ms'] : null);
         return $parsed ? ['source' => 'alphavantage', 'pair' => $pair['symbol'], 'tf' => $tf, 'fetchedAt' => $now, 'candles' => $parsed] : null;
+    }
+    if ($src === 'tiingo') {
+        $freqs = tb_data_tiingo_freq();
+        if ($key === '' || !isset($freqs[$tf])) return null;
+        $start = gmdate('Y-m-d', (int) (($now - TB_DATA_TARGET_BARS * $map['ms'] * 2) / 1000));
+        $url = 'https://api.tiingo.com/tiingo/fx/' . tb_data_tiingo_ticker($pair) . '/prices?startDate=' . $start . '&resampleFreq=' . $freqs[$tf] . '&token=' . rawurlencode($key);
+        $raw = tb_http_get($url, 12);
+        if ($raw === null) return null;
+        $parsed = tb_data_parse_tiingo(json_decode($raw, true));
+        return $parsed ? ['source' => 'tiingo', 'pair' => $pair['symbol'], 'tf' => $tf, 'fetchedAt' => $now, 'candles' => $parsed] : null;
+    }
+    if ($src === 'polygon') {
+        $ptfs = tb_data_polygon_tf();
+        if ($key === '' || !isset($ptfs[$tf])) return null;
+        $pt = $ptfs[$tf];
+        $from = (int) ($now - TB_DATA_TARGET_BARS * $map['ms'] * 2);
+        $url = 'https://api.polygon.io/v2/aggs/ticker/' . tb_data_polygon_ticker($pair) . '/range/' . $pt['mult'] . '/' . $pt['span'] . '/' . $from . '/' . (int) $now . '?adjusted=true&sort=asc&limit=50000&apiKey=' . rawurlencode($key);
+        $raw = tb_http_get($url, 12);
+        if ($raw === null) return null;
+        $parsed = tb_data_parse_polygon(json_decode($raw, true));
+        return $parsed ? ['source' => 'polygon', 'pair' => $pair['symbol'], 'tf' => $tf, 'fetchedAt' => $now, 'candles' => $parsed] : null;
     }
     return null;
 }
@@ -465,7 +527,7 @@ function tb_data_test_interpret($source, $key, $ok, $status, $json) {
     $src = strtolower((string) $source);
     $keyPresent = ($src === 'yahoo') ? true : ($key !== '');
     $base = ['source' => $src, 'ok' => false, 'keyPresent' => $keyPresent, 'bars' => 0, 'lastClose' => null, 'apiMessage' => null, 'detailBn' => ''];
-    if (!in_array($src, ['yahoo', 'twelvedata', 'alphavantage'], true)) { $base['detailBn'] = 'অজানা সোর্স।'; return $base; }
+    if (!in_array($src, ['yahoo', 'twelvedata', 'alphavantage', 'tiingo', 'polygon'], true)) { $base['detailBn'] = 'অজানা সোর্স।'; return $base; }
     if ($src !== 'yahoo' && $key === '') { $base['detailBn'] = 'key নেই — আগে key যুক্ত করুন।'; return $base; }
     $apiMessage = null;
     if ($src === 'twelvedata' && is_array($json) && ((isset($json['status']) && $json['status'] === 'error') || isset($json['code']))) {
@@ -480,9 +542,17 @@ function tb_data_test_interpret($source, $key, $ok, $status, $json) {
         $err = $json['chart']['error'];
         $apiMessage = (string) (isset($err['description']) ? $err['description'] : (isset($err['code']) ? $err['code'] : ''));
     }
+    if ($src === 'tiingo' && is_array($json) && isset($json['detail'])) {
+        $apiMessage = (string) $json['detail'];
+    }
+    if ($src === 'polygon' && is_array($json) && isset($json['status']) && $json['status'] !== 'OK' && (isset($json['error']) || isset($json['message']))) {
+        $apiMessage = (string) (isset($json['error']) ? $json['error'] : $json['message']);
+    }
     $parsed = null;
     if ($src === 'yahoo') $parsed = tb_data_parse_yahoo($json, null);
     elseif ($src === 'twelvedata') $parsed = tb_data_parse_td($json);
+    elseif ($src === 'tiingo') $parsed = tb_data_parse_tiingo($json);
+    elseif ($src === 'polygon') $parsed = tb_data_parse_polygon($json);
     else $parsed = tb_data_parse_av($json, null);
     if ($parsed && count($parsed)) {
         $last = $parsed[count($parsed) - 1]['close'];
@@ -499,7 +569,7 @@ function tb_data_test_interpret($source, $key, $ok, $status, $json) {
 // একটি সোর্সের key দিয়ে আসল EUR/USD 1h ডেটা এনে পরীক্ষা (শুধু ডায়াগনস্টিক)।
 function tb_data_test_source($source, $key, $now) {
     $src = strtolower((string) $source);
-    if (!in_array($src, ['yahoo', 'twelvedata', 'alphavantage'], true)) return tb_data_test_interpret($src, $key, false, 0, null);
+    if (!in_array($src, ['yahoo', 'twelvedata', 'alphavantage', 'tiingo', 'polygon'], true)) return tb_data_test_interpret($src, $key, false, 0, null);
     if ($src !== 'yahoo' && $key === '') return tb_data_test_interpret($src, $key, false, 0, null);
     $pairs = tb_data_default_pairs();
     $pair = null; foreach ($pairs as $p) if ($p['symbol'] === 'EUR/USD') { $pair = $p; break; }
@@ -510,6 +580,16 @@ function tb_data_test_source($source, $key, $now) {
         $ua = TB_MARKET_UA; $timeout = 8;
     } elseif ($src === 'twelvedata') {
         $url = 'https://api.twelvedata.com/time_series?symbol=' . rawurlencode($pair['twelvedata']) . '&interval=' . $map['td'] . '&outputsize=' . TB_DATA_TARGET_BARS . '&apikey=' . rawurlencode($key);
+    } elseif ($src === 'tiingo') {
+        $freqs = tb_data_tiingo_freq();
+        $start = gmdate('Y-m-d', (int) (($now - TB_DATA_TARGET_BARS * $map['ms'] * 2) / 1000));
+        $url = 'https://api.tiingo.com/tiingo/fx/' . tb_data_tiingo_ticker($pair) . '/prices?startDate=' . $start . '&resampleFreq=' . $freqs['1h'] . '&token=' . rawurlencode($key);
+        $timeout = 12;
+    } elseif ($src === 'polygon') {
+        $ptfs = tb_data_polygon_tf(); $pt = $ptfs['1h'];
+        $from = (int) ($now - TB_DATA_TARGET_BARS * $map['ms'] * 2);
+        $url = 'https://api.polygon.io/v2/aggs/ticker/' . tb_data_polygon_ticker($pair) . '/range/' . $pt['mult'] . '/' . $pt['span'] . '/' . $from . '/' . (int) $now . '?adjusted=true&sort=asc&limit=50000&apiKey=' . rawurlencode($key);
+        $timeout = 12;
     } else {
         $parts = explode('/', $pair['alphavantage']); $from = $parts[0]; $to = isset($parts[1]) ? $parts[1] : '';
         $url = 'https://www.alphavantage.co/query?function=' . $map['avFn'] . '&from_symbol=' . $from . '&to_symbol=' . $to . '&outputsize=full&apikey=' . rawurlencode($key);

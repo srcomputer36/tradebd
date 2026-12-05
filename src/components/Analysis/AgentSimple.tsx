@@ -34,7 +34,7 @@ interface ProviderStatus {
   id: string; name: string; keyPresent: boolean; keyCount: number; keySource: 'panel' | 'env' | 'none';
   billingWarning: boolean; note_bn: string; modelCounts: { active: number; testing: number; inactive: number; cooldown: number };
 }
-interface DataConfig { keyPresent: { twelvedata: boolean; alphavantage: boolean; yahoo: boolean }; keySource?: Record<string, string>; }
+interface DataConfig { keyPresent: { twelvedata: boolean; alphavantage: boolean; tiingo: boolean; polygon: boolean; yahoo: boolean }; keySource?: Record<string, string>; }
 
 const KeyBadge: React.FC<{ present: boolean; source?: string; isBn: boolean }> = ({ present, source, isBn }) => (
   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${present ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300' : 'bg-[#1e293b] border-[#334155] text-slate-500'}`}>
@@ -128,6 +128,8 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
     jobs.push(testData('yahoo'));
     if (dataCfg?.keyPresent?.twelvedata) jobs.push(testData('twelvedata'));
     if (dataCfg?.keyPresent?.alphavantage) jobs.push(testData('alphavantage'));
+    if (dataCfg?.keyPresent?.tiingo) jobs.push(testData('tiingo'));
+    if (dataCfg?.keyPresent?.polygon) jobs.push(testData('polygon'));
     await Promise.all(jobs);
     setMsg(t('সব key পরীক্ষা সম্পন্ন — নিচে ফল দেখুন।', 'All keys tested — see results below.'));
   }, [providers, dataCfg, testAi, testData, t]);
@@ -145,9 +147,11 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
     </div>
   );
 
-  const dataSources: Array<{ id: 'twelvedata' | 'alphavantage'; name: string; hint: string }> = [
+  const dataSources: Array<{ id: 'twelvedata' | 'alphavantage' | 'tiingo' | 'polygon'; name: string; hint: string }> = [
     { id: 'twelvedata', name: 'Twelve Data', hint: t('ফ্রি টিয়ার: ~৮০০ কল/দিন। twelvedata.com থেকে key নিন।', 'Free tier ~800 calls/day. Get a key at twelvedata.com.') },
+    { id: 'tiingo', name: 'Tiingo', hint: t('ফ্রি টিয়ার: ৫০ কল/ঘণ্টা, ১০০/দিন। tiingo.com থেকে key নিন। ইন্ট্রাডে ডেটা।', 'Free tier: 50 calls/hour, 1000/day. Get a key at tiingo.com. Intraday data.') },
     { id: 'alphavantage', name: 'Alpha Vantage', hint: t('ফ্রি টিয়ার: ~২৫ কল/দিন। alphavantage.co থেকে key নিন।', 'Free tier ~25 calls/day. Get a key at alphavantage.co.') },
+    { id: 'polygon', name: 'Polygon / Massive', hint: t('ফ্রি টিয়ার: ৫ কল/মিনিট, দিন-শেষ (EOD) ডেটা। polygon.io থেকে key নিন।', 'Free tier: 5 calls/min, end-of-day data. Get a key at polygon.io.') },
   ];
 
   // একটি key-র টেস্ট ফল দেখানো (সবুজ=কাজ করছে, লাল=করছে না)
@@ -204,7 +208,7 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
       {/* লাইভ মার্কেট ডাটা */}
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-4 py-3.5 flex flex-col gap-2">
         <h3 className="text-[13px] font-extrabold text-slate-100 flex items-center gap-2"><KeyRound className="w-4 h-4 text-[#06b6d4]" />{t('লাইভ মার্কেট ডাটা', 'Live market data')}</h3>
-        <p className="text-[11px] text-slate-500">{t('Yahoo বিনা key-তে চলে। আরও নির্ভুলতার জন্য TwelveData / AlphaVantage key দিতে পারেন। শুধু আসল ডেটা — ডেমো নয়।', 'Yahoo works without a key. Add TwelveData / AlphaVantage for more accuracy. Real data only — no demo.')}</p>
+        <p className="text-[11px] text-slate-500">{t('Yahoo বিনা key-তে চলে। আরও নির্ভুলতার জন্য TwelveData / Tiingo / AlphaVantage / Polygon key দিতে পারেন — শুধু key দিলেই যুক্ত হয়। এই key গুলো মার্কেট অ্যানালাইসিসেও লাইভ ডেটা আনে। শুধু আসল ডেটা — ডেমো নয়।', 'Yahoo works without a key. Add TwelveData / Tiingo / AlphaVantage / Polygon for more accuracy — key-only connect. These keys also power live data in Market Analysis. Real data only — no demo.')}</p>
         <div className="flex flex-col divide-y divide-[#1e293b]">
           <div className="py-2.5">
             <div className="flex items-center gap-2 flex-wrap">

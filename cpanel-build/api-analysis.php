@@ -335,13 +335,14 @@ function tb_http_post_json($url, $headers, $bodyArray, $timeoutSec) {
 function &tb_cache($cacheFile) {
     static $loaded = null;
     if ($loaded === null) {
-        $loaded = tb_store_load($cacheFile, ['candles' => [], 'analysis' => [], 'providerBlocked' => [], 'aiReviews' => [], 'tdWindowStart' => 0, 'tdCreditsUsed' => 0]);
+        $loaded = tb_store_load($cacheFile, ['candles' => [], 'analysis' => [], 'providerBlocked' => [], 'providerBudgets' => [], 'aiReviews' => [], 'tdWindowStart' => 0, 'tdCreditsUsed' => 0]);
         if (!isset($loaded['candles'])) $loaded['candles'] = [];
         if (!isset($loaded['analysis'])) $loaded['analysis'] = [];
         if (!isset($loaded['providerBlocked']) || !is_array($loaded['providerBlocked'])) $loaded['providerBlocked'] = [];
         if (!isset($loaded['aiReviews']) || !is_array($loaded['aiReviews'])) $loaded['aiReviews'] = [];
         if (!isset($loaded['tdWindowStart'])) $loaded['tdWindowStart'] = 0;
         if (!isset($loaded['tdCreditsUsed'])) $loaded['tdCreditsUsed'] = 0;
+        if (!isset($loaded['providerBudgets']) || !is_array($loaded['providerBudgets'])) $loaded['providerBudgets'] = [];
     }
     return $loaded;
 }
@@ -408,6 +409,156 @@ function tb_td_consume(&$cache, $n) {
     $cache['tdCreditsUsed'] += $n;
 }
 
+/* Panel-first market-data key (mirrors Node marketDataKey). The admin panel
+ * stores keys in .tradebd-ai-keys.php; read them here so a pasted key powers
+ * LIVE candles with no .env edit. Falls back to the server env var. */
+function tb_market_data_key($id, $envName) {
+    $store = function_exists('tb_ai_key_store') ? tb_ai_key_store() : [];
+    $panel = isset($store[$id]) ? trim((string) $store[$id]) : '';
+    $raw = $panel !== '' ? $panel : tb_env($envName);
+    $raw = is_string($raw) ? $raw : '';
+    $parts = array_values(array_filter(array_map('trim', explode(',', $raw)), function ($x) { return $x !== ''; }));
+    return isset($parts[0]) ? $parts[0] : '';
+}
+
+/* Rolling-window free-tier budgets for the extra providers (persisted in cache):
+ * AlphaVantage ≈ 25/day → 20; Tiingo ≈ 50/hr → 45; Polygon ≈ 5/min → 4. */
+function tb_provider_budget_remaining(&$cache, $name) {
+    $cfg = ['alphavantage' => [86400000, 20], 'tiingo' => [3600000, 45], 'polygon' => [60000, 4]];
+    if (!isset($cfg[$name])) return PHP_INT_MAX;
+    $now = tb_now_ms();
+    if (!isset($cache['providerBudgets'][$name]) || !is_array($cache['providerBudgets'][$name])) {
+        $cache['providerBudgets'][$name] = ['start' => $now, 'used' => 0];
+    }
+    $st = &$cache['providerBudgets'][$name];
+    if ($now - $st['start'] >= $cfg[$name][0]) { $st['start'] = $now; $st['used'] = 0; }
+    return max(0, $cfg[$name][1] - $st['used']);
+}
+function tb_provider_budget_consume(&$cache, $name, $n) {
+    tb_provider_budget_remaining($cache, $name);
+    $cache['providerBudgets'][$name]['used'] += $n;
+}
+
+/* Timeframe maps for the extra free keyed providers. */
+function tb_tiingo_freq() {
+    return ['5m' => '5min', '15m' => '15min', '1h' => '1hour', '4h' => '4hour', '1d' => '1day', '1w' => '1week'];
+}
+function tb_polygon_tf() {
+    return ['5m' => ['mult' => 5, 'span' => 'minute'], '15m' => ['mult' => 15, 'span' => 'minute'], '1h' => ['mult' => 1, 'span' => 'hour'], '4h' => ['mult' => 4, 'span' => 'hour'], '1d' => ['mult' => 1, 'span' => 'day'], '1w' => ['mult' => 1, 'span' => 'week']];
+}
+function tb_av_tf() {
+    return ['5m' => ['fn' => 'FX_INTRADAY', 'interval' => '5min'], '15m' => ['fn' => 'FX_INTRADAY', 'interval' => '15min'], '1h' => ['fn' => 'FX_INTRADAY', 'interval' => '60min'], '4h' => ['fn' => 'FX_INTRADAY', 'interval' => '60min', 'aggregate' => true], '1d' => ['fn' => 'FX_DAILY', 'interval' => null], '1w' => ['fn' => 'FX_WEEKLY', 'interval' => null]];
+}
+
+/* AlphaVantage "Time Series FX (...)" → candles (optionally aggregated to 4h). */
+function tb_parse_alphavantage($raw, $targetTfMs = null) {
+    $json = json_decode($raw, true);
+    if (!is_array($json)) return null;
+    $key = null;
+    foreach (array_keys($json) as $k) if (strpos($k, 'Time Series FX') === 0) { $key = $k; break; }
+    if ($key === null || !is_array($json[$key])) return null;
+    $candles = [];
+    foreach ($json[$key] as $dt => $row) {
+        $time = strtotime(str_replace(' ', 'T', (string) $dt) . 'Z');
+        if ($time === false) continue;
+        $open = (float) $row['1. open']; $high = (float) $row['2. high']; $low = (float) $row['3. low']; $close = (float) $row['4. close'];
+        if (!is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => $time * 1000, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => 0];
+    }
+    usort($candles, function ($a, $b) { return $a['time'] <=> $b['time']; });
+    if ($targetTfMs) $candles = tb_aggregate_to_timeframe($candles, $targetTfMs);
+    $candles = array_slice($candles, -300);
+    return count($candles) >= 60 ? $candles : null;
+}
+
+/* Tiingo fx prices: [{date, open, high, low, close}] ascending. */
+function tb_parse_tiingo($raw) {
+    $json = json_decode($raw, true);
+    if (!is_array($json)) return null;
+    $candles = [];
+    foreach ($json as $v) {
+        if (!is_array($v) || !isset($v['date'])) continue;
+        $time = strtotime((string) $v['date']);
+        if ($time === false) continue;
+        $open = (float) $v['open']; $high = (float) $v['high']; $low = (float) $v['low']; $close = (float) $v['close'];
+        if (!is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => $time * 1000, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => isset($v['volume']) ? (float) $v['volume'] : 0];
+    }
+    usort($candles, function ($a, $b) { return $a['time'] <=> $b['time']; });
+    $candles = array_slice($candles, -300);
+    return count($candles) >= 60 ? $candles : null;
+}
+
+/* Polygon/Massive aggregates: {results:[{t,o,h,l,c,v}]} — t in milliseconds. */
+function tb_parse_polygon($raw) {
+    $json = json_decode($raw, true);
+    if (!is_array($json) || !isset($json['results']) || !is_array($json['results'])) return null;
+    $candles = [];
+    foreach ($json['results'] as $v) {
+        $time = (float) $v['t']; $open = (float) $v['o']; $high = (float) $v['h']; $low = (float) $v['l']; $close = (float) $v['c'];
+        if (!is_finite($time) || !is_finite($open) || !is_finite($high) || !is_finite($low) || !is_finite($close) || $close <= 0) continue;
+        $candles[] = ['time' => (int) $time, 'open' => $open, 'high' => $high, 'low' => $low, 'close' => $close, 'volume' => isset($v['v']) ? (float) $v['v'] : 0];
+    }
+    usort($candles, function ($a, $b) { return $a['time'] <=> $b['time']; });
+    $candles = array_slice($candles, -300);
+    return count($candles) >= 60 ? $candles : null;
+}
+
+/* AlphaVantage live forex candles (keyed; daily budget; backs off on failure). */
+function tb_fetch_alphavantage($asset, $tfKey, $key, &$cache) {
+    if ($key === '' || !isset($asset['twelveData']) || tb_provider_blocked($cache, 'alphavantage')) return null;
+    $map = tb_av_tf();
+    if (!isset($map[$tfKey]) || tb_provider_budget_remaining($cache, 'alphavantage') <= 0) return null;
+    $m = $map[$tfKey];
+    $parts = explode('/', $asset['twelveData']);
+    if (count($parts) < 2) return null;
+    tb_provider_budget_consume($cache, 'alphavantage', 1);
+    $url = 'https://www.alphavantage.co/query?function=' . $m['fn'] . '&from_symbol=' . $parts[0] . '&to_symbol=' . $parts[1] . '&outputsize=full&apikey=' . rawurlencode($key);
+    if (!empty($m['interval'])) $url .= '&interval=' . $m['interval'];
+    $raw = tb_http_get($url, 12);
+    if ($raw !== null) {
+        $tfs = tb_timeframes();
+        $parsed = tb_parse_alphavantage($raw, !empty($m['aggregate']) ? $tfs[$tfKey]['ms'] : null);
+        if ($parsed) return $parsed;
+    }
+    tb_block_provider($cache, 'alphavantage');
+    return null;
+}
+
+/* Tiingo live forex candles (keyed; hourly budget; backs off on failure). */
+function tb_fetch_tiingo($asset, $tfKey, $key, &$cache) {
+    if ($key === '' || tb_provider_blocked($cache, 'tiingo')) return null;
+    $freqs = tb_tiingo_freq();
+    if (!isset($freqs[$tfKey]) || tb_provider_budget_remaining($cache, 'tiingo') <= 0) return null;
+    tb_provider_budget_consume($cache, 'tiingo', 1);
+    $tfs = tb_timeframes();
+    $start = gmdate('Y-m-d', (int) ((tb_now_ms() - 300 * $tfs[$tfKey]['ms'] * 2) / 1000));
+    $ticker = strtolower(str_replace('/', '', isset($asset['twelveData']) ? $asset['twelveData'] : $asset['symbol']));
+    $url = 'https://api.tiingo.com/tiingo/fx/' . $ticker . '/prices?startDate=' . $start . '&resampleFreq=' . $freqs[$tfKey] . '&token=' . rawurlencode($key);
+    $raw = tb_http_get($url, 12);
+    if ($raw !== null) { $parsed = tb_parse_tiingo($raw); if ($parsed) return $parsed; }
+    tb_block_provider($cache, 'tiingo');
+    return null;
+}
+
+/* Polygon/Massive live forex candles (keyed; per-minute budget; EOD on free). */
+function tb_fetch_polygon($asset, $tfKey, $key, &$cache) {
+    if ($key === '' || tb_provider_blocked($cache, 'polygon')) return null;
+    $ptfs = tb_polygon_tf();
+    if (!isset($ptfs[$tfKey]) || tb_provider_budget_remaining($cache, 'polygon') <= 0) return null;
+    tb_provider_budget_consume($cache, 'polygon', 1);
+    $tfs = tb_timeframes();
+    $now = tb_now_ms();
+    $from = (int) ($now - 300 * $tfs[$tfKey]['ms'] * 2);
+    $ticker = 'C:' . strtoupper(str_replace('/', '', isset($asset['twelveData']) ? $asset['twelveData'] : $asset['symbol']));
+    $pt = $ptfs[$tfKey];
+    $url = 'https://api.polygon.io/v2/aggs/ticker/' . $ticker . '/range/' . $pt['mult'] . '/' . $pt['span'] . '/' . $from . '/' . $now . '?adjusted=true&sort=asc&limit=50000&apiKey=' . rawurlencode($key);
+    $raw = tb_http_get($url, 12);
+    if ($raw !== null) { $parsed = tb_parse_polygon($raw); if ($parsed) return $parsed; }
+    tb_block_provider($cache, 'polygon');
+    return null;
+}
+
 /* Keyless live candles from Yahoo Finance (forex/metals primary, crypto fallback). */
 function tb_fetch_yahoo($asset, $tfKey, &$cache) {
     if (!isset($asset['yahoo']) || tb_provider_blocked($cache, 'yahoo')) return null;
@@ -449,16 +600,20 @@ function tb_prewarm_yahoo($assets, $tfKey, $cacheFile) {
  * otherwise (or on failure) warm the cache from keyless Yahoo Finance. */
 function tb_prewarm_forex($assets, $tfKey, $cacheFile) {
     $cache = &tb_cache($cacheFile);
-    $now = tb_now_ms();
-    $needed = [];
-    foreach ($assets as $a) {
-        $key = $a['id'] . '|' . $tfKey;
-        if (isset($cache['candles'][$key]) && $now - $cache['candles'][$key]['at'] < TB_CANDLE_CACHE_TTL) continue;
-        $needed[] = $a;
-    }
+    $stillNeeded = function () use ($assets, $tfKey, &$cache) {
+        $now = tb_now_ms(); $out = [];
+        foreach ($assets as $a) {
+            $key = $a['id'] . '|' . $tfKey;
+            if (isset($cache['candles'][$key]) && $now - $cache['candles'][$key]['at'] < TB_CANDLE_CACHE_TTL) continue;
+            $out[] = $a;
+        }
+        return $out;
+    };
+    $needed = $stillNeeded();
     if (count($needed) === 0) return;
 
-    $twelveKey = tb_env('TWELVE_DATA_API_KEY');
+    // Preferred: one Twelve Data batch request (panel key → env fallback).
+    $twelveKey = tb_market_data_key('twelvedata', 'TWELVE_DATA_API_KEY');
     if ($twelveKey && !tb_provider_blocked($cache, 'twelvedata')) {
         $batch = [];
         foreach ($needed as $a) { if (isset($a['twelveData'])) $batch[] = $a; }
@@ -481,14 +636,42 @@ function tb_prewarm_forex($assets, $tfKey, $cacheFile) {
                         $any = true;
                     }
                 }
-                if ($any) return;
+                if (!$any) tb_block_provider($cache, 'twelvedata');
+            } else {
+                tb_block_provider($cache, 'twelvedata');
             }
-            tb_block_provider($cache, 'twelvedata');
+        }
+    }
+
+    // Remaining pairs: the other keyed free providers (budget-guarded), same
+    // order as the single-asset path — Tiingo (45/hr) then AlphaVantage (20/day).
+    $needed = $stillNeeded();
+    $tiingoKey = tb_market_data_key('tiingo', 'TIINGO_API_KEY');
+    $avKey = tb_market_data_key('alphavantage', 'ALPHA_VANTAGE_API_KEY');
+    if (count($needed) && ($tiingoKey || $avKey)) {
+        foreach ($needed as $a) {
+            if (!isset($a['twelveData'])) continue;
+            $parsed = $tiingoKey ? tb_fetch_tiingo($a, $tfKey, $tiingoKey, $cache) : null;
+            $note = 'tiingo';
+            if (!$parsed && $avKey) { $parsed = tb_fetch_alphavantage($a, $tfKey, $avKey, $cache); $note = 'alphavantage'; }
+            if ($parsed) $cache['candles'][$a['id'] . '|' . $tfKey] = ['result' => ['candles' => $parsed, 'dataSource' => 'live', 'note' => $note], 'at' => tb_now_ms()];
         }
     }
 
     // Keyless fallback: Yahoo covers every forex pair + metals without a key.
-    tb_prewarm_yahoo($needed, $tfKey, $cacheFile);
+    $needed = $stillNeeded();
+    if (count($needed)) tb_prewarm_yahoo($needed, $tfKey, $cacheFile);
+
+    // Polygon/Massive last (free tier is end-of-day) for anything still missing.
+    $needed = $stillNeeded();
+    $polygonKey = tb_market_data_key('polygon', 'POLYGON_API_KEY');
+    if (count($needed) && $polygonKey) {
+        foreach ($needed as $a) {
+            if (!isset($a['twelveData'])) continue;
+            $parsed = tb_fetch_polygon($a, $tfKey, $polygonKey, $cache);
+            if ($parsed) $cache['candles'][$a['id'] . '|' . $tfKey] = ['result' => ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'polygon'], 'at' => tb_now_ms()];
+        }
+    }
 }
 
 function tb_fetch_candles($asset, $tfKey, $cacheFile) {
@@ -516,23 +699,47 @@ function tb_fetch_candles($asset, $tfKey, $cacheFile) {
         if ($result === null) tb_block_provider($cache, 'binance');
     }
 
-    // Forex/metals: Twelve Data first when a key is configured.
-    if ($result === null && $asset['category'] === 'forex' && isset($asset['twelveData']) && !tb_provider_blocked($cache, 'twelvedata')) {
-        $twelveKey = tb_env('TWELVE_DATA_API_KEY');
-        if ($twelveKey && tb_td_remaining($cache) > 0) {
+    // Forex/metals: keyed providers first (panel key → env fallback), each with
+    // its own free-tier budget + breaker. TwelveData (7/min) → Tiingo (45/hr) →
+    // AlphaVantage (20/day), mirroring the Node single-asset order.
+    if ($result === null && $asset['category'] === 'forex' && isset($asset['twelveData'])) {
+        $twelveKey = tb_market_data_key('twelvedata', 'TWELVE_DATA_API_KEY');
+        if ($twelveKey && !tb_provider_blocked($cache, 'twelvedata') && tb_td_remaining($cache) > 0) {
             tb_td_consume($cache, 1);
             $raw = tb_http_get('https://api.twelvedata.com/time_series?symbol=' . rawurlencode($asset['twelveData']) . '&interval=' . $tf['twelveData'] . '&outputsize=300&apikey=' . rawurlencode($twelveKey), 6);
             $parsed = $raw !== null ? tb_parse_twelvedata($raw) : null;
             if ($parsed) $result = ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'twelvedata'];
             else tb_block_provider($cache, 'twelvedata');
         }
-        // Out of credits / no key → Yahoo below (no forced simulation).
+        if ($result === null) {
+            $tiingoKey = tb_market_data_key('tiingo', 'TIINGO_API_KEY');
+            if ($tiingoKey) {
+                $parsed = tb_fetch_tiingo($asset, $tfKey, $tiingoKey, $cache);
+                if ($parsed) $result = ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'tiingo'];
+            }
+        }
+        if ($result === null) {
+            $avKey = tb_market_data_key('alphavantage', 'ALPHA_VANTAGE_API_KEY');
+            if ($avKey) {
+                $parsed = tb_fetch_alphavantage($asset, $tfKey, $avKey, $cache);
+                if ($parsed) $result = ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'alphavantage'];
+            }
+        }
     }
 
     // Keyless Yahoo Finance: live forex, metals AND crypto fallback.
     if ($result === null) {
         $yahoo = tb_fetch_yahoo($asset, $tfKey, $cache);
         if ($yahoo) $result = ['candles' => $yahoo, 'dataSource' => 'live', 'note' => 'yahoo'];
+    }
+
+    // Polygon/Massive (keyed) last: free tier is end-of-day, a bonus daily source.
+    if ($result === null && $asset['category'] === 'forex' && isset($asset['twelveData'])) {
+        $polygonKey = tb_market_data_key('polygon', 'POLYGON_API_KEY');
+        if ($polygonKey) {
+            $parsed = tb_fetch_polygon($asset, $tfKey, $polygonKey, $cache);
+            if ($parsed) $result = ['candles' => $parsed, 'dataSource' => 'live', 'note' => 'polygon'];
+        }
     }
 
     // Every live source failed/backed off → clearly-labelled simulated fallback.
@@ -1497,7 +1704,7 @@ if ($route === '/bot/data/config' && $method === 'GET') {
     $config = tb_data_load_config(tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE));
     $keys = tb_data_keys();
     $symbols = []; foreach ($config['pairs'] as $p) $symbols[] = $p['symbol'];
-    tb_json_out(['status' => 'success', 'sources' => $config['sources'], 'cacheMinutes' => $config['cacheMinutes'], 'crossCheck' => $config['crossCheck'], 'pairs' => $symbols, 'timeframes' => array_keys(tb_data_tf()), 'keyPresent' => ['twelvedata' => $keys['twelvedata'] !== '', 'alphavantage' => $keys['alphavantage'] !== '', 'yahoo' => true], 'keySource' => array_merge(tb_data_key_sources(), ['yahoo' => 'none']), 'noteBn' => 'সোর্স/পেয়ার বাাতে নলেজ প্যানেলে sources/pairs ধরনের JSON এন্ট্রি যোগ করুন। শুধু আসল ডেটা ব্যবহার হয় — ডেমো নয়।']);
+    tb_json_out(['status' => 'success', 'sources' => $config['sources'], 'cacheMinutes' => $config['cacheMinutes'], 'crossCheck' => $config['crossCheck'], 'pairs' => $symbols, 'timeframes' => array_keys(tb_data_tf()), 'keyPresent' => ['twelvedata' => $keys['twelvedata'] !== '', 'alphavantage' => $keys['alphavantage'] !== '', 'tiingo' => $keys['tiingo'] !== '', 'polygon' => $keys['polygon'] !== '', 'yahoo' => true], 'keySource' => array_merge(tb_data_key_sources(), ['yahoo' => 'none']), 'noteBn' => 'সোর্স/পেয়ার বাাতে নলেজ প্যানেলে sources/pairs ধরনের JSON এন্ট্রি যোগ করুন। শুধু আসল ডেটা ব্যবহার হয় — ডেমো নয়।']);
 }
 
 /* প্যানেল থেকে মার্কেট-ডাটা key সংযোগ (AI key-র মতোই সুরক্ষিত স্টোরে)। */
@@ -1505,7 +1712,7 @@ if ($route === '/bot/data/keys' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
     $body = tb_request_body();
     $source = strtolower(trim((string) ($body['source'] ?? '')));
-    if ($source !== 'twelvedata' && $source !== 'alphavantage') tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন (twelvedata / alphavantage)।'], 400);
+    if (!in_array($source, ['twelvedata', 'alphavantage', 'tiingo', 'polygon'], true)) tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন (twelvedata / alphavantage / tiingo / polygon)।'], 400);
     $key = trim((string) ($body['key'] ?? ''));
     if (strlen($key) > 500) tb_json_out(['status' => 'error', 'error' => 'key অনেক বড় (সর্বোচ্চ ৫০০ অক্ষর)।'], 400);
     if ($key === '' || preg_match('/\s/', str_replace(',', '', $key))) tb_json_out(['status' => 'error', 'error' => 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।'], 400);
@@ -1518,7 +1725,7 @@ if ($route === '/bot/data/keys/remove' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
     $body = tb_request_body();
     $source = strtolower(trim((string) ($body['source'] ?? '')));
-    if ($source !== 'twelvedata' && $source !== 'alphavantage') tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন।'], 400);
+    if (!in_array($source, ['twelvedata', 'alphavantage', 'tiingo', 'polygon'], true)) tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন।'], 400);
     if (!tb_ai_remove_key($source)) tb_json_out(['status' => 'error', 'error' => 'মুছে ফেলা ব্যর্থ হয়েছে।'], 500);
     $cacheFile = tb_data_cache_file(); if (file_exists($cacheFile)) @unlink($cacheFile);
     $keys = tb_data_keys(); $srcs = tb_data_key_sources();
@@ -1552,7 +1759,7 @@ if ($route === '/bot/data/refresh' && $method === 'POST') {
 if ($route === '/bot/data/test' && $method === 'GET') {
     tb_require_admin($TB_SESSIONS_FILE);
     $source = strtolower(trim((string) ($_GET['source'] ?? '')));
-    if (!in_array($source, ['yahoo', 'twelvedata', 'alphavantage'], true)) tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন (yahoo / twelvedata / alphavantage)।'], 400);
+    if (!in_array($source, ['yahoo', 'twelvedata', 'alphavantage', 'tiingo', 'polygon'], true)) tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন (yahoo / twelvedata / alphavantage / tiingo / polygon)।'], 400);
     $keys = tb_data_keys();
     $key = isset($keys[$source]) ? $keys[$source] : '';
     $result = tb_data_test_source($source, $key, tb_now_ms());
