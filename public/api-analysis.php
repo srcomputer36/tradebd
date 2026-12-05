@@ -1344,7 +1344,8 @@ if ($route === '/bot/ai/keys' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
     $body = tb_request_body();
     $pid = substr(trim((string) ($body['providerId'] ?? '')), 0, 40);
-    $key = substr(trim((string) ($body['key'] ?? '')), 0, 1000);
+    $key = trim((string) ($body['key'] ?? ''));
+    if (strlen($key) > 1000) tb_json_out(['status' => 'error', 'error' => 'key অনেক বড় (সর্বোচ্চ ১০০০ অক্ষর)।'], 400);
     $ctx = tb_ai_gather(); $p = null;
     foreach ($ctx['providers'] as $pp) if ($pp['id'] === $pid) { $p = $pp; break; }
     if (!$p) tb_json_out(['status' => 'error', 'error' => 'প্রোভাইডার নেই।'], 404);
@@ -1484,7 +1485,8 @@ if ($route === '/bot/data/keys' && $method === 'POST') {
     $body = tb_request_body();
     $source = strtolower(trim((string) ($body['source'] ?? '')));
     if ($source !== 'twelvedata' && $source !== 'alphavantage') tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন (twelvedata / alphavantage)।'], 400);
-    $key = substr(trim((string) ($body['key'] ?? '')), 0, 500);
+    $key = trim((string) ($body['key'] ?? ''));
+    if (strlen($key) > 500) tb_json_out(['status' => 'error', 'error' => 'key অনেক বড় (সর্বোচ্চ ৫০০ অক্ষর)।'], 400);
     if ($key === '' || preg_match('/\s/', str_replace(',', '', $key))) tb_json_out(['status' => 'error', 'error' => 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।'], 400);
     if (!tb_ai_set_key($source, $key)) tb_json_out(['status' => 'error', 'error' => 'key সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
     $cacheFile = tb_data_cache_file(); if (file_exists($cacheFile)) @unlink($cacheFile);

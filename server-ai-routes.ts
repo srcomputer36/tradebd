@@ -79,9 +79,10 @@ export function registerForexAiRoutes(app: Express): void {
     if (!requireAnalysisCsrf(req, res)) return;
     const ctx = gatherContext();
     const providerId = cleanStr(req.body?.providerId, 40);
-    const key = String(req.body?.key ?? '').trim().slice(0, 1000);
+    const key = String(req.body?.key ?? '').trim();
     const p = ctx.providers.find(x => x.id === providerId);
     if (!p) return res.status(404).json({ status: 'error', error: 'প্রোভাইডার নেই।' });
+    if (key.length > 1000) return res.status(400).json({ status: 'error', error: 'key অনেক বড় (সর্বোচ্চ ১০০০ অক্ষর)।' });
     if (!key || /\s/.test(key.replace(/,/g, ''))) return res.status(400).json({ status: 'error', error: 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।' });
     if (!setProviderKey(providerId, key)) return res.status(500).json({ status: 'error', error: 'key সংরক্ষণ ব্যর্থ হয়েছে।' });
     // key বসানোর সাথে সাথেই নিজে থেকে মডেল খুঁজে পরীক্ষা করে সক্রিয় করি (ব্যবহারকারীকে আলাদা কিছু চাপতে হয় না)।

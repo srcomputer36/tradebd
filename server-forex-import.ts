@@ -15,7 +15,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { requireAnalysisAdmin, requireAnalysisCsrf } from './server-analysis-auth';
-import { loadKnowledge, saveKnowledge, validateEntry, newId as botNewId, type BotKnowledge, type BotKnowledgeType } from './server-forex-bot';
+import { loadKnowledge, saveKnowledge, validateEntry, newId as botNewId, sanitizeSensitiveText, type BotKnowledge, type BotKnowledgeType } from './server-forex-bot';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const blogsFile = fs.existsSync(path.resolve(__dirname, 'public'))
@@ -28,24 +28,9 @@ export const SENSITIVE_NOTE_BN = 'সংবেদনশীল তথ্য ব�
 /*  সংবেদনশীল তথ্য শনাক্ত ও বাদ (key/পাসওয়ার্ড/ইমেইল/ফোন/ব্যালেন্স)        */
 /* ------------------------------------------------------------------ */
 
-const SENSITIVE_PATTERNS: RegExp[] = [
-  /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|access[_-]?key)\s*[:=]\s*\S+/gi,
-  /\bsk-[A-Za-z0-9_-]{10,}\b/g,
-  /\b(?:ghp|github_pat|glpat|xox[baprs]|AIza)[A-Za-z0-9_-]{10,}\b/g,
-  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
-  /(?:\+?88)?01[3-9]\d{8}\b/g,
-  /\+\d[\d\s-]{9,}\d/g,
-  /(?:balance|account|a\/c|acct|ব্যালেন্স|অ্যাকাউন্ট)\s*(?:no|number|নম্বর)?\s*[:=]?\s*\d[\d,.]*/gi,
-];
-
-export function sanitizeImportText(text: string): { text: string; removedCount: number } {
-  let out = String(text || '');
-  let removedCount = 0;
-  for (const re of SENSITIVE_PATTERNS) {
-    out = out.replace(re, () => { removedCount++; return '[সংবেদনশীল তথ্য বাদ]'; });
-  }
-  return { text: out, removedCount };
-}
+// সংবেদনশীল-তথ্য ফিল্টার এখন শেয়ার্ড (server-forex-bot.ts) — হাতে-লেখা নলেজ ও
+// বাল্ক ইম্পোর্ট দুই জায়গাতেই একই নিয়ম। আগের নামটি রপ্তানি থাকে (টেস্ট/ব্যবহার)।
+export { sanitizeSensitiveText as sanitizeImportText } from './server-forex-bot';
 
 /* ------------------------------------------------------------------ */
 /*  বাল্ক পেস্ট ভাগ + auto type                                          */
@@ -142,8 +127,8 @@ export function buildImportBatch(items: ImportItem[], existing: BotKnowledge[], 
   const pool = [...existing];
   let imported = 0, skipped = 0, duplicates = 0, sensitiveRemoved = 0;
   for (const item of Array.isArray(items) ? items : []) {
-    const cleanTitle = sanitizeImportText(String(item?.title || ''));
-    const cleanBody = sanitizeImportText(String(item?.body || ''));
+    const cleanTitle = sanitizeSensitiveText(String(item?.title || ''));
+    const cleanBody = sanitizeSensitiveText(String(item?.body || ''));
     sensitiveRemoved += cleanTitle.removedCount + cleanBody.removedCount;
     const raw = { type: item?.type || autoType(cleanTitle.text, cleanBody.text), title: cleanTitle.text, body: cleanBody.text, link: String(item?.link || '').slice(0, 500), tags: Array.isArray(item?.tags) ? item.tags : [], source };
     const v = validateEntry(raw);
@@ -202,7 +187,7 @@ export function registerForexImportRoutes(app: Express): void {
     const text = String(req.body?.text || '').slice(0, 200000);
     const chunks = splitBulkPaste(text);
     let sensitive = 0;
-    const preview = chunks.map(c => { const s = sanitizeImportText(c.body); sensitive += s.removedCount; return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160) }; });
+    const preview = chunks.map(c => { const s = sanitizeSensitiveText(c.body); sensitive += s.removedCount; return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160) }; });
     res.json({ status: 'success', count: preview.length, items: preview, sensitiveRemoved: sensitive, sensitiveNoteBn: sensitive > 0 ? SENSITIVE_NOTE_BN : null });
   });
 

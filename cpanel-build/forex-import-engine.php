@@ -18,25 +18,13 @@ function tb_import_substr($s, $start, $len = null) {
     return $len === null ? substr($s, $start) : substr($s, $start, $len);
 }
 
-function tb_import_sensitive_patterns() {
-    return [
-        '/(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|access[_-]?key)\s*[:=]\s*\S+/i',
-        '/\bsk-[A-Za-z0-9_-]{10,}\b/',
-        '/\b(?:ghp|github_pat|glpat|xox[baprs]|AIza)[A-Za-z0-9_-]{10,}\b/',
-        '/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/',
-        '/(?:\+?88)?01[3-9]\d{8}\b/',
-        '/\+\d[\d\s-]{9,}\d/',
-        '/(?:balance|account|a\/c|acct|ব্যালেন্স|অ্যাকাউন্ট)\s*(?:no|number|নম্বর)?\s*[:=]?\s*\d[\d,.]*/iu',
-    ];
+// সংবেদনশীল-তথ্য ফিল্টার এখন শেয়ার্ড (forex-bot-engine.php-এর tb_bot_sanitize)।
+// আগের নামগুলো রাখা হয়েছে (টেস্ট/কলাররা এগুলো ব্যবহার করে) — ভেতরে একই ইঞ্জিন।
+if (!function_exists('tb_import_sensitive_patterns')) {
+    function tb_import_sensitive_patterns() { return tb_bot_sensitive_patterns(); }
 }
-
-function tb_import_sanitize($text) {
-    $out = (string) $text;
-    $removed = 0;
-    foreach (tb_import_sensitive_patterns() as $re) {
-        $out = preg_replace_callback($re, function ($m) use (&$removed) { $removed++; return '[সংবেদনশীল তথ্য বাদ]'; }, $out);
-    }
-    return ['text' => $out, 'removedCount' => $removed];
+if (!function_exists('tb_import_sanitize')) {
+    function tb_import_sanitize($text) { return tb_bot_sanitize($text); }
 }
 
 function tb_import_auto_type($title, $body) {

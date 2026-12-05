@@ -3946,13 +3946,33 @@ function cleanTags(v) {
   }
   return out;
 }
+var SENSITIVE_PATTERNS = [
+  /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|access[_-]?key)\s*[:=]\s*\S+/gi,
+  /\bsk-[A-Za-z0-9_-]{10,}\b/g,
+  /\b(?:ghp|github_pat|glpat|xox[baprs]|AIza)[A-Za-z0-9_-]{10,}\b/g,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+  /(?:\+?88)?01[3-9]\d{8}\b/g,
+  /\+\d[\d\s-]{9,}\d/g,
+  /(?:balance|account|a\/c|acct|ব্যালেন্স|অ্যাকাউন্ট)\s*(?:no|number|নম্বর)?\s*[:=]?\s*\d[\d,.]*/gi
+];
+function sanitizeSensitiveText(text) {
+  let out = String(text || "");
+  let removedCount = 0;
+  for (const re of SENSITIVE_PATTERNS) {
+    out = out.replace(re, () => {
+      removedCount++;
+      return "[\u09B8\u0982\u09AC\u09C7\u09A6\u09A8\u09B6\u09C0\u09B2 \u09A4\u09A5\u09CD\u09AF \u09AC\u09BE\u09A6]";
+    });
+  }
+  return { text: out, removedCount };
+}
 function validateEntry(raw, existing) {
   if (!raw || typeof raw !== "object") return { ok: false, error: "\u0985\u09AC\u09C8\u09A7 \u0987\u09A8\u09AA\u09C1\u099F\u0964" };
   const type = raw.type ?? existing?.type;
   if (!BOT_KNOWLEDGE_TYPES.includes(type)) return { ok: false, error: "\u09A7\u09B0\u09A8 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C1\u09A8 (\u09B8\u09CD\u099F\u09CD\u09B0\u09CD\u09AF\u09BE\u099F\u09C7\u099C\u09BF/\u0986\u09B0\u09CD\u099F\u09BF\u0995\u09C7\u09B2/\u09AD\u09BF\u09A1\u09BF\u0993/\u09A1\u09C7\u099F\u09BE \u09A8\u09CB\u099F/\u09B8\u09CB\u09B0\u09CD\u09B8/\u09AA\u09C7\u09AF\u09BC\u09BE\u09B0/\u09B8\u09BF\u09B8\u09CD\u099F\u09C7\u09AE \u09A8\u09BF\u09AF\u09BC\u09AE)\u0964" };
-  const title = cleanStr(raw.title ?? existing?.title, MAX_TITLE);
+  const title = cleanStr(sanitizeSensitiveText(cleanStr(raw.title ?? existing?.title, MAX_TITLE)).text, MAX_TITLE);
   if (!title) return { ok: false, error: "\u09B6\u09BF\u09B0\u09CB\u09A8\u09BE\u09AE \u09A6\u09BF\u09A8\u0964" };
-  const body = cleanStr(raw.body ?? existing?.body, MAX_BODY);
+  const body = cleanStr(sanitizeSensitiveText(cleanStr(raw.body ?? existing?.body, MAX_BODY)).text, MAX_BODY);
   const link = cleanStr(raw.link ?? existing?.link, MAX_LINK);
   if (type === "video" && !body) return { ok: false, error: "\u09AD\u09BF\u09A1\u09BF\u0993 \u09A5\u09C7\u0995\u09C7 \u09AC\u099F \u09B6\u09C1\u09A7\u09C1 \u0986\u09AA\u09A8\u09BE\u09B0 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09B8\u09BE\u09B0\u09BE\u0982\u09B6/\u099F\u09CD\u09B0\u09BE\u09A8\u09CD\u09B8\u0995\u09CD\u09B0\u09BF\u09AA\u09CD\u099F \u09B6\u09BF\u0996\u09AC\u09C7 \u2014 \u09A4\u09BE\u0987 \u09B8\u09BE\u09B0\u09BE\u0982\u09B6 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" };
   if ((type === "sources" || type === "pairs") && body) {
@@ -5120,7 +5140,8 @@ function registerForexDataRoutes(app2) {
     if (source !== "twelvedata" && source !== "alphavantage") {
       return res.status(400).json({ status: "error", error: "\u09B8\u09CB\u09B0\u09CD\u09B8 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C1\u09A8 (twelvedata / alphavantage)\u0964" });
     }
-    const key = String(req.body?.key ?? "").trim().slice(0, 500);
+    const key = String(req.body?.key ?? "").trim();
+    if (key.length > 500) return res.status(400).json({ status: "error", error: "key \u0985\u09A8\u09C7\u0995 \u09AC\u09DC (\u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09EB\u09E6\u09E6 \u0985\u0995\u09CD\u09B7\u09B0)\u0964" });
     if (!key || /\s/.test(key.replace(/,/g, ""))) return res.status(400).json({ status: "error", error: "\u09B8\u09A0\u09BF\u0995 key \u09A6\u09BF\u09A8 (\u0995\u09AE\u09BE \u099B\u09BE\u09DC\u09BE \u09AB\u09BE\u0981\u0995/\u09A8\u09A4\u09C1\u09A8 \u09B2\u09BE\u0987\u09A8 \u09A5\u09BE\u0995\u09AC\u09C7 \u09A8\u09BE)\u0964" });
     const store = loadKeyStore();
     store[source] = key;
@@ -5226,9 +5247,10 @@ function registerForexAiRoutes(app2) {
     if (!requireAnalysisCsrf(req, res)) return;
     const ctx = gatherContext();
     const providerId = cleanStr2(req.body?.providerId, 40);
-    const key = String(req.body?.key ?? "").trim().slice(0, 1e3);
+    const key = String(req.body?.key ?? "").trim();
     const p = ctx.providers.find((x) => x.id === providerId);
     if (!p) return res.status(404).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09A8\u09C7\u0987\u0964" });
+    if (key.length > 1e3) return res.status(400).json({ status: "error", error: "key \u0985\u09A8\u09C7\u0995 \u09AC\u09DC (\u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u09E7\u09E6\u09E6\u09E6 \u0985\u0995\u09CD\u09B7\u09B0)\u0964" });
     if (!key || /\s/.test(key.replace(/,/g, ""))) return res.status(400).json({ status: "error", error: "\u09B8\u09A0\u09BF\u0995 key \u09A6\u09BF\u09A8 (\u0995\u09AE\u09BE \u099B\u09BE\u09DC\u09BE \u09AB\u09BE\u0981\u0995/\u09A8\u09A4\u09C1\u09A8 \u09B2\u09BE\u0987\u09A8 \u09A5\u09BE\u0995\u09AC\u09C7 \u09A8\u09BE)\u0964" });
     if (!setProviderKey(providerId, key)) return res.status(500).json({ status: "error", error: "key \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
     const ctx2 = gatherContext();
@@ -5789,26 +5811,6 @@ import { fileURLToPath as fileURLToPath6 } from "url";
 var __dirname6 = path6.dirname(fileURLToPath6(import.meta.url));
 var blogsFile = fs6.existsSync(path6.resolve(__dirname6, "public")) ? path6.resolve(__dirname6, "public", "blogs-data.json") : path6.resolve(__dirname6, "blogs-data.json");
 var SENSITIVE_NOTE_BN = "\u09B8\u0982\u09AC\u09C7\u09A6\u09A8\u09B6\u09C0\u09B2 \u09A4\u09A5\u09CD\u09AF \u09AC\u09BE\u09A6 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7";
-var SENSITIVE_PATTERNS = [
-  /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|access[_-]?key)\s*[:=]\s*\S+/gi,
-  /\bsk-[A-Za-z0-9_-]{10,}\b/g,
-  /\b(?:ghp|github_pat|glpat|xox[baprs]|AIza)[A-Za-z0-9_-]{10,}\b/g,
-  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
-  /(?:\+?88)?01[3-9]\d{8}\b/g,
-  /\+\d[\d\s-]{9,}\d/g,
-  /(?:balance|account|a\/c|acct|ব্যালেন্স|অ্যাকাউন্ট)\s*(?:no|number|নম্বর)?\s*[:=]?\s*\d[\d,.]*/gi
-];
-function sanitizeImportText(text) {
-  let out = String(text || "");
-  let removedCount = 0;
-  for (const re of SENSITIVE_PATTERNS) {
-    out = out.replace(re, () => {
-      removedCount++;
-      return "[\u09B8\u0982\u09AC\u09C7\u09A6\u09A8\u09B6\u09C0\u09B2 \u09A4\u09A5\u09CD\u09AF \u09AC\u09BE\u09A6]";
-    });
-  }
-  return { text: out, removedCount };
-}
 function splitBulkPaste(text) {
   const parts = String(text || "").split(/^\s*---\s*$/m);
   const out = [];
@@ -5872,8 +5874,8 @@ function buildImportBatch(items, existing, source, now) {
   const pool = [...existing];
   let imported = 0, skipped = 0, duplicates = 0, sensitiveRemoved = 0;
   for (const item of Array.isArray(items) ? items : []) {
-    const cleanTitle = sanitizeImportText(String(item?.title || ""));
-    const cleanBody = sanitizeImportText(String(item?.body || ""));
+    const cleanTitle = sanitizeSensitiveText(String(item?.title || ""));
+    const cleanBody = sanitizeSensitiveText(String(item?.body || ""));
     sensitiveRemoved += cleanTitle.removedCount + cleanBody.removedCount;
     const raw = { type: item?.type || autoType(cleanTitle.text, cleanBody.text), title: cleanTitle.text, body: cleanBody.text, link: String(item?.link || "").slice(0, 500), tags: Array.isArray(item?.tags) ? item.tags : [], source };
     const v = validateEntry(raw);
@@ -5922,7 +5924,7 @@ function registerForexImportRoutes(app2) {
     const chunks = splitBulkPaste(text);
     let sensitive = 0;
     const preview = chunks.map((c) => {
-      const s = sanitizeImportText(c.body);
+      const s = sanitizeSensitiveText(c.body);
       sensitive += s.removedCount;
       return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160) };
     });
@@ -6335,6 +6337,9 @@ registerForexDataRoutes(app);
 registerForexSuggestRoutes(app);
 registerForexJournalRoutes(app);
 registerForexImportRoutes(app);
+app.all(["/api/analysis", "/api/analysis/*"], (_req, res) => {
+  res.status(404).json({ status: "error", error: "Not found" });
+});
 var blogsDataFile = fs7.existsSync(path7.resolve(__dirname7, "public")) ? path7.resolve(__dirname7, "public", "blogs-data.json") : path7.resolve(__dirname7, "blogs-data.json");
 function loadStoredBlogs() {
   try {

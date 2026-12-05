@@ -43,6 +43,7 @@ const KeyBadge: React.FC<{ present: boolean; source?: string; isBn: boolean }> =
 );
 
 export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, isBn }) => {
+  const { authFetch } = auth; // stable callback — effect deps-এ নিরাপদ
   const t = (bn: string, en: string) => (isBn ? bn : en);
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [dataCfg, setDataCfg] = useState<DataConfig | null>(null);
@@ -54,48 +55,48 @@ export const KeysPanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ aut
   const load = useCallback(async () => {
     try {
       const [p, d] = await Promise.all([
-        auth.authFetch('/api/analysis/bot/ai/providers').then(r => r.json()),
-        auth.authFetch('/api/analysis/bot/data/config').then(r => r.json()),
+        authFetch('/api/analysis/bot/ai/providers').then(r => r.json()),
+        authFetch('/api/analysis/bot/data/config').then(r => r.json()),
       ]);
       if (p.status === 'success') setProviders(p.providers || []);
       if (d.status === 'success') setDataCfg(d);
     } catch { /* session handled by authFetch */ }
-  }, [auth]);
+  }, [authFetch]);
   useEffect(() => { load(); }, [load]);
 
   const saveAi = useCallback(async (pid: string) => {
     setBusy(pid); setMsg(null);
     try {
-      const r = await auth.authFetch('/api/analysis/bot/ai/keys', { method: 'POST', body: JSON.stringify({ providerId: pid, key: val }) });
+      const r = await authFetch('/api/analysis/bot/ai/keys', { method: 'POST', body: JSON.stringify({ providerId: pid, key: val }) });
       const j = await r.json();
       if (j.status === 'success') { const n = j.autoSetup?.active || 0; setMsg(n > 0 ? t(`সংযুক্ত! ${n}টি ফ্রি মডেল সক্রিয় হয়েছে।`, `Connected! ${n} free models active.`) : t('key সংযুক্ত হয়েছে। মডেল খোঁজা চলছে…', 'Key connected. Discovering models…')); setVal(''); setOpen(null); await load(); }
       else setMsg(j.error || t('ব্যর্থ হয়েছে।', 'Failed.'));
     } catch { setMsg(t('সংযোগ করা যায়নি।', 'Could not connect.')); }
     setBusy(null);
-  }, [auth, val, load, t]);
+  }, [authFetch, val, load, t]);
 
   const removeAi = useCallback(async (pid: string) => {
     setBusy(pid);
-    try { await auth.authFetch('/api/analysis/bot/ai/keys/remove', { method: 'POST', body: JSON.stringify({ providerId: pid }) }); setMsg(t('key মুছে ফেলা হয়েছে।', 'Key removed.')); setOpen(null); await load(); } catch { /* */ }
+    try { await authFetch('/api/analysis/bot/ai/keys/remove', { method: 'POST', body: JSON.stringify({ providerId: pid }) }); setMsg(t('key মুছে ফেলা হয়েছে।', 'Key removed.')); setOpen(null); await load(); } catch { /* */ }
     setBusy(null);
-  }, [auth, load, t]);
+  }, [authFetch, load, t]);
 
   const saveData = useCallback(async (source: string) => {
     setBusy(source); setMsg(null);
     try {
-      const r = await auth.authFetch('/api/analysis/bot/data/keys', { method: 'POST', body: JSON.stringify({ source, key: val }) });
+      const r = await authFetch('/api/analysis/bot/data/keys', { method: 'POST', body: JSON.stringify({ source, key: val }) });
       const j = await r.json();
       if (j.status === 'success') { setMsg(t('মার্কেট-ডাটা key সংযুক্ত হয়েছে।', 'Market-data key connected.')); setVal(''); setOpen(null); await load(); }
       else setMsg(j.error || t('ব্যর্থ হয়েছে।', 'Failed.'));
     } catch { setMsg(t('সংযোগ করা যায়নি।', 'Could not connect.')); }
     setBusy(null);
-  }, [auth, val, load, t]);
+  }, [authFetch, val, load, t]);
 
   const removeData = useCallback(async (source: string) => {
     setBusy(source);
-    try { await auth.authFetch('/api/analysis/bot/data/keys/remove', { method: 'POST', body: JSON.stringify({ source }) }); setMsg(t('key মুছে ফেলা হয়েছে।', 'Key removed.')); setOpen(null); await load(); } catch { /* */ }
+    try { await authFetch('/api/analysis/bot/data/keys/remove', { method: 'POST', body: JSON.stringify({ source }) }); setMsg(t('key মুছে ফেলা হয়েছে।', 'Key removed.')); setOpen(null); await load(); } catch { /* */ }
     setBusy(null);
-  }, [auth, load, t]);
+  }, [authFetch, load, t]);
 
   const toggleOpen = (id: string) => { setOpen(o => o === id ? null : id); setVal(''); setMsg(null); };
 
@@ -179,6 +180,7 @@ const TYPE_LABEL: Record<KnowledgeType, [string, string]> = {
 const EMPTY_FORM = { type: 'strategy' as KnowledgeType, title: '', body: '', link: '', tags: '', alwaysSend: false };
 
 export const KnowledgePanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, isBn }) => {
+  const { authFetch } = auth; // stable callback — effect deps-এ নিরাপদ
   const t = (bn: string, en: string) => (isBn ? bn : en);
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [form, setForm] = useState({ ...EMPTY_FORM });
@@ -190,8 +192,8 @@ export const KnowledgePanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = (
   const fileRef = React.useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
-    try { const r = await auth.authFetch('/api/analysis/bot/knowledge'); const j = await r.json(); if (j.status === 'success') setEntries(j.entries || []); } catch { /* */ }
-  }, [auth]);
+    try { const r = await authFetch('/api/analysis/bot/knowledge'); const j = await r.json(); if (j.status === 'success') setEntries(j.entries || []); } catch { /* */ }
+  }, [authFetch]);
   useEffect(() => { load(); }, [load]);
 
   const save = useCallback(async () => {
@@ -199,42 +201,42 @@ export const KnowledgePanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = (
     try {
       const payload = { type: form.type, title: form.title, body: form.body, link: form.link, tags: form.tags.split(',').map(x => x.trim()).filter(Boolean), alwaysSend: form.alwaysSend };
       const url = editingId ? `/api/analysis/bot/knowledge/${editingId}` : '/api/analysis/bot/knowledge';
-      const r = await auth.authFetch(url, { method: editingId ? 'PUT' : 'POST', body: JSON.stringify(payload) });
+      const r = await authFetch(url, { method: editingId ? 'PUT' : 'POST', body: JSON.stringify(payload) });
       const j = await r.json();
       if (j.status === 'success') { setMsg(editingId ? t('সম্পাদনা সংরক্ষিত।', 'Edit saved.') : t('নলেজ যোগ হয়েছে।', 'Knowledge added.')); setForm({ ...EMPTY_FORM }); setEditingId(null); setShowForm(false); await load(); }
       else setErr(j.error || t('সংরক্ষণ ব্যর্থ।', 'Save failed.'));
     } catch { setErr(t('সংরক্ষণ ব্যর্থ।', 'Save failed.')); }
     setBusy(false);
-  }, [auth, form, editingId, load, t]);
+  }, [authFetch, form, editingId, load, t]);
 
   const remove = useCallback(async (id: string) => {
     if (!confirm(t('এই এন্ট্রি মুছে ফেলবেন?', 'Delete this entry?'))) return;
-    try { await auth.authFetch(`/api/analysis/bot/knowledge/${id}`, { method: 'DELETE' }); await load(); } catch { /* */ }
-  }, [auth, load, t]);
+    try { await authFetch(`/api/analysis/bot/knowledge/${id}`, { method: 'DELETE' }); await load(); } catch { /* */ }
+  }, [authFetch, load, t]);
 
   const toggle = useCallback(async (id: string) => {
-    try { await auth.authFetch(`/api/analysis/bot/knowledge/${id}/toggle`, { method: 'POST', body: JSON.stringify({}) }); await load(); } catch { /* */ }
-  }, [auth, load]);
+    try { await authFetch(`/api/analysis/bot/knowledge/${id}/toggle`, { method: 'POST', body: JSON.stringify({}) }); await load(); } catch { /* */ }
+  }, [authFetch, load]);
 
   const startEdit = (e: KnowledgeEntry) => { setEditingId(e.id); setForm({ type: e.type, title: e.title, body: e.body, link: e.link, tags: e.tags.join(', '), alwaysSend: e.alwaysSend }); setShowForm(true); setMsg(null); setErr(null); };
 
   const exportBackup = useCallback(async () => {
     try {
-      const r = await auth.authFetch('/api/analysis/bot/knowledge/export'); const j = await r.json();
+      const r = await authFetch('/api/analysis/bot/knowledge/export'); const j = await r.json();
       if (j.status === 'success') { const blob = new Blob([JSON.stringify(j.export, null, 2)], { type: 'application/json' }); const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = `tradebd-knowledge-${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(u); setMsg(t('ব্যাকআপ ডাউনলোড হয়েছে।', 'Backup downloaded.')); }
     } catch { /* */ }
-  }, [auth, t]);
+  }, [authFetch, t]);
 
   const importBackup = useCallback(async (file: File) => {
     try {
       const parsed = JSON.parse(await file.text()); const list = Array.isArray(parsed) ? parsed : parsed.entries;
       if (!Array.isArray(list)) throw new Error('bad');
-      const r = await auth.authFetch('/api/analysis/bot/knowledge/import', { method: 'POST', body: JSON.stringify({ entries: list, mode: 'merge' }) }); const j = await r.json();
+      const r = await authFetch('/api/analysis/bot/knowledge/import', { method: 'POST', body: JSON.stringify({ entries: list, mode: 'merge' }) }); const j = await r.json();
       if (j.status === 'success') { setMsg(t(`ইম্পোর্ট: ${j.imported}টি যোগ, ${j.duplicates}টি ডুপ্লিকেট বাদ।`, `Import: ${j.imported} added, ${j.duplicates} duplicates skipped.`)); await load(); }
       else setErr(j.error || t('ইম্পোর্ট ব্যর্থ।', 'Import failed.'));
     } catch { setErr(t('ফাইলটি বৈধ নলেজ JSON নয়।', 'Not a valid knowledge JSON file.')); }
     if (fileRef.current) fileRef.current.value = '';
-  }, [auth, load, t]);
+  }, [authFetch, load, t]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -254,7 +256,7 @@ export const KnowledgePanel: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = (
         <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-4 py-3.5 flex flex-col gap-2.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1"><span className="text-[10px] text-slate-500 font-bold">{t('ধরন', 'Type')}</span>
-              <select value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value as KnowledgeType, alwaysSend: e.target.value === 'system-rules' ? true : f.alwaysSend }))} className={inputCls}>
+              <select value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value as KnowledgeType, alwaysSend: e.target.value === 'system-rules' ? true : (f.type === 'system-rules' ? false : f.alwaysSend) }))} className={inputCls}>
                 {(Object.keys(TYPE_LABEL) as KnowledgeType[]).map(k => <option key={k} value={k}>{t(TYPE_LABEL[k][0], TYPE_LABEL[k][1])}</option>)}
               </select></label>
             <label className="flex flex-col gap-1"><span className="text-[10px] text-slate-500 font-bold">{t('শিরোনাম', 'Title')}</span>
@@ -338,7 +340,8 @@ export const AgentSimple: React.FC<{ auth: AnalysisAuth; analysisPanel?: React.R
         ))}
       </div>
 
-      {tab === 'agent' && <AgentRunner auth={auth} isBn={isBn} />}
+      {/* এজেন্ট সবসময় mounted থাকে (লুকানো) — ট্যাব বদলালে চলমান রান/রিপোর্ট হারায় না */}
+      <div className={tab === 'agent' ? '' : 'hidden'}><AgentRunner auth={auth} isBn={isBn} /></div>
       {tab === 'analysis' && analysisPanel}
       {tab === 'setup' && (
         <>

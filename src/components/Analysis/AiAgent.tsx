@@ -118,11 +118,21 @@ export const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ a
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<AgentStep[]>([]);
   const [report, setReport] = useState<AgentReport | null>(null);
+  // আনমাউন্ট (লগআউট/পেজ ছাড়া) হলে চলমান fetch বন্ধ করি — যাতে ব্যাকএন্ডে
+  // অপ্রয়োজনীয় কল (সাজেশন ক্যাপ/AI কোটা) খরচ না হয় ও setState না হয়।
+  const aliveRef = React.useRef(true);
+  const abortRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; abortRef.current?.abort(); };
+  }, []);
 
-  const setStep = (key: string, patch: Partial<AgentStep>) => setSteps(prev => prev.map(s => s.key === key ? { ...s, ...patch } : s));
+  const setStep = (key: string, patch: Partial<AgentStep>) => { if (!aliveRef.current) return; setSteps(prev => prev.map(s => s.key === key ? { ...s, ...patch } : s)); };
 
   const run = useCallback(async () => {
     if (running) return;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setRunning(true);
     const init: AgentStep[] = [
       { key: 'data', labelBn: 'মার্কেট ডেটা যাচাই', labelEn: 'Verify market data', status: 'pending' },
@@ -139,7 +149,7 @@ export const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ a
     // ধাপ ১: ডেটা যাচাই
     setStep('data', { status: 'running' });
     try {
-      const r = await auth.authFetch(`/api/analysis/bot/data/quote?pair=${encodeURIComponent(pair)}&tf=${tf}`);
+      const r = await auth.authFetch(`/api/analysis/bot/data/quote?pair=${encodeURIComponent(pair)}&tf=${tf}`, { signal: ctrl.signal });
       const j = await r.json();
       rep.dataVerdict = j.verdict; rep.dataSource = j.chosen; rep.dataOk = j.ok; rep.dataMessages = j.messagesBn;
       setStep('data', { status: j.ok ? 'done' : 'warn', detailBn: j.ok ? `${t('সোর্স', 'Source')}: ${j.chosen}` : (j.messagesBn?.[0] || t('ডেটা যাচাই হয়নি', 'Data not verified')) });
@@ -150,7 +160,7 @@ export const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ a
     setStep('analyze', { status: 'running' });
     let analysis: any = null;
     try {
-      const r = await auth.authFetch(`/api/analysis/analyze?asset=${assetIdOf(pair)}&tf=${tf}&riskPct=${riskPct}`);
+      const r = await auth.authFetch(`/api/analysis/analyze?asset=${assetIdOf(pair)}&tf=${tf}&riskPct=${riskPct}`, { signal: ctrl.signal });
       const j = await r.json();
       if (j.status === 'success') {
         analysis = j.analysis;
@@ -171,7 +181,7 @@ export const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ a
     // ধাপ ৪: সাজেশন কার্ড
     setStep('suggest', { status: 'running' });
     try {
-      const r = await auth.authFetch('/api/analysis/bot/suggest', { method: 'POST', headers: H, body: JSON.stringify({ tf, pairs: [pair], settings: { balance, riskPct } }) });
+      const r = await auth.authFetch('/api/analysis/bot/suggest', { method: 'POST', headers: H, signal: ctrl.signal, body: JSON.stringify({ tf, pairs: [pair], settings: { balance, riskPct } }) });
       const j = await r.json();
       const card = (j.cards && j.cards[0]) || (j.rejected && j.rejected[0]) || null;
       rep.card = card;
@@ -183,13 +193,12 @@ export const AgentRunner: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ a
     setStep('ai', { status: 'running' });
     try {
       const q = t('এই পেয়ারের বর্তমান অবস্থা বিশ্লেষণ করুন — ডেটার অবস্থা, মার্কেট বায়াস, কোন নিয়ম মিলেছে/মেলেনি, এবং ঝুঁকি। সংখ্যা বানাবেন না।', 'Analyze the current state of this pair — data status, market bias, which rules matched/unmatched, and risk. Do not invent numbers.');
-      const r = await auth.authFetch('/api/analysis/bot/chat', { method: 'POST', headers: H, body: JSON.stringify({ question: q, pair, tf }) });
+      const r = await auth.authFetch('/api/analysis/bot/chat', { method: 'POST', headers: H, signal: ctrl.signal, body: JSON.stringify({ question: q, pair, tf }) });
       const j = await r.json();
       if (j.status === 'success') { rep.aiAnswer = j.answer; setStep('ai', { status: 'done', detailBn: j.modelId || 'AI' }); }
       else { rep.aiError = j.error; setStep('ai', { status: 'warn', detailBn: j.error || t('AI অনুপলব্ধ', 'AI unavailable') }); }
     } catch { setStep('ai', { status: 'warn', detailBn: t('AI অনুপলব্ধ', 'AI unavailable') }); }
-    setReport({ ...rep });
-    setRunning(false);
+    if (aliveRef.current) { setReport({ ...rep }); setRunning(false); }
   }, [auth.authFetch, pair, tf, balance, riskPct, running, isBn]);
 
   const signalMeta = (s?: string) => s === 'BUY' ? { Icon: TrendingUp, cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/50', label: 'BUY' } : s === 'SELL' ? { Icon: TrendingDown, cls: 'text-rose-300 bg-rose-500/15 border-rose-500/50', label: 'SELL' } : { Icon: Minus, cls: 'text-slate-300 bg-[#1e293b] border-[#334155]', label: t('নিরপেক্ষ', 'NEUTRAL') };
