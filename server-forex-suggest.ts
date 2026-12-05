@@ -16,9 +16,10 @@ import type { Express, Request, Response } from 'express';
 import { requireAnalysisAdmin, requireAnalysisCsrf } from './server-analysis-auth';
 import {
   getAnalysis, findAssetBySymbol, forexAssets, isValidAnalysisTf, matchStrategies,
-  normalizeSpecSettings, DEFAULT_SPEC_SETTINGS, countTrades,
+  normalizeSpecSettings, DEFAULT_SPEC_SETTINGS, countTrades, estimateSpreadPrice,
   type AnalysisAsset, type StrategyMatch,
 } from './server-analysis';
+import { pipSizeOf } from './server-forex-data';
 import { loadKnowledge } from './server-forex-bot';
 
 /* ------------------------------------------------------------------ */
@@ -93,12 +94,23 @@ export function normalizeSuggestSettings(raw: any): SuggestSettings {
   };
 }
 
-/** লট = (ব্যালেন্স × ঝুঁকি%) ÷ (SL pips × pip value)। সর্বনিম্ন ০.০১। */
+/** লট = (ব্যালেন্স × ঝুঁকি%) ÷ (SL pips × pip value)। সর্বনিম্ন ০.০১।
+ *  লট-স্টেপে নিচে round (floor) — কখনো ঝুঁকি-বাজেটের উপরে যায় না। */
 export function calcLot(balance: number, riskPct: number, slPips: number, pipValue: number): number | null {
   if (!(slPips > 0) || !(pipValue > 0) || !(balance > 0)) return null;
   const riskAmount = balance * (riskPct / 100);
   const lot = riskAmount / (slPips * pipValue);
-  return Math.max(0.01, Math.round(lot * 100) / 100);
+  return Math.max(0.01, Math.floor(lot * 100) / 100);
+}
+
+/** স্প্রেড অনুমান (পিপ) + সর্বোচ্চ সীমা; রোলওভার উইন্ডোতে স্প্রেড ~৩× ধরা হয়।
+ *  মেটালে সীমা ৩০ পিপ, অন্য ফরেক্সে ২.৫ পিপ — অনুমান সীমা ছাড়ালে ব্লক। */
+export function spreadAssessment(asset: AnalysisAsset, price: number, sessionState: string): { spreadPips: number; maxSpreadPips: number } {
+  const pip = pipSizeOf(asset.symbol);
+  const mult = sessionState === 'ROLLOVER' ? 3 : 1;
+  const spreadPips = Math.round((estimateSpreadPrice(asset, price) * mult / pip) * 10) / 10;
+  const maxSpreadPips = asset.symbol.startsWith('XAU') || asset.symbol.startsWith('XAG') ? 30 : 2.5;
+  return { spreadPips, maxSpreadPips };
 }
 
 export function riskAmountOf(balance: number, riskPct: number): number {
@@ -231,15 +243,18 @@ export async function scanSuggestions(opts: SuggestScanOptions): Promise<{ cards
       const score = ruleMatchScore(matched.length, totalRules);
       const entry = sug.entryLow != null && sug.entryHigh != null ? (sug.entryLow + sug.entryHigh) / 2 : (sug.entryLow ?? sug.entryHigh);
       const sl = sug.stopLoss;
-      const pip = asset.symbol.endsWith('JPY') ? 0.01 : (asset.symbol.startsWith('XAU') ? 0.01 : asset.symbol.startsWith('XAG') ? 0.001 : 0.0001);
+      const pip = pipSizeOf(asset.symbol);
       const slPips = entry != null && sl != null ? pipsBetween(entry, sl, pip) : null;
       const lot = entry != null && slPips != null ? calcLot(settings.balance, settings.riskPct, slPips, settings.pipValue) : null;
       const rr = sug.riskReward ?? (entry != null && sl != null && sug.takeProfit1 != null ? calcRR(entry, sl, sug.takeProfit1) : null);
       const dataOk = analysis.source.verdict === 'OK' && analysis.dataSource === 'live';
       const newsActive = analysis.fundamental?.newsBlackout?.active === true;
+      const sessState = analysis.broker?.session?.state || 'OPEN';
+      const spread = spreadAssessment(asset, entry ?? asset.basePrice, sessState);
       const openSameBase = Math.max(...baseCurrencies(asset.symbol).map(c => opts.openSameBase?.[c] ?? 0), 0);
       const blockReasons = suggestBlocks({
         dataOk, newsActive, score, threshold: settings.threshold, hasSL: sl != null,
+        spreadPips: entry != null ? spread.spreadPips : null, maxSpreadPips: spread.maxSpreadPips,
         openSameBase, maxOpenSameBase: settings.maxOpenSameBase,
         tradesToday: opts.tradesToday ?? 0, maxTradesPerDay: settings.maxTradesPerDay,
         tradesWeek: opts.tradesWeek ?? 0, maxTradesPerWeek: settings.maxTradesPerWeek,

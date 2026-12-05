@@ -54,6 +54,22 @@ export function splitBulkPaste(text: string): ParsedChunk[] {
   return out;
 }
 
+/** বাল্ক পেস্ট প্রিভিউ — প্রতিটি chunk ইম্পোর্টে বৈধ কি না (willSkip) + সংবেদনশীল গণনা।
+ *  ইম্পোর্টের আগেই ব্যবহারকারী দেখতে পান কোন অংশ বাদ পড়বে (যেমন সারাংশহীন ভিডিও)। */
+export function previewBulkPaste(text: string): { count: number; items: Array<{ title: string; type: BotKnowledgeType; chars: number; excerpt: string; valid: boolean }>; sensitiveRemoved: number; sensitiveNoteBn: string | null; willSkip: number } {
+  const chunks = splitBulkPaste(String(text || '').slice(0, 200000));
+  let sensitive = 0, willSkip = 0;
+  const items = chunks.map(c => {
+    const s = sanitizeSensitiveText(c.body);
+    sensitive += s.removedCount;
+    const ct = sanitizeSensitiveText(c.title);
+    const v = validateEntry({ type: c.type, title: ct.text, body: s.text });
+    if (!v.ok) willSkip++;
+    return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160), valid: v.ok };
+  });
+  return { count: items.length, items, sensitiveRemoved: sensitive, sensitiveNoteBn: sensitive > 0 ? SENSITIVE_NOTE_BN : null, willSkip };
+}
+
 /** শিরোনাম/লেখা থেকে ধরন অনুমান। */
 export function autoType(title: string, body: string): BotKnowledgeType {
   const hay = `${title} ${body}`.toLowerCase();
@@ -184,11 +200,8 @@ export function registerForexImportRoutes(app: Express): void {
   // বাল্ক পেস্ট প্রিভিউ (ভাগ + auto type + সংবেদনশীল গণনা)।
   app.post(`${BASE}/import/preview`, requireAnalysisAdmin, (req: Request, res: Response) => {
     if (!requireAnalysisCsrf(req, res)) return;
-    const text = String(req.body?.text || '').slice(0, 200000);
-    const chunks = splitBulkPaste(text);
-    let sensitive = 0;
-    const preview = chunks.map(c => { const s = sanitizeSensitiveText(c.body); sensitive += s.removedCount; return { title: c.title, type: c.type, chars: c.body.length, excerpt: s.text.slice(0, 160) }; });
-    res.json({ status: 'success', count: preview.length, items: preview, sensitiveRemoved: sensitive, sensitiveNoteBn: sensitive > 0 ? SENSITIVE_NOTE_BN : null });
+    const r = previewBulkPaste(String(req.body?.text || ''));
+    res.json({ status: 'success', ...r });
   });
 
   // নির্বাচিত আইটেম ইম্পোর্ট (চেকবক্স) → রিপোর্ট + batchId।

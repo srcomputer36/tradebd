@@ -230,27 +230,50 @@ function tdConsumeCredits(n: number): void {
  * Rolling-window rate budgets for the extra free providers, mirroring the
  * TwelveData credit guard so a multi-pair scan never blows a free quota:
  *   - AlphaVantage free ≈ 25 requests/day  → cap 20/day (headroom).
- *   - Tiingo Starter ≈ 50 requests/hour    → cap 45/hour.
+ *   - Tiingo Starter ≈ 50 requests/hour, 1,000/day → cap 45/hour + 900/day.
  *   - Polygon/Massive free ≈ 5 calls/min   → cap 4/min.
  * Pairs beyond a budget fall through to the next provider / keyless Yahoo.
+ * State persists to market-analysis-budgets.json (PHP mirrors it in tb_cache),
+ * so a server restart cannot reset a free quota mid-window.
  */
 const PROVIDER_BUDGETS: Record<string, { windowMs: number; max: number }> = {
   alphavantage: { windowMs: 86_400_000, max: 20 },
   tiingo: { windowMs: 3_600_000, max: 45 },
+  tiingo_daily: { windowMs: 86_400_000, max: 900 },
   polygon: { windowMs: 60_000, max: 4 },
 };
+const BUDGETS_FILE = path.resolve(__dirname, 'market-analysis-budgets.json');
 const providerBudgetState: Record<string, { start: number; used: number }> = {};
-function providerBudgetRemaining(name: string): number {
+let budgetStateLoaded = false;
+function loadBudgetState(): void {
+  if (budgetStateLoaded) return;
+  budgetStateLoaded = true;
+  try {
+    const j = JSON.parse(fs.readFileSync(BUDGETS_FILE, 'utf-8'));
+    if (j && typeof j === 'object') {
+      for (const k of Object.keys(PROVIDER_BUDGETS)) {
+        const s = (j as any)[k];
+        if (s && Number.isFinite(s.start) && Number.isFinite(s.used) && s.used >= 0) providerBudgetState[k] = { start: s.start, used: s.used };
+      }
+    }
+  } catch { /* first run / corrupt file → fresh windows */ }
+}
+function saveBudgetState(): void {
+  try { fs.writeFileSync(BUDGETS_FILE, JSON.stringify(providerBudgetState), 'utf-8'); } catch { /* best-effort */ }
+}
+export function providerBudgetRemaining(name: string): number {
   const cfg = PROVIDER_BUDGETS[name];
   if (!cfg) return Infinity;
+  loadBudgetState();
   const now = Date.now();
   const st = providerBudgetState[name] || (providerBudgetState[name] = { start: now, used: 0 });
   if (now - st.start >= cfg.windowMs) { st.start = now; st.used = 0; }
   return Math.max(0, cfg.max - st.used);
 }
-function providerBudgetConsume(name: string, n: number): void {
+export function providerBudgetConsume(name: string, n: number): void {
   providerBudgetRemaining(name);
   providerBudgetState[name].used += n;
+  saveBudgetState();
 }
 
 /**
@@ -994,10 +1017,11 @@ async function fetchYahooCandles(asset: AnalysisAsset, tfKey: string): Promise<C
 
 // Tiingo fx resample frequency per timeframe (Starter free: 50 req/hr).
 const TIINGO_FREQ: Record<string, string> = { '5m': '5min', '15m': '15min', '1h': '1hour', '4h': '4hour', '1d': '1day', '1w': '1week' };
-// Polygon/Massive aggregate multiplier + timespan (free: 5 calls/min, EOD).
+// Polygon/Massive aggregate multiplier + timespan (free: 5 calls/min, EOD-only).
+// ফ্রি প্ল্যানে intraday বার নেই — তাই শুধু 1d/1d→1w; অন্য tf-তে কল হয় না
+// (কোটা নষ্ট হয় না, পুরনো বারে false STALE/MISMATCH হয় না)।
 const POLYGON_TF: Record<string, { mult: number; span: string }> = {
-  '5m': { mult: 5, span: 'minute' }, '15m': { mult: 15, span: 'minute' }, '1h': { mult: 1, span: 'hour' },
-  '4h': { mult: 4, span: 'hour' }, '1d': { mult: 1, span: 'day' }, '1w': { mult: 1, span: 'week' },
+  '1d': { mult: 1, span: 'day' }, '1w': { mult: 1, span: 'week' },
 };
 // AlphaVantage FX function + interval per timeframe (free ≈ 25 req/day).
 const AV_TF: Record<string, { fn: string; interval: string | null; aggregate?: boolean }> = {
@@ -1084,8 +1108,9 @@ async function fetchAlphaVantageCandles(asset: AnalysisAsset, tfKey: string, key
 async function fetchTiingoCandles(asset: AnalysisAsset, tfKey: string, key: string): Promise<Candle[] | null> {
   if (!key || providerBlocked('tiingo')) return null;
   const freq = TIINGO_FREQ[tfKey];
-  if (!freq || providerBudgetRemaining('tiingo') <= 0) return null;
+  if (!freq || providerBudgetRemaining('tiingo') <= 0 || providerBudgetRemaining('tiingo_daily') <= 0) return null;
   providerBudgetConsume('tiingo', 1);
+  providerBudgetConsume('tiingo_daily', 1);
   const start = new Date(Date.now() - CANDLE_COUNT * TIMEFRAMES[tfKey].ms * 2).toISOString().slice(0, 10);
   const url = `https://api.tiingo.com/tiingo/fx/${tiingoTicker(asset)}/prices?startDate=${start}&resampleFreq=${freq}&token=${encodeURIComponent(key)}`;
   try {
@@ -2769,7 +2794,7 @@ export interface QualityInfo {
 }
 
 /** Broker-agnostic spread estimate in price units (dominant trading cost). */
-function estimateSpreadPrice(asset: AnalysisAsset, price: number): number {
+export function estimateSpreadPrice(asset: AnalysisAsset, price: number): number {
   if (asset.category === 'crypto') return price * 0.0005; // ~0.05%
   if (asset.id === 'xau-usd') return 0.01 * 20;            // gold ~20 pips
   if (asset.id === 'xag-usd') return 0.001 * 20;           // silver ~20 pips
@@ -3009,8 +3034,9 @@ export interface SourceStatus {
 export function sourcePriority(name: string): number {
   const n = String(name || '').toLowerCase();
   if (n === 'broker' || n === 'oanda') return 0;
-  if (n === 'twelvedata' || n === 'alphavantage' || n === 'binance') return 1;
+  if (n === 'twelvedata' || n === 'alphavantage' || n === 'binance' || n === 'tiingo') return 1;
   if (n === 'yahoo') return 2;
+  if (n === 'polygon') return 3;   // ফ্রি প্ল্যানে EOD — intraday-তে Yahoo-র নিচে
   if (n === 'simulated' || n === 'live-unreachable') return 9;
   return 5;
 }
@@ -4078,10 +4104,11 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
   const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
 
   // §2 source integrity: cross-check the focus pairs against a second feed when
-  // a paid primary (Twelve Data) is available; apply priority/freshness/Yahoo rules.
+  // a keyed primary (Twelve Data / Tiingo / Alpha Vantage) is available; apply
+  // priority/freshness/Yahoo rules.
   const feeds: SourceFeed[] = [{ source: note || dataSource, fetchedAt: Date.now(), candles: allCandles }];
   const CROSS_CHECK_IDS = ['eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
-  if (note === 'twelvedata' && asset.category === 'forex' && CROSS_CHECK_IDS.includes(asset.id)) {
+  if ((note === 'twelvedata' || note === 'tiingo' || note === 'alphavantage') && asset.category === 'forex' && CROSS_CHECK_IDS.includes(asset.id)) {
     try {
       const yc = await fetchYahooCandles(asset, tfKey);
       if (yc && yc.length) feeds.push({ source: 'yahoo', fetchedAt: Date.now(), candles: yc });

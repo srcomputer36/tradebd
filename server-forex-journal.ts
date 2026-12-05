@@ -70,6 +70,7 @@ export interface PerformanceReport {
   totalPips: number;
   maxDrawdownPips: number;
   profitFactor: number | null;
+  currentStreak: { kind: 'WIN' | 'LOSS' | 'NONE'; count: number };
   perStrategy: StrategyPerf[];
   reliable: boolean;
   bannerBn: string | null;
@@ -113,11 +114,22 @@ export function computePerformance(entries: JournalEntry[], costPips = 0): Perfo
     return { strategy, trades: s.total, wins: s.winCount, losses: s.lossCount, winRate: round(s.P, 4), avgPips: round(s.total > 0 ? s.totalPips / s.total : 0, 1), expectancy: round(s.expectancy, 2) };
   }).sort((a, b) => b.trades - a.trades);
   const reliable = c.total >= PERF_MIN_SAMPLE;
+  // বর্তমান ধারা: সময়-ক্রমে সর্বশেষ ফলাফল থেকে পেছনে হাঁটি (একই ফল যতক্ষণ)।
+  const sortedDecided = [...decided].sort((a, b) => a.at - b.at);
+  let streakKind: 'WIN' | 'LOSS' | 'NONE' = 'NONE';
+  let streakCount = 0;
+  for (let i = sortedDecided.length - 1; i >= 0; i--) {
+    const r = sortedDecided[i].result as 'WIN' | 'LOSS';
+    if (streakKind === 'NONE') { streakKind = r; streakCount = 1; }
+    else if (r === streakKind) streakCount++;
+    else break;
+  }
   return {
     total: c.total, wins: c.winCount, losses: c.lossCount, skipped,
     winRate: round(c.P, 4), avgWinPips: round(c.W, 1), avgLossPips: round(c.L, 1), costPips: round(costPips, 1),
     expectancy: round(c.expectancy, 2), totalPips: round(c.totalPips, 1), maxDrawdownPips: round(c.maxDD, 1),
     profitFactor: c.profitFactor != null ? round(c.profitFactor, 2) : null,
+    currentStreak: { kind: streakKind, count: streakCount },
     perStrategy, reliable, bannerBn: reliable ? null : PERF_BANNER_BN,
   };
 }

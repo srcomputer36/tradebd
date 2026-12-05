@@ -40,7 +40,17 @@ function tb_suggest_lot($balance, $riskPct, $slPips, $pipValue) {
     if (!($slPips > 0) || !($pipValue > 0) || !($balance > 0)) return null;
     $riskAmount = $balance * ($riskPct / 100);
     $lot = $riskAmount / ($slPips * $pipValue);
-    return max(0.01, round($lot * 100) / 100);
+    return max(0.01, floor($lot * 100) / 100); // লট-স্টেপে নিচে round — ঝুঁকি-বাজেটের উপরে যায় না
+}
+
+/** স্প্রেড অনুমান (পিপ) + সর্বোচ্চ সীমা; রোলওভার উইন্ডোতে স্প্রেড ~৩× ধরা হয়।
+ *  মেটালে সীমা ৩০ পিপ, অন্য ফরেক্সে ২.৫ পিপ — অনুমান সীমা ছাড়ালে ব্লক। */
+function tb_suggest_spread($asset, $price, $sessionState) {
+    $pip = tb_data_pip_size($asset['symbol']);
+    $mult = $sessionState === 'ROLLOVER' ? 3 : 1;
+    $spreadPips = round((tb_estimate_spread_price($asset, $price) * $mult / $pip) * 10) / 10;
+    $maxSpreadPips = (strpos($asset['symbol'], 'XAU') === 0 || strpos($asset['symbol'], 'XAG') === 0) ? 30 : 2.5;
+    return ['spreadPips' => $spreadPips, 'maxSpreadPips' => $maxSpreadPips];
 }
 
 function tb_suggest_risk_amount($balance, $riskPct) { return round($balance * ($riskPct / 100) * 100) / 100; }
@@ -141,16 +151,19 @@ function tb_suggest_scan($tf, $settings, $pairs, $openSameBase, $tradesToday, $t
             $entry = ($sug['entryLow'] !== null && $sug['entryHigh'] !== null) ? ($sug['entryLow'] + $sug['entryHigh']) / 2 : ($sug['entryLow'] !== null ? $sug['entryLow'] : $sug['entryHigh']);
             $sl = $sug['stopLoss'];
             $sym = $asset['symbol'];
-            $pip = (substr($sym, -3) === 'JPY') ? 0.01 : ((strpos($sym, 'XAU') === 0) ? 0.01 : ((strpos($sym, 'XAG') === 0) ? 0.001 : 0.0001));
+            $pip = tb_data_pip_size($sym);
             $slPips = ($entry !== null && $sl !== null) ? tb_suggest_pips($entry, $sl, $pip) : null;
             $lot = ($entry !== null && $slPips !== null) ? tb_suggest_lot($settings['balance'], $settings['riskPct'], $slPips, $settings['pipValue']) : null;
             $rr = $sug['riskReward'] !== null ? $sug['riskReward'] : (($entry !== null && $sl !== null && $sug['takeProfit1'] !== null) ? tb_suggest_rr($entry, $sl, $sug['takeProfit1']) : null);
             $dataOk = ($an['source']['verdict'] === 'OK') && ($an['dataSource'] === 'live');
             $newsActive = !empty($an['fundamental']['newsBlackout']['active']);
+            $sessState = isset($an['broker']['session']['state']) ? $an['broker']['session']['state'] : 'OPEN';
+            $spread = tb_suggest_spread($asset, $entry !== null ? $entry : $asset['basePrice'], $sessState);
             $osb = 0;
             foreach (tb_suggest_base_currencies($sym) as $c) { $v = isset($openSameBase[$c]) ? (int) $openSameBase[$c] : 0; if ($v > $osb) $osb = $v; }
             $blockReasons = tb_suggest_blocks([
                 'dataOk' => $dataOk, 'newsActive' => $newsActive, 'score' => $score, 'threshold' => $settings['threshold'], 'hasSL' => $sl !== null,
+                'spreadPips' => $entry !== null ? $spread['spreadPips'] : null, 'maxSpreadPips' => $spread['maxSpreadPips'],
                 'openSameBase' => $osb, 'maxOpenSameBase' => $settings['maxOpenSameBase'],
                 'tradesToday' => $tradesToday, 'maxTradesPerDay' => $settings['maxTradesPerDay'],
                 'tradesWeek' => $tradesWeek, 'maxTradesPerWeek' => $settings['maxTradesPerWeek'],

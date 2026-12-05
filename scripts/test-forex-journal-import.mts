@@ -13,7 +13,7 @@ import {
 } from '../server-forex-journal';
 import {
   sanitizeImportText, splitBulkPaste, autoType, discoverSiteData, buildImportBatch, undoBatch,
-  knowledgeTest, SENSITIVE_NOTE_BN, type ImportItem,
+  knowledgeTest, previewBulkPaste, SENSITIVE_NOTE_BN, type ImportItem,
 } from '../server-forex-import';
 import { validateEntry, type BotKnowledge } from '../server-forex-bot';
 
@@ -72,6 +72,23 @@ ck('99 decided → not reliable', rep99.reliable === false && rep99.bannerBn ===
 const allWin = computePerformance([mkJ('WIN', 10, 1), mkJ('WIN', 20, 2)], 0);
 ck('profitFactor null when no losses', allWin.profitFactor === null);
 ck('all-win parity', eq(allWin, await phpFn('tb_journal_performance', [[mkJ('WIN', 10, 1), mkJ('WIN', 20, 2)], 0])));
+
+console.log('--- current streak parity ---');
+const streakWin = [mkJ('WIN', 10, 1), mkJ('LOSS', -5, 2), mkJ('WIN', 8, 3), mkJ('WIN', 12, 4)];
+const srep = computePerformance(streakWin, 0);
+ck('streak WIN×2 at end', srep.currentStreak.kind === 'WIN' && srep.currentStreak.count === 2);
+ck('streak report parity', eq(srep, await phpFn('tb_journal_performance', [streakWin, 0])));
+const streakLoss = [mkJ('WIN', 10, 1), mkJ('LOSS', -5, 2), mkJ('LOSS', -7, 3)];
+ck('streak LOSS×2 at end', computePerformance(streakLoss, 0).currentStreak.kind === 'LOSS' && computePerformance(streakLoss, 0).currentStreak.count === 2);
+ck('streak loss parity', eq(computePerformance(streakLoss, 0), await phpFn('tb_journal_performance', [streakLoss, 0])));
+ck('streak NONE when empty', computePerformance([], 0).currentStreak.kind === 'NONE' && computePerformance([], 0).currentStreak.count === 0);
+ck('streak ignores SKIPPED', computePerformance([mkJ('LOSS', -5, 1), mkJ('SKIPPED', 0, 2)], 0).currentStreak.kind === 'LOSS');
+
+console.log('--- import preview validity parity ---');
+const previewPaste = 'কৌশল নোট\nব্রেকআউট এন্ট্রি নিয়ম।\n---\nভিডিও সারাংশ';
+const pv = previewBulkPaste(previewPaste);
+ck('preview willSkip counts bodyless video', pv.count === 2 && pv.willSkip === 1 && pv.items[1].valid === false && pv.items[0].valid === true);
+ck('preview parity', eq(pv, await phpFn('tb_import_preview', [previewPaste])));
 
 /* ============================ §৯ ইম্পোর্ট ============================ */
 console.log('--- import sanitize parity ---');
@@ -193,6 +210,8 @@ r = await req('/api/analysis/bot/import/preview', { method: 'POST', token, csrf,
 ck('import preview splits 3', r.status === 200 && r.json.count === 3);
 r = await req('/api/analysis/bot/import/preview', { method: 'POST', token, csrf, body: { text: 'গোপন\napi_key=sk-abc123def456ghi789' } });
 ck('import preview flags sensitive', r.status === 200 && r.json.sensitiveRemoved >= 1 && r.json.sensitiveNoteBn === SENSITIVE_NOTE_BN);
+r = await req('/api/analysis/bot/import/preview', { method: 'POST', token, csrf, body: { text: 'কৌশল নোট\nব্রেকআউট এন্ট্রি নিয়ম।\n---\nভিডিও সারাংশ' } });
+ck('preview route willSkip + valid fields', r.status === 200 && r.json.willSkip === 1 && r.json.items[1].valid === false);
 // import (checkbox items)
 r = await req('/api/analysis/bot/import', { method: 'POST', token, csrf, body: { items: [{ title: 'ইম্পোর্ট কৌশল', body: 'এন্ট্রি নিয়ম', type: 'strategy' }], source: 'bulk-import' } });
 ck('import creates batch', r.status === 200 && r.json.imported === 1 && r.json.batchId.startsWith('batch_'));

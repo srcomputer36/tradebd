@@ -159,18 +159,24 @@ export function effectiveProviders(settings: SettingsStore): Provider[] {
 /*  নতুনদের জন্য: .env সম্পাদনা কঠিন হলে প্যানেলে key পেস্ট করুন — এখানে    */
 /*  জমা হয়। key কখনো ব্রাউজারে ফেরত পাঠানো হয় না, শুধু "আছে/নেই" স্ট্যাটাস।  */
 /* ------------------------------------------------------------------ */
+/* ছোট মেমো-ক্যাশ: ফাইলের mtime+size না বদলালে বারবার পড়া/পার্স করা হয় না।
+   প্রতি কলে শুধু stat হয়; PHP/অন্য প্রসেস ফাইল বদলালে সাথে সাথে নতুনটা পড়ে। */
+let keyStoreCache: { mtimeMs: number; size: number; keys: Record<string, string> } | null = null;
 export function loadKeyStore(): Record<string, string> {
   try {
-    if (!fs.existsSync(KEYS_FILE)) return {};
+    const st = fs.statSync(KEYS_FILE);
+    if (keyStoreCache && keyStoreCache.mtimeMs === st.mtimeMs && keyStoreCache.size === st.size) return { ...keyStoreCache.keys };
     const raw = fs.readFileSync(KEYS_FILE, 'utf-8');
     const nl = raw.indexOf('\n');
     const json = nl === -1 ? '' : raw.slice(nl + 1);
     const parsed = JSON.parse(json);
-    return parsed && typeof parsed.keys === 'object' ? parsed.keys : {};
-  } catch { return {}; }
+    const keys: Record<string, string> = parsed && typeof parsed.keys === 'object' ? parsed.keys : {};
+    keyStoreCache = { mtimeMs: st.mtimeMs, size: st.size, keys };
+    return { ...keys };
+  } catch { keyStoreCache = null; return {}; }
 }
 export function saveKeyStore(keys: Record<string, string>): boolean {
-  try { fs.writeFileSync(KEYS_FILE, KEY_GUARD + '\n' + JSON.stringify({ version: 1, keys }, null, 2), 'utf-8'); return true; }
+  try { fs.writeFileSync(KEYS_FILE, KEY_GUARD + '\n' + JSON.stringify({ version: 1, keys }, null, 2), 'utf-8'); keyStoreCache = null; return true; }
   catch { return false; }
 }
 export function setProviderKey(providerId: string, key: string): boolean {

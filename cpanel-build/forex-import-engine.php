@@ -35,6 +35,21 @@ function tb_import_auto_type($title, $body) {
     return 'article';
 }
 
+/** বাল্ক পেস্ট প্রিভিউ — প্রতিটি chunk বৈধ কি না (willSkip) + সংবেদনশীল গণনা। */
+function tb_import_preview($text) {
+    $chunks = tb_import_split(tb_import_substr((string) $text, 0, 200000));
+    $sensitive = 0; $willSkip = 0; $items = [];
+    foreach ($chunks as $c) {
+        $cl = tb_import_sanitize($c['body']); $sensitive += $cl['removedCount'];
+        $ct = tb_import_sanitize($c['title']);
+        $v = tb_bot_validate_entry(['type' => $c['type'], 'title' => $ct['text'], 'body' => $cl['text']]);
+        $ok = !empty($v['ok']);
+        if (!$ok) $willSkip++;
+        $items[] = ['title' => $c['title'], 'type' => $c['type'], 'chars' => tb_import_strlen($c['body']), 'excerpt' => tb_import_substr($cl['text'], 0, 160), 'valid' => $ok];
+    }
+    return ['count' => count($items), 'items' => $items, 'sensitiveRemoved' => $sensitive, 'sensitiveNoteBn' => $sensitive > 0 ? TB_IMPORT_SENSITIVE_NOTE_BN : null, 'willSkip' => $willSkip];
+}
+
 function tb_import_split($text) {
     $parts = preg_split('/^\s*---\s*$/m', (string) $text);
     $out = [];

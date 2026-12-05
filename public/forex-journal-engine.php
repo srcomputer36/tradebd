@@ -80,11 +80,22 @@ function tb_journal_performance($entries, $costPips = 0) {
     }
     usort($perStrategy, function ($a, $b) { return $b['trades'] - $a['trades']; });
     $reliable = $c['total'] >= TB_PERF_MIN_SAMPLE;
+    // বর্তমান ধারা: সময়-ক্রমে সর্বশেষ ফলাফল থেকে পেছনে হাঁটি (একই ফল যতক্ষণ)।
+    $sortedDecided = $decided;
+    usort($sortedDecided, function ($a, $b) { return $a['at'] <=> $b['at']; });
+    $streakKind = 'NONE'; $streakCount = 0;
+    for ($i = count($sortedDecided) - 1; $i >= 0; $i--) {
+        $r = $sortedDecided[$i]['result'];
+        if ($streakKind === 'NONE') { $streakKind = $r; $streakCount = 1; }
+        elseif ($r === $streakKind) $streakCount++;
+        else break;
+    }
     return [
         'total' => $c['total'], 'wins' => $c['winCount'], 'losses' => $c['lossCount'], 'skipped' => $skipped,
         'winRate' => tb_journal_round($c['P'], 4), 'avgWinPips' => tb_journal_round($c['W'], 1), 'avgLossPips' => tb_journal_round($c['L'], 1), 'costPips' => tb_journal_round($costPips, 1),
         'expectancy' => tb_journal_round($c['expectancy'], 2), 'totalPips' => tb_journal_round($c['totalPips'], 1), 'maxDrawdownPips' => tb_journal_round($c['maxDD'], 1),
         'profitFactor' => $c['profitFactor'] !== null ? tb_journal_round($c['profitFactor'], 2) : null,
+        'currentStreak' => ['kind' => $streakKind, 'count' => $streakCount],
         'perStrategy' => $perStrategy, 'reliable' => $reliable, 'bannerBn' => $reliable ? null : TB_PERF_BANNER_BN,
     ];
 }
