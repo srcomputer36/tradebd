@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { registerMarketAnalysisRoutes } from './server-analysis';
+import { registerForexBotRoutes } from './server-forex-bot';
 
 dotenv.config();
 
@@ -502,6 +503,8 @@ app.use(['/analysis', '/ai-analysis', '/signals'], (_req, res, next) => {
 // The blog admin password (declared below) also unlocks AI Market Analysis.
 // The getter is read lazily at request time, so blog password changes apply live.
 registerMarketAnalysisRoutes(app, () => serverAdminPassword);
+// ফরেক্স বট: আলাদা নলেজ-ভিত্তিক বিশ্লেষণ বট (একই সুরক্ষিত অ্যাডমিন লগইন ব্যবহার করে)।
+registerForexBotRoutes(app);
 
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles
 // Blog storage lives in public/ in the repo layout, but at the deploy root in

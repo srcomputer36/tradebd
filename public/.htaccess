@@ -31,7 +31,7 @@ AddType image/x-icon .ico
 
   # Block direct access to internal storage, password hash, sessions, caches
   # and Node-only files (not needed on PHP hosting)
-  RewriteRule ^(\.tradebd-admin-hash\.php|blogs-data\.json|market-analysis-history\.json|market-analysis-learning\.json|analysis-admin\.json|\.tradebd-analysis-[a-z]+\.php|analysis-engine\.php|server\.js|app\.cjs|package\.json)$ - [F,L]
+  RewriteRule ^(\.tradebd-admin-hash\.php|blogs-data\.json|market-analysis-history\.json|market-analysis-learning\.json|analysis-admin\.json|forex-bot-knowledge\.json|forex-bot-journal\.json|forex-bot-settings\.json|forex-bot-chat\.json|\.tradebd-analysis-[a-z]+\.php|analysis-engine\.php|forex-bot-engine\.php|server\.js|app\.cjs|package\.json)$ - [F,L]
 
   # AI Market Analysis API -> PHP backend (works without Node.js on shared hosting)
   RewriteRule ^api/analysis(/.*)?$ /api-analysis.php [L,QSA]
