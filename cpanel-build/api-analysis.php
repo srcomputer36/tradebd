@@ -18,8 +18,42 @@ header('Content-Type: application/json; charset=utf-8');
 header('X-Robots-Tag: noindex, nofollow');
 header('Cache-Control: no-store');
 
+// JSON responder defined BEFORE the engine includes, so a missing or broken
+// engine file returns a clear JSON error instead of an HTML fatal-error page
+// (an HTML page is what makes the frontend say "could not reach the server").
+function tb_json_out($data, $code = 200) {
+    http_response_code($code);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+if (PHP_VERSION_ID < 70400) {
+    tb_json_out(['status' => 'error', 'code' => 'PHP_TOO_OLD', 'error' => 'PHP 7.4+ required (8.1+ recommended). Change it in cPanel -> Select PHP Version.'], 500);
+}
+foreach (['analysis-engine.php', 'forex-bot-engine.php'] as $tb_req) {
+    if (!is_file(__DIR__ . '/' . $tb_req)) {
+        tb_json_out(['status' => 'error', 'code' => 'MISSING_FILE', 'error' => 'Required file missing: ' . $tb_req . '. Re-upload the full ZIP and extract ALL files.'], 500);
+    }
+}
 require __DIR__ . '/analysis-engine.php';
 require __DIR__ . '/forex-bot-engine.php'; // ফরেক্স বটের নলেজ ফাংশন
+
+// If a PHP fatal error happens anywhere below, return JSON (not an HTML error
+// page) so the frontend can show the real cause instead of "could not reach".
+@ini_set('display_errors', '0');
+register_shutdown_function(function () {
+    $e = error_get_last();
+    if ($e && in_array($e['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) {
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: application/json; charset=utf-8');
+        }
+        echo json_encode([
+            'status' => 'error',
+            'code' => 'PHP_FATAL',
+            'error' => 'PHP fatal: ' . $e['message'] . ' (' . basename($e['file']) . ':' . $e['line'] . '). Open api-analysis-health.php to diagnose.',
+        ], JSON_UNESCAPED_UNICODE);
+    }
+});
 
 /* ------------------------------------------------------------------ */
 /* Config + storage paths                                              */
@@ -53,14 +87,8 @@ define('TB_MARKET_UA', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/53
 define('TB_CHART_CANDLES', 180);
 
 /* ------------------------------------------------------------------ */
-/* Small helpers                                                       */
+/* Small helpers (tb_json_out is defined at the top, before includes)  */
 /* ------------------------------------------------------------------ */
-
-function tb_json_out($data, $code = 200) {
-    http_response_code($code);
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    exit;
-}
 
 function tb_request_body() {
     $raw = file_get_contents('php://input');

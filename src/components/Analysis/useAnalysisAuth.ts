@@ -19,6 +19,54 @@ const KEY_CSRF = 'tb_analysis_csrf';
 const ACTIVITY_WINDOW_MS = 60_000;
 const HEARTBEAT_EVERY_MS = 60_000;
 
+type TFn = (bn: string, en: string) => string;
+
+/**
+ * Read a Response as JSON without throwing when the server sent an HTML error
+ * page (404/500/SPA fallback). Returns parseError=true in that case so callers
+ * can show the REAL cause instead of a generic "could not reach the server".
+ */
+async function readJsonSafe(res: Response): Promise<{ json: any; parseError: boolean }> {
+  const text = await res.text();
+  try {
+    return { json: JSON.parse(text), parseError: false };
+  } catch {
+    return { json: null, parseError: true };
+  }
+}
+
+/** A specific, actionable message when the API did not return JSON. */
+function apiNotJsonMessage(res: Response, t: TFn): string {
+  const s = res.status;
+  if (s === 404)
+    return t(
+      'সার্ভার API খুঁজে পায়নি (HTTP 404)। সাধারণত .htaccess আপলোড হয়নি বা mod_rewrite বন্ধ। ব্রাউজারে api-analysis-health.php খুলে কারণ দেখুন।',
+      'API not found (HTTP 404). Usually .htaccess was not uploaded or mod_rewrite is off. Open api-analysis-health.php in your browser to diagnose.'
+    );
+  if (s >= 500)
+    return t(
+      `সার্ভার ত্রুটি (HTTP ${s})। PHP সংস্করণ/এক্সটেনশন বা কোনো ফাইল নেই — এমন সমস্যা হতে পারে। api-analysis-health.php খুলে দেখুন।`,
+      `Server error (HTTP ${s}). Possibly PHP version/extension or a missing file. Open api-analysis-health.php to diagnose.`
+    );
+  if (s === 403)
+    return t(
+      'সার্ভার অনুরোধটি আটকে দিয়েছে (HTTP 403)। হোস্টিং ফায়ারওয়াল (mod_security) হতে পারে। api-analysis-health.php দেখুন।',
+      'Server blocked the request (HTTP 403). Possibly a hosting firewall (mod_security). Check api-analysis-health.php.'
+    );
+  return t(
+    `সার্ভার JSON-এর বদলে অন্য উত্তর দিয়েছে (HTTP ${s})। সাধারণত রিরাইট/ডিপ্লয় সমস্যা। api-analysis-health.php খুলে দেখুন।`,
+    `Server returned a non-JSON response (HTTP ${s}). Usually a rewrite/deploy issue. Open api-analysis-health.php to diagnose.`
+  );
+}
+
+/** Message for a true network failure (fetch threw: offline, wrong domain, mixed content). */
+function apiNetworkMessage(t: TFn): string {
+  return t(
+    'সার্ভারে পৌঁছানো যায়নি (নেটওয়ার্ক/ডোমেইন/SSL)। ইন্টারনেট ও ডোমেইন ঠিক আছে কি না দেখুন; তারপর api-analysis-health.php খুলুন।',
+    'Could not reach the server (network/domain/SSL). Check your connection and domain, then open api-analysis-health.php.'
+  );
+}
+
 export type AuthStatus = 'loading' | 'login' | 'setup' | 'setup-disabled' | 'authed';
 
 export interface AnalysisAuth {
@@ -129,7 +177,12 @@ export function useAnalysisAuth(): AnalysisAuth {
         const headers: Record<string, string> = {};
         if (tokenRef.current) headers.Authorization = `Bearer ${tokenRef.current}`;
         const res = await fetch('/api/analysis/auth/status', { headers, credentials: 'same-origin' });
-        const json = await res.json();
+        const { json, parseError } = await readJsonSafe(res);
+        if (parseError || !json) {
+          setStatus('login');
+          setNotice(apiNotJsonMessage(res, t));
+          return;
+        }
         if (json.authenticated) {
           storeSession(tokenRef.current, json.csrfToken || csrfRef.current, json.expiresAt ?? null, json.idleTimeoutMs);
           setEnvManaged(Boolean(json.envManaged));
@@ -145,7 +198,7 @@ export function useAnalysisAuth(): AnalysisAuth {
         }
       } catch {
         setStatus('login');
-        setNotice(t('সার্ভারে সংযোগ করা যায়নি। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।', 'Could not reach the server. Refresh the page and try again.'));
+        setNotice(apiNetworkMessage(t));
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -236,7 +289,11 @@ export function useAnalysisAuth(): AnalysisAuth {
           body: JSON.stringify({ password }),
           credentials: 'same-origin',
         });
-        const json = await res.json();
+        const { json, parseError } = await readJsonSafe(res);
+        if (parseError || !json) {
+          setError(apiNotJsonMessage(res, t));
+          return false;
+        }
         if (res.ok && json.token) {
           storeSession(json.token, json.csrfToken, json.expiresAt ?? null, json.idleTimeoutMs);
           lastActivityRef.current = Date.now();
@@ -257,7 +314,7 @@ export function useAnalysisAuth(): AnalysisAuth {
         }
         return false;
       } catch {
-        setError(t('সার্ভারে সংযোগ করা যায়নি। আবার চেষ্টা করুন।', 'Could not reach the server. Please retry.'));
+        setError(apiNetworkMessage(t));
         return false;
       } finally {
         setBusy(false);
@@ -277,7 +334,11 @@ export function useAnalysisAuth(): AnalysisAuth {
           body: JSON.stringify({ password, confirm }),
           credentials: 'same-origin',
         });
-        const json = await res.json();
+        const { json, parseError } = await readJsonSafe(res);
+        if (parseError || !json) {
+          setError(apiNotJsonMessage(res, t));
+          return false;
+        }
         if (res.ok && json.token) {
           storeSession(json.token, json.csrfToken, json.expiresAt ?? null, json.idleTimeoutMs);
           lastActivityRef.current = Date.now();
@@ -301,7 +362,7 @@ export function useAnalysisAuth(): AnalysisAuth {
         }
         return false;
       } catch {
-        setError(t('সার্ভারে সংযোগ করা যায়নি। আবার চেষ্টা করুন।', 'Could not reach the server. Please retry.'));
+        setError(apiNetworkMessage(t));
         return false;
       } finally {
         setBusy(false);
