@@ -305,7 +305,10 @@ try {
   const nodeRes = await fetch('http://localhost:3000/api/analysis/analyze?asset=btc-usdt&tf=1h&force=1', {
     headers: { Authorization: `Bearer ${login.token}` },
   }).then(r => r.json());
-  const phpRes = await req('/api/analysis/analyze?asset=eth-usdt&tf=4h', { token: token4 });
+  // Clear the PHP analysis cache so it recomputes in the CURRENT 5-min bucket
+  // (a stale cached bucket would otherwise mismatch Node's fresh force=1 result).
+  try { php.unlink('/www/.tradebd-analysis-cache.php'); } catch { /* not created yet */ }
+  const phpRes = await req('/api/analysis/analyze?asset=eth-usdt&tf=4h&force=1', { token: token4 });
   const nodeRes2 = await fetch('http://localhost:3000/api/analysis/analyze?asset=eth-usdt&tf=4h&force=1', {
     headers: { Authorization: `Bearer ${login.token}` },
   }).then(r => r.json());
@@ -322,7 +325,11 @@ try {
   const extra = [...phpKeys].filter(k => !nodeKeys.has(k));
   check('analyze key structure matches Node', missing.length === 0 && extra.length === 0, `missing: ${missing.join(', ')} extra: ${extra.join(', ')}`);
 
-  if (bucketBefore === bucketAfter && nodeRes2.analysis.dataSource === 'simulated' && phpRes.json.analysis.dataSource === 'simulated') {
+  // Only compare math when both sides used the IDENTICAL last candle (same seed
+  // bucket). This guards against either server serving a stale cached bucket.
+  const nCandles = nodeRes2.analysis.candles || [], pCandles = phpRes.json.analysis.candles || [];
+  const sameLastCandle = nCandles.length > 0 && pCandles.length > 0 && nCandles[nCandles.length - 1].time === pCandles[pCandles.length - 1].time;
+  if (bucketBefore === bucketAfter && sameLastCandle && nodeRes2.analysis.dataSource === 'simulated' && phpRes.json.analysis.dataSource === 'simulated') {
     const ns = nodeRes2.analysis.snapshot, ps = phpRes.json.analysis.snapshot;
     const close = (a, b, tol = 1e-6) => a === null && b === null || (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= tol * Math.max(1, Math.abs(a)));
     check('same simulated candles -> same price', close(ns.price, ps.price), `${ns.price} vs ${ps.price}`);
@@ -350,7 +357,7 @@ try {
     check('stopLoss matches Node', close(nsg.stopLoss, psg.stopLoss), `${nsg.stopLoss} vs ${psg.stopLoss}`);
     check('reasonBn matches Node', nsg.reasonBn === psg.reasonBn);
   } else {
-    console.log('  SKIP  numeric parity (5-min simulation bucket changed mid-test or live data)');
+    console.log('  SKIP  numeric parity (simulation bucket/cache drift or live data — inputs differ)');
   }
 } catch (e) {
   console.log('  SKIP  Node parity (Node server not reachable): ' + e.message);
@@ -1104,6 +1111,24 @@ echo json_encode($out);
   check('spec settings normalize: risk clamped 2, day clamped 20, gold bool, tz utc', u.norm_risk_clamped === 2 && u.norm_day_clamped === 20 && u.norm_gold === true && u.norm_tz === 'utc', JSON.stringify({ r: u.norm_risk_clamped, d: u.norm_day_clamped, g: u.norm_gold, tz: u.norm_tz }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
+}
+
+console.log('--- deploy resilience (login-after-deploy fix) ---');
+// Direct access without .htaccess rewrite: api-analysis.php?route=/auth/status
+r = await req('/api-analysis.php?route=/auth/status');
+check('direct route fallback (?route=) returns JSON status', r.status === 200 && !!r.json && r.json.authenticated === false, JSON.stringify(r.json));
+// Health diagnostic page parses and returns a JSON checklist (never leaks the password)
+php.writeFile('/www/api-analysis-health.php', fs.readFileSync('public/api-analysis-health.php', 'utf8'));
+r = await req('/api-analysis-health.php?format=json');
+check('health page returns JSON checklist (>=8 checks)', r.status === 200 && !!r.json && Array.isArray(r.json.checks) && r.json.checks.length >= 8, JSON.stringify(r.json).slice(0, 120));
+check('health page never leaks the admin password', !r.text.includes('Tradebd@2026'));
+// Missing engine file -> clear JSON MISSING_FILE error, not an HTML fatal page
+{
+  const src = fs.readFileSync('public/api-analysis.php', 'utf8')
+    .replace("foreach (['analysis-engine.php', 'forex-bot-engine.php'] as $tb_req)", "foreach (['ghost-engine.php'] as $tb_req)");
+  php.writeFile('/www/api-analysis-missing.php', src);
+  r = await req('/api-analysis-missing.php?route=/auth/status');
+  check('missing engine -> JSON MISSING_FILE (not HTML)', r.status === 500 && !!r.json && r.json.code === 'MISSING_FILE', JSON.stringify(r.json));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

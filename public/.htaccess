@@ -19,23 +19,27 @@ AddType image/x-icon .ico
   # Preserve the Authorization header for PHP (Bearer token auth)
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
+  # AI Market Analysis API -> PHP backend. Placed BEFORE any redirect so login
+  # POSTs are never 301-redirected (a 301 turns POST into GET and breaks login).
+  RewriteRule ^api/analysis(/.*)?$ /api-analysis.php [L,QSA]
+  RewriteRule ^api-analysis\.php$ - [L]
+  RewriteRule ^api-analysis-health\.php$ - [L]
+
   # Force 301 Permanent Redirect from www.tradebd.online and HTTP to https://tradebd.online
+  RewriteCond %{REQUEST_URI} !^/api/
   RewriteCond %{HTTP_HOST} ^www\.tradebd\.online$ [NC,OR]
   RewriteCond %{HTTPS} off
   RewriteCond %{HTTP_HOST} ^(?:www\.)?tradebd\.online$ [NC]
   RewriteRule ^(.*)$ https://tradebd.online/$1 [L,R=301]
 
   # Normalize trailing slash on sub-routes to match canonical URLs (301 redirect)
+  RewriteCond %{REQUEST_URI} !^/api/
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteRule ^(.+)/$ https://tradebd.online/$1 [L,R=301]
 
   # Block direct access to internal storage, password hash, sessions, caches
   # and Node-only files (not needed on PHP hosting)
   RewriteRule ^(\.tradebd-admin-hash\.php|blogs-data\.json|market-analysis-history\.json|market-analysis-learning\.json|analysis-admin\.json|forex-bot-knowledge\.json|forex-bot-journal\.json|forex-bot-settings\.json|forex-bot-chat\.json|\.tradebd-analysis-[a-z]+\.php|analysis-engine\.php|forex-bot-engine\.php|server\.js|app\.cjs|package\.json)$ - [F,L]
-
-  # AI Market Analysis API -> PHP backend (works without Node.js on shared hosting)
-  RewriteRule ^api/analysis(/.*)?$ /api-analysis.php [L,QSA]
-  RewriteRule ^api-analysis\.php$ - [L]
 
   # Serve .well-known/ai-catalog.json from root ai-catalog.json if .well-known folder is not present
   RewriteRule ^\.well-known/ai-catalog\.json$ /ai-catalog.json [L]
