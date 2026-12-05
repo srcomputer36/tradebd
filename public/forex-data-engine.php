@@ -288,12 +288,28 @@ function tb_data_cross_check($feeds, $tf, $now, $quality = null) {
     return ['sources' => $srcOut, 'chosen' => $chosen ? $chosen['name'] : null, 'mismatch' => $mismatch, 'mismatchDetail' => $mismatchDetail, 'yahooOnlyLowTf' => $yahooOnlyLowTf, 'incomplete' => $incomplete, 'incompleteDetail' => $incompleteDetail, 'verdict' => $verdict, 'messagesBn' => $messagesBn, 'messagesEn' => $messagesEn];
 }
 
-/* key শুধু .env থেকে (সার্ভার-দিক)। */
+/* key আগে অ্যাডমিন প্যানেলের সুরক্ষিত স্টোর থেকে, না থাকলে .env (সার্ভার-দিক)। */
 function tb_data_keys() {
-    $td = tb_env('TWELVE_DATA_API_KEY'); $av = tb_env('ALPHA_VANTAGE_API_KEY');
-    $td = is_string($td) ? trim(explode(',', $td)[0]) : '';
-    $av = is_string($av) ? trim(explode(',', $av)[0]) : '';
-    return ['twelvedata' => $td, 'alphavantage' => $av];
+    $store = function_exists('tb_ai_key_store') ? tb_ai_key_store() : [];
+    $pick = function ($id, $envName) use ($store) {
+        $panel = isset($store[$id]) ? trim((string) $store[$id]) : '';
+        $raw = $panel !== '' ? $panel : (function_exists('tb_env') ? tb_env($envName) : getenv($envName));
+        $raw = is_string($raw) ? $raw : '';
+        $parts = array_values(array_filter(array_map('trim', explode(',', $raw)), function ($x) { return $x !== ''; }));
+        return isset($parts[0]) ? $parts[0] : '';
+    };
+    return ['twelvedata' => $pick('twelvedata', 'TWELVE_DATA_API_KEY'), 'alphavantage' => $pick('alphavantage', 'ALPHA_VANTAGE_API_KEY')];
+}
+
+/* key-র উৎস (UI স্ট্যাটাস; key নিজে কখনো ফেরত যায় না)। */
+function tb_data_key_sources() {
+    $store = function_exists('tb_ai_key_store') ? tb_ai_key_store() : [];
+    $one = function ($id, $envName) use ($store) {
+        if (isset($store[$id]) && trim((string) $store[$id]) !== '') return 'panel';
+        $e = function_exists('tb_env') ? tb_env($envName) : getenv($envName);
+        return is_string($e) && trim($e) !== '' ? 'env' : 'none';
+    };
+    return ['twelvedata' => $one('twelvedata', 'TWELVE_DATA_API_KEY'), 'alphavantage' => $one('alphavantage', 'ALPHA_VANTAGE_API_KEY')];
 }
 
 /* একটি সোর্স থেকে আসল ক্যান্ডেল (ব্যর্থ হলে null — বানানো হয় না)। */
