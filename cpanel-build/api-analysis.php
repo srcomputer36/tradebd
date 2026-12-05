@@ -617,7 +617,8 @@ function tb_get_fear_greed($cacheFile) {
     return isset($cache['fng']) ? ['value' => $cache['fng']['value'], 'label' => $cache['fng']['label']] : null;
 }
 
-function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile, $mode = 'exness') {
+function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile, $mode = 'exness', $specSettings = null) {
+    $specSettings = tb_normalize_spec_settings($specSettings);
     $tfs = tb_timeframes();
     $htfMap = tb_htf_map();
     $fetch = tb_fetch_candles($asset, $tfKey, $cacheFile);
@@ -678,6 +679,31 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     $suggestion = $qg['suggestion'];
     $quality = $qg['quality'];
 
+    // §2 source integrity: cross-check focus pairs against a second feed when a
+    // paid primary (Twelve Data) is available; apply priority/freshness/Yahoo rules.
+    $note = isset($fetch['note']) ? $fetch['note'] : $dataSource;
+    $feeds = [['source' => $note, 'fetchedAt' => tb_now_ms(), 'candles' => $allCandles]];
+    $crossCheckIds = ['eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
+    if ($note === 'twelvedata' && $asset['category'] === 'forex' && in_array($asset['id'], $crossCheckIds, true)) {
+        $yc = tb_fetch_yahoo($asset, $tfKey, $cache);
+        if ($yc && count($yc)) $feeds[] = ['source' => 'yahoo', 'fetchedAt' => tb_now_ms(), 'candles' => $yc];
+    }
+    $sourceStatus = tb_cross_check_sources($feeds, $tfKey, tb_now_ms(), $dataQuality);
+    $sg = tb_apply_source_gates($suggestion, $sourceStatus);
+    $suggestion = $sg['suggestion'];
+
+    // §9 spec-compliance report (risk/session/strategies/gold/verdict + disclaimer).
+    $bSettings = array_merge(tb_broker_default_settings(), ['broker' => $mode]);
+    $bOffset = tb_broker_server_offset($bSettings, tb_now_ms());
+    $tradeCounts = tb_count_trades($history, tb_now_ms());
+    $spec = tb_build_spec_report([
+        'asset' => $asset, 'timeframe' => $tfKey, 'suggestion' => $suggestion, 'snapshot' => $snapshot,
+        'candles' => $allCandles, 'quality' => $quality, 'source' => $sourceStatus, 'settings' => $specSettings,
+        'brokerOffsetHours' => $bOffset, 'now' => tb_now_ms(), 'tradesToday' => $tradeCounts['today'],
+        'tradesThisWeek' => $tradeCounts['week'], 'lossStreak' => tb_current_loss_streak($history),
+        'newsActive' => $ctx['fundamental']['newsBlackout']['active'], 'newsTitle' => $ctx['fundamental']['newsBlackout']['title'],
+    ]);
+
     // Multi-timeframe matrix: crypto fetches freely; forex reads cache only.
     $mtf = [];
     foreach (['5m', '15m', '1h', '4h', '1d'] as $tf) {
@@ -731,6 +757,8 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
         ],
         'aiPanel' => $aiPanel,
         'quality' => $quality,
+        'source' => $sourceStatus,
+        'spec' => $spec,
         'mtf' => $mtf,
         'nextCandleAt' => $allCandles[count($allCandles) - 1]['time'] + $tfMs,
         'fundamental' => $ctx['fundamental'],
@@ -744,9 +772,10 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     return $analysis;
 }
 
-function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile, $learningFile, $mode = 'exness') {
+function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile, $learningFile, $mode = 'exness', $specSettings = null) {
+    $specSettings = tb_normalize_spec_settings($specSettings);
     $cache = &tb_cache($cacheFile);
-    $key = $asset['id'] . '|' . $tfKey . '|' . $mode;
+    $key = $asset['id'] . '|' . $tfKey . '|' . $mode . '|' . tb_spec_settings_sig($specSettings);
     $now = tb_now_ms();
     if (isset($cache['analysis'][$key])) {
         $hit = $cache['analysis'][$key];
@@ -755,7 +784,7 @@ function tb_get_analysis($asset, $tfKey, $force, $cacheFile, $historyFile, $lear
             return ['analysis' => $hit['analysis'], 'cached' => true];
         }
     }
-    $analysis = tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile, $mode);
+    $analysis = tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile, $mode, $specSettings);
     $cache = &tb_cache($cacheFile);
     $cache['analysis'][$key] = ['analysis' => $analysis, 'at' => tb_now_ms()];
     tb_cache_save($cacheFile);
@@ -986,8 +1015,15 @@ if ($route === '/analyze' && $method === 'GET') {
     $tf = $resolveTf();
     $force = isset($_GET['force']) && $_GET['force'] === '1';
     $mode = (isset($_GET['broker']) && $_GET['broker'] === 'mt5') ? 'mt5' : 'exness';
+    $specSettings = tb_normalize_spec_settings([
+        'riskPct' => isset($_GET['riskPct']) ? $_GET['riskPct'] : null,
+        'maxTradesPerDay' => isset($_GET['maxDay']) ? $_GET['maxDay'] : null,
+        'maxTradesPerWeek' => isset($_GET['maxWeek']) ? $_GET['maxWeek'] : null,
+        'goldModuleEnabled' => isset($_GET['gold']) ? $_GET['gold'] : null,
+        'strategyTz' => isset($_GET['tz']) ? $_GET['tz'] : null,
+    ]);
     try {
-        $res = tb_get_analysis($asset, $tf, $force, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE, $mode);
+        $res = tb_get_analysis($asset, $tf, $force, $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE, $mode, $specSettings);
         tb_json_out(['status' => 'success', 'cached' => $res['cached'], 'analysis' => $res['analysis']]);
     } catch (Throwable $e) {
         tb_json_out(['status' => 'error', 'error' => 'Analysis failed. Please try again.'], 500);

@@ -2361,7 +2361,15 @@ export function aiConsensusApply(votes: AiVote[], fallback: TradeSuggestion, okC
 
 function buildIndependentAiPrompt(asset: AnalysisAsset, tfKey: string, snap: IndicatorSnapshot, candles: Candle[], fallback: TradeSuggestion): string {
   const p = asset.precision;
-  return `You are a disciplined, conservative technical analyst on the Tradebd educational platform. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL) on this setup. Prefer NEUTRAL when the data is mixed or risky. Do not hype.
+  return `You are a disciplined forex trading analysis assistant on the Tradebd educational platform. Your job is to cross-check price data and give rule-based analysis and trade ideas. You NEVER promise profit. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL). Prefer NEUTRAL when data is mixed, stale, mismatched across sources, or risky. Do not hype.
+
+Discipline rules you must honor:
+- Risk: judge Expectancy E = (P×W) − ((1−P)×L) − C, not win-rate alone. Max 1–2% account risk per trade. Position size = risk amount ÷ (stop-loss pips × pip value), never fixed size. A stop-loss is mandatory; never widen it. After losing streaks do NOT increase size (avoid gambler's fallacy / revenge trading). Avoid extra positions on correlated pairs (e.g. EUR/USD + GBP/USD). Discourage excessive leverage. Respect daily/weekly trade limits.
+- Sessions (UTC): London↔New York overlap (12–16 UTC) has the most liquidity; Tokyo is thin/ranging. Avoid trading around high-impact news (rates, CPI, jobs) due to slippage/wide spreads.
+- Strategies: trend (HH/HL), range, retracement, Fibonacci 0.618, RSI divergence, overnight range breakout, 50-pips-a-day, one-hour breakout, SMC/ICT (1h bias → 15m zone → 5m sweep/shift). Only suggest a setup whose rules actually match the data; otherwise say "no trade now".
+- Data integrity: if sources disagree on close prices or candles are missing, say "সোর্সে অমিল" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say "ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়". Never invent numbers absent from the data.
+- Gold (XAU/USD) only when explicitly requested; the speaker's 70–80% success claim is UNVERIFIED — never state it as fact.
+- Never say "guaranteed profit" or "100% signal". Never suggest a trade without a stop-loss. This is educational, not financial advice; test on a demo account first.
 
 Asset: ${asset.symbol} (${asset.category})
 Timeframe: ${TIMEFRAMES[tfKey].label}
@@ -2705,6 +2713,547 @@ export function toOpportunity(an: FullAnalysis, chance: number): OpportunityItem
 }
 
 
+/* ================================================================== */
+/* Spec compliance layer                                               */
+/* Multi-source integrity (§2), risk management (§4), session (§5),    */
+/* strategy library reporting (§7), gold module (§8) and the §9        */
+/* assistant report. Deterministic + mirrored 1:1 in PHP.              */
+/* ================================================================== */
+
+export const SPEC_DISCLAIMER_BN = 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
+export const SPEC_DISCLAIMER_EN = 'This is not financial advice; test on a demo account first.';
+
+/** User-configurable discipline settings (persisted client-side). */
+export interface SpecSettings {
+  riskPct: number;
+  maxTradesPerDay: number;
+  maxTradesPerWeek: number;
+  goldModuleEnabled: boolean;
+  strategyTz: 'broker' | 'utc';
+}
+export const DEFAULT_SPEC_SETTINGS: SpecSettings = { riskPct: 1, maxTradesPerDay: 3, maxTradesPerWeek: 10, goldModuleEnabled: false, strategyTz: 'broker' };
+
+export function normalizeSpecSettings(raw: any): SpecSettings {
+  const d = DEFAULT_SPEC_SETTINGS;
+  if (!raw || typeof raw !== 'object') return { ...d };
+  const num = (v: any, lo: number, hi: number, def: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  };
+  return {
+    riskPct: num(raw.riskPct, 0.1, 2, d.riskPct),
+    maxTradesPerDay: Math.round(num(raw.maxTradesPerDay, 1, 20, d.maxTradesPerDay)),
+    maxTradesPerWeek: Math.round(num(raw.maxTradesPerWeek, 1, 100, d.maxTradesPerWeek)),
+    goldModuleEnabled: raw.goldModuleEnabled === true || raw.goldModuleEnabled === '1',
+    strategyTz: raw.strategyTz === 'utc' ? 'utc' : 'broker',
+  };
+}
+
+/** Compact cache-key signature for a settings object. */
+export function specSettingsSig(s: SpecSettings): string {
+  return `${s.riskPct}|${s.maxTradesPerDay}|${s.maxTradesPerWeek}|${s.goldModuleEnabled ? 1 : 0}|${s.strategyTz}`;
+}
+
+/* ---------------- §2 multi-source integrity ---------------- */
+
+export type SourceVerdict = 'OK' | 'MISMATCH' | 'INCOMPLETE' | 'YAHOO_TF_BLOCK';
+
+export interface SourceFeed {
+  source: string;
+  pair?: string;
+  timeframe?: string;
+  fetchedAt: number;
+  candles: Candle[];
+  spread?: number | null;
+}
+
+export interface SourceStatus {
+  sources: { name: string; priority: number; fetchedAt: number; lastCandleAt: number; bars: number }[];
+  chosen: string | null;
+  mismatch: boolean;
+  mismatchDetail: string | null;
+  yahooOnlyLowTf: boolean;
+  incomplete: boolean;
+  incompleteDetail: string | null;
+  verdict: SourceVerdict;
+  messagesBn: string[];
+  messagesEn: string[];
+}
+
+/** Source priority: broker/paid > TwelveData/AlphaVantage/Binance > Yahoo > demo. */
+export function sourcePriority(name: string): number {
+  const n = String(name || '').toLowerCase();
+  if (n === 'broker' || n === 'oanda') return 0;
+  if (n === 'twelvedata' || n === 'alphavantage' || n === 'binance') return 1;
+  if (n === 'yahoo') return 2;
+  if (n === 'simulated' || n === 'live-unreachable') return 9;
+  return 5;
+}
+
+const SPEC_LOW_TFS = ['5m', '15m'];
+/** Relative close-price tolerance between sources (0.1%). */
+const SOURCE_CLOSE_TOLERANCE = 0.001;
+/** A source missing more than this fraction of the chosen source's recent bars is "missing candles". */
+const SOURCE_MISSING_RATIO = 0.2;
+
+/**
+ * Cross-check one or more price feeds for the same pair/timeframe (§2).
+ * Candles must already be UTC ms. Compares the chosen source's recent closes
+ * against every other real source; flags large divergence or missing candles.
+ * Yahoo-only feeds are barred from 5m/15m signals. Stale/gappy data is flagged.
+ */
+export function crossCheckSources(feeds: SourceFeed[], tfKey: string, now: number, dq?: DataQualityInfo | null): SourceStatus {
+  const list = (feeds || []).filter((f) => f && Array.isArray(f.candles));
+  const sources = list.map((f) => {
+    const cs = sanitizeCandles(f.candles);
+    return { name: String(f.source || 'unknown'), priority: sourcePriority(f.source), fetchedAt: Number(f.fetchedAt) || 0, lastCandleAt: cs.length ? cs[cs.length - 1].time : 0, bars: cs.length, _cs: cs };
+  });
+  const real = sources.filter((s) => s.priority < 9 && s.bars > 0);
+  const messagesBn: string[] = [];
+  const messagesEn: string[] = [];
+
+  // Choose the working source. Low timeframes demand the freshest feed; higher
+  // timeframes prefer the highest-priority (broker/paid) feed, then freshness.
+  let chosen: typeof sources[number] | null = null;
+  if (real.length) {
+    const sorted = [...real].sort((a, b) => {
+      if (SPEC_LOW_TFS.includes(tfKey)) {
+        return (b.lastCandleAt - a.lastCandleAt) || (b.fetchedAt - a.fetchedAt) || (a.priority - b.priority);
+      }
+      return (a.priority - b.priority) || (b.lastCandleAt - a.lastCandleAt) || (b.fetchedAt - a.fetchedAt);
+    });
+    chosen = sorted[0];
+  } else if (sources.length) {
+    chosen = sources[0];
+  }
+
+  // Cross-compare closes on overlapping timestamps (§2.2).
+  let mismatch = false;
+  let mismatchDetail: string | null = null;
+  if (chosen && real.length > 1) {
+    const recent = chosen._cs.slice(-50);
+    for (const other of real) {
+      if (other === chosen) continue;
+      const byTime = new Map<number, number>();
+      for (const c of other._cs) byTime.set(c.time, c.close);
+      let matched = 0;
+      let worst = 0;
+      for (const c of recent) {
+        const oc = byTime.get(c.time);
+        if (oc == null) continue;
+        matched++;
+        const denom = Math.max(Math.abs(c.close), Math.abs(oc), 1e-12);
+        const rel = Math.abs(c.close - oc) / denom;
+        if (rel > worst) worst = rel;
+      }
+      const missingRatio = recent.length ? (recent.length - matched) / recent.length : 1;
+      if (worst > SOURCE_CLOSE_TOLERANCE) {
+        mismatch = true;
+        mismatchDetail = `সোর্সে অমিল: ${chosen.name} বনাম ${other.name} — close পার্থক্য ${(worst * 100).toFixed(2)}% (> ${(SOURCE_CLOSE_TOLERANCE * 100).toFixed(1)}%)।`;
+        messagesEn.push(`Source mismatch: ${chosen.name} vs ${other.name} — close divergence ${(worst * 100).toFixed(2)}%.`);
+        break;
+      }
+      if (missingRatio > SOURCE_MISSING_RATIO) {
+        mismatch = true;
+        mismatchDetail = `সোর্সে অমিল: ${other.name}-এ ${Math.round(missingRatio * 100)}% ক্যান্ডেল মিসিং (${chosen.name}-এর তুলনায়)।`;
+        messagesEn.push(`Source mismatch: ${other.name} missing ${Math.round(missingRatio * 100)}% of candles vs ${chosen.name}.`);
+        break;
+      }
+    }
+  }
+
+  // Yahoo is potentially delayed: as the ONLY real source it may not drive
+  // 5m/15m signals (§2.4).
+  const yahooOnlyLowTf = SPEC_LOW_TFS.includes(tfKey) && real.length > 0 && real.every((s) => s.priority === 2);
+  if (yahooOnlyLowTf) {
+    messagesBn.push('ইয়াহু একমাত্র সোর্স (বিলম্বিত হতে পারে) — ৫/১৫ মিনিটে সিগন্যাল দেওয়া হচ্ছে না; ১ঘ/৪ঘ/দৈনিক ব্যবহার করুন।');
+    messagesEn.push('Yahoo is the only source (may be delayed) — no 5m/15m signal; use 1h/4h/1d.');
+  }
+
+  // Stale or incomplete data (§2.5).
+  let incomplete = false;
+  let incompleteDetail: string | null = null;
+  if (dq && (dq.freshness === 'STALE' || dq.gaps > 6)) {
+    incomplete = true;
+    incompleteDetail = 'ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়';
+    messagesBn.push(incompleteDetail + (dq.freshness === 'STALE' ? ` (সর্বশেষ ক্যান্ডেল ${dq.ageMinutes} মিনিট পুরনো)` : ` (${dq.gaps}টি গ্যাপ)`) + '।');
+    messagesEn.push('Data incomplete — no analysis now' + (dq.freshness === 'STALE' ? ` (last candle ${dq.ageMinutes}m old)` : ` (${dq.gaps} gaps)`) + '.');
+  }
+
+  if (mismatch && mismatchDetail) messagesBn.unshift(mismatchDetail);
+  if (!real.length) {
+    messagesBn.push('ডেমো/সিমুলেটেড ডেটা — লাইভ ফিড নেই।');
+    messagesEn.push('Demo/simulated data — no live feed.');
+  } else if (chosen) {
+    messagesBn.push(`ব্যবহৃত সোর্স: ${chosen.name}${real.length > 1 ? ` (${real.length}টি সোর্স মিলিয়ে যাচাই করা হয়েছে)` : ''}।`);
+    messagesEn.push(`Source used: ${chosen.name}${real.length > 1 ? ` (cross-checked ${real.length} sources)` : ''}.`);
+  }
+
+  const verdict: SourceVerdict = mismatch ? 'MISMATCH' : incomplete ? 'INCOMPLETE' : yahooOnlyLowTf ? 'YAHOO_TF_BLOCK' : 'OK';
+  return {
+    sources: sources.map((s) => ({ name: s.name, priority: s.priority, fetchedAt: s.fetchedAt, lastCandleAt: s.lastCandleAt, bars: s.bars })),
+    chosen: chosen ? chosen.name : null,
+    mismatch, mismatchDetail, yahooOnlyLowTf, incomplete, incompleteDetail, verdict, messagesBn, messagesEn,
+  };
+}
+
+const SPEC_NEUTRAL_MGMT_EN = 'No position. Wait for a clearer setup; re-check after the next auto-scan.';
+const SPEC_NEUTRAL_MGMT_BN = 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।';
+
+/** Force NEUTRAL when source integrity fails (§2.2/2.4/2.5). */
+export function applySourceGates(sug: TradeSuggestion, status: SourceStatus): { suggestion: TradeSuggestion; blocked: boolean } {
+  if (status.verdict === 'OK' || sug.signal === 'NEUTRAL') return { suggestion: sug, blocked: false };
+  const reasonBn = status.messagesBn[0] || 'ডেটা যাচাই করা যায়নি — এখন ট্রেড নয়।';
+  const reasonEn = status.messagesEn[0] || 'Data could not be verified — no trade now.';
+  const out: TradeSuggestion = {
+    ...sug,
+    signal: 'NEUTRAL', confidence: 'low',
+    entryLow: null, entryHigh: null, stopLoss: null, takeProfit1: null, takeProfit2: null, riskReward: null, rr2: null,
+    reasonEn, reasonBn, plainEn: reasonEn, plainBn: reasonBn,
+    managementEn: SPEC_NEUTRAL_MGMT_EN, managementBn: SPEC_NEUTRAL_MGMT_BN,
+    factors: [{ side: 'NEUTRAL', weight: 0, labelEn: reasonEn, labelBn: reasonBn }, ...sug.factors],
+  };
+  return { suggestion: out, blocked: true };
+}
+
+/* ---------------- §7 strategy library reporting ---------------- */
+
+export interface StrategyMatch {
+  id: string;
+  nameEn: string;
+  nameBn: string;
+  direction: 'BUY' | 'SELL' | 'NEUTRAL';
+  status: 'MATCH' | 'PARTIAL' | 'NO';
+  matched: string[];
+  unmatched: string[];
+}
+
+function strat(id: string, nameEn: string, nameBn: string, direction: 'BUY' | 'SELL' | 'NEUTRAL', matched: string[], unmatched: string[]): StrategyMatch {
+  const status: StrategyMatch['status'] = direction === 'NEUTRAL' ? 'NO' : unmatched.length === 0 ? 'MATCH' : matched.length > 0 ? 'PARTIAL' : 'NO';
+  return { id, nameEn, nameBn, direction, status, matched, unmatched };
+}
+
+/** Evaluate each library strategy's rules against the snapshot (§7). */
+export function matchStrategies(asset: AnalysisAsset, snap: IndicatorSnapshot, tfKey: string, settings: SpecSettings, brokerOffsetHours: number, now: number): StrategyMatch[] {
+  const out: StrategyMatch[] = [];
+  const price = snap.price;
+  const atr = snap.atr ?? 0;
+  const up = snap.trend === 'UP';
+  const down = snap.trend === 'DOWN';
+  const dir: 'BUY' | 'SELL' | 'NEUTRAL' = up ? 'BUY' : down ? 'SELL' : 'NEUTRAL';
+
+  // (ক) Trend trading — HH/HL or LH/LL + EMA stack + ADX + RSI momentum.
+  {
+    const m: string[] = []; const u: string[] = [];
+    if (up || down) m.push(up ? 'আপট্রেন্ড স্ট্রাকচার (HH/HL)' : 'ডাউনট্রেন্ড স্ট্রাকচার (LH/LL)'); else u.push('ট্রেন্ড স্ট্রাকচার অস্পষ্ট');
+    if (snap.ema20 != null && snap.ema50 != null && ((up && snap.ema20 > snap.ema50) || (down && snap.ema20 < snap.ema50))) m.push('EMA20/50 ট্রেন্ডের দিকে'); else u.push('EMA alignment নেই');
+    if (snap.adx != null && snap.adx >= 20) m.push(`ADX ${snap.adx.toFixed(0)} ≥ ২০`); else u.push('ADX < ২০ (দুর্বল ট্রেন্ড)');
+    if (snap.rsi != null && ((up && snap.rsi >= 50) || (down && snap.rsi <= 50))) m.push('RSI মোমেন্টাম ট্রেন্ডের দিকে'); else u.push('RSI মোমেন্টাম বিপরীত');
+    out.push(strat('trend', 'Trend trading', 'ট্রেন্ড ট্রেডিং', dir, m, u));
+  }
+
+  // (খ) Range trading — buy near support / sell near resistance in a range.
+  {
+    const m: string[] = []; const u: string[] = [];
+    const ranging = snap.regime === 'RANGING';
+    if (ranging) m.push('রেঞ্জিং মার্কেট'); else u.push('মার্কেট রেঞ্জিং নয়');
+    const sup = snap.levels.filter((l) => l.type === 'SUPPORT').sort((a, b) => b.price - a.price)[0];
+    const res = snap.levels.filter((l) => l.type === 'RESISTANCE').sort((a, b) => a.price - b.price)[0];
+    let d: 'BUY' | 'SELL' | 'NEUTRAL' = 'NEUTRAL';
+    const near = atr > 0 ? atr * 0.6 : price * 0.002;
+    if (ranging && sup && Math.abs(price - sup.price) <= near) { d = 'BUY'; m.push('দাম সাপোর্টের কাছে'); }
+    else if (ranging && res && Math.abs(price - res.price) <= near) { d = 'SELL'; m.push('দাম রেজিস্ট্যান্সের কাছে'); }
+    else u.push('দাম সাপোর্ট/রেজিস্ট্যান্সের কাছে নয়');
+    out.push(strat('range', 'Range trading', 'রেঞ্জ ট্রেডিং', d, m, u));
+  }
+
+  // (গ) Retracement — pullback entry inside a trend (EMA / fib zone).
+  {
+    const m: string[] = []; const u: string[] = [];
+    if (up || down) m.push('ট্রেন্ড সক্রিয়'); else u.push('ট্রেন্ড নেই');
+    const nearEma = snap.ema20 != null && atr > 0 && Math.abs(price - snap.ema20) <= atr * 0.8;
+    if (nearEma) m.push('দাম EMA20 পুলব্যাক জোনে'); else u.push('EMA পুলব্যাক জোনে নয়');
+    if (snap.fib) m.push('ফিবো লেভেল উপলব্ধ'); else u.push('ফিবো সুইং নেই');
+    out.push(strat('retracement', 'Retracement', 'রিট্রেসমেন্ট', dir, m, u));
+  }
+
+  // (ঘ) Fibonacci 0.618 — pending limit at the golden retracement, target 1:1.6.
+  {
+    const m: string[] = []; const u: string[] = [];
+    const lvl = snap.fib?.levels.find((l) => Math.abs(l.ratio - 0.618) < 1e-6);
+    if (snap.fib && lvl) {
+      m.push('ফিবো সুইং শনাক্ত');
+      const near = atr > 0 ? atr * 0.5 : price * 0.0015;
+      if (Math.abs(price - lvl.price) <= near) m.push('দাম ০.৬১৮ লেভেলের কাছে'); else u.push('দাম ০.৬১৮ থেকে দূরে');
+      const d: 'BUY' | 'SELL' | 'NEUTRAL' = snap.fib.direction === 'UP' ? 'BUY' : 'SELL';
+      out.push(strat('fib618', 'Fibonacci 0.618', 'ফিবোনাচ্চি ০.৬১৮', d, m, u));
+    } else {
+      u.push('ফিবো সুইং নেই');
+      out.push(strat('fib618', 'Fibonacci 0.618', 'ফিবোনাচ্চি ০.৬১৮', 'NEUTRAL', m, u));
+    }
+  }
+
+  // (ঙ) RSI divergence — momentum loss at a new price extreme.
+  {
+    const m: string[] = []; const u: string[] = [];
+    if (snap.divergence) {
+      const d: 'BUY' | 'SELL' | 'NEUTRAL' = snap.divergence.type === 'BULLISH' ? 'BUY' : 'SELL';
+      m.push(snap.divergence.type === 'BULLISH' ? 'বুলিশ RSI ডাইভারজেন্স' : 'বিয়ারিশ RSI ডাইভারজেন্স');
+      if (snap.rsi != null && (snap.rsi >= 70 || snap.rsi <= 30)) m.push('RSI ৭০/৩০ জোনে'); else u.push('RSI ৭০/৩০ জোনে নয়');
+      out.push(strat('rsiDivergence', 'RSI divergence', 'RSI ডাইভারজেন্স', d, m, u));
+    } else {
+      u.push('ডাইভারজেন্স নেই');
+      out.push(strat('rsiDivergence', 'RSI divergence', 'RSI ডাইভারজেন্স', 'NEUTRAL', m, u));
+    }
+  }
+
+  // (চ) Overnight (Tokyo) range breakout — target 1:2, close within 1h of NY.
+  {
+    const m: string[] = []; const u: string[] = [];
+    const tokyo = /tokyo|asian/i.test(snap.session.nameEn);
+    if (tokyo) m.push('টোকিও সেশন রেঞ্জ'); else u.push('টোকিও সেশন নয়');
+    if (snap.donchian?.breakout) { m.push(snap.donchian.breakout === 'UP' ? 'রেঞ্জের ওপরে ব্রেকআউট' : 'রেঞ্জের নিচে ব্রেকআউট'); }
+    else u.push('ব্রেকআউট হয়নি');
+    const d: 'BUY' | 'SELL' | 'NEUTRAL' = snap.donchian?.breakout === 'UP' ? 'BUY' : snap.donchian?.breakout === 'DOWN' ? 'SELL' : 'NEUTRAL';
+    out.push(strat('overnightBreakout', 'Overnight range breakout', 'ওভারনাইট রেঞ্জ ব্রেকআউট', d, m, u));
+  }
+
+  // (ছ) 50-pips-a-day — EUR/USD or GBP/USD, 1h, after the 07:00 candle close.
+  {
+    const m: string[] = []; const u: string[] = [];
+    const eligiblePair = asset.id === 'eur-usd' || asset.id === 'gbp-usd';
+    const off = settings.strategyTz === 'utc' ? 0 : brokerOffsetHours;
+    const brokerHour = new Date(now + off * 3600000).getUTCHours();
+    if (eligiblePair) m.push('EUR/USD বা GBP/USD'); else u.push('শুধু EUR/USD বা GBP/USD-এ প্রযোজ্য');
+    if (tfKey === '1h') m.push('১ ঘণ্টার চার্ট'); else u.push('১ ঘণ্টার চার্ট নয়');
+    if (brokerHour >= 7) m.push(`ব্রোকার ০৭:০০ ক্যান্ডেল বন্ধ হয়েছে (এখন ${String(brokerHour).padStart(2, '0')}:০০)`); else u.push('ব্রোকার ০৭:০০ ক্যান্ডেল এখনো বন্ধ হয়নি');
+    const d: 'BUY' | 'SELL' | 'NEUTRAL' = eligiblePair && tfKey === '1h' && brokerHour >= 7 ? dir : 'NEUTRAL';
+    out.push(strat('pips50', '50-pips-a-day', '৫০-পিপস-এ-ডে', d, m, u));
+  }
+
+  // (জ) One-hour breakout — pending stops 2 pips beyond the prior 1h high/low.
+  {
+    const m: string[] = []; const u: string[] = [];
+    if (snap.donchian) {
+      m.push('আগের রেঞ্জের High/Low শনাক্ত');
+      if (snap.donchian.breakout === 'UP') { m.push('ওপরের দিকে ব্রেক'); }
+      else if (snap.donchian.breakout === 'DOWN') { m.push('নিচের দিকে ব্রেক'); }
+      else u.push('এখনো ব্রেক হয়নি (পেন্ডিং অর্ডার)');
+    } else u.push('রেঞ্জ ডেটা নেই');
+    const d: 'BUY' | 'SELL' | 'NEUTRAL' = snap.donchian?.breakout === 'UP' ? 'BUY' : snap.donchian?.breakout === 'DOWN' ? 'SELL' : 'NEUTRAL';
+    out.push(strat('oneHourBreakout', 'One-hour breakout', 'ওয়ান-আওয়ার ব্রেকআউট', d, m, u));
+  }
+
+  // (ঝ) SMC/ICT — 1h bias → 15m zone → 5m sweep/shift entry (needs fresh low TF).
+  {
+    const m: string[] = []; const u: string[] = [];
+    const htfTrend = snap.htf?.trend;
+    if (htfTrend === 'UP' || htfTrend === 'DOWN') m.push(`HTF বায়াস ${htfTrend === 'UP' ? 'ক্রেতা' : 'বিক্রেতা'} শক্তিশালী`); else u.push('HTF বায়াস অস্পষ্ট');
+    if (snap.regime === 'TRENDING') m.push('স্ট্রাকচার ট্রেন্ডিং'); else u.push('স্ট্রাকচার ট্রেন্ডিং নয়');
+    const lowTfFresh = SPEC_LOW_TFS.includes(tfKey) && snap.dataQuality?.freshness === 'FRESH';
+    if (lowTfFresh) m.push('৫/১৫ মিনিটের তাজা ডেটা আছে'); else u.push('৫/১৫ মিনিটের যাচাইকৃত তাজা ডেটা দরকার');
+    u.push('লিকুইডিটি সুইপ + BOS নিশ্চিত করতে ম্যানুয়াল যাচাই করুন');
+    const d: 'BUY' | 'SELL' | 'NEUTRAL' = htfTrend === 'UP' ? 'BUY' : htfTrend === 'DOWN' ? 'SELL' : 'NEUTRAL';
+    out.push(strat('smcIct', 'SMC/ICT entry model', 'SMC/ICT এন্ট্রি মডেল', d, m, u));
+  }
+
+  return out;
+}
+
+/* ---------------- §8 gold module ---------------- */
+
+export interface GoldModuleInfo {
+  enabled: boolean;
+  active: boolean;
+  bias4h: string | null;
+  sessionHigh: number | null;
+  sessionLow: number | null;
+  entryWindowBn: string;
+  executionBn: string;
+  stopRuleBn: string;
+  targetBn: string;
+  skipReasonBn: string | null;
+  unverifiedClaimBn: string;
+}
+
+export function goldModuleInfo(asset: AnalysisAsset, snap: IndicatorSnapshot, candles: Candle[], settings: SpecSettings, brokerOffsetHours: number, now: number): GoldModuleInfo | null {
+  if (asset.id !== 'xau-usd') return null;
+  const unverifiedClaimBn = 'বক্তার ৭০–৮০% সাফল্যের দাবি যাচাই করা হয়নি; এটি সত্য হিসেবে ধরে নেবেন না।';
+  const base: GoldModuleInfo = {
+    enabled: settings.goldModuleEnabled, active: false, bias4h: null, sessionHigh: null, sessionLow: null,
+    entryWindowBn: 'নিউ ইয়র্ক শুরুতে লিকুইডিটি সুইপের অপেক্ষা (ব্রোকার সময় ০৭:০০–০৮:০০)।',
+    executionBn: '৫ মিনিটের ব্রেক অফ স্ট্রাকচার অথবা ১৫ মিনিটের ক্যান্ডেল ক্লোজ।',
+    stopRuleBn: 'স্টপ-লস: ১৫ মিনিট ক্যান্ডেলের Low (বাই-এর ক্ষেত্রে)।',
+    targetBn: 'টার্গেট ১:২; ১:১ হলে স্টপ ব্রেক-ইভেনে।',
+    skipReasonBn: null, unverifiedClaimBn,
+  };
+  if (!settings.goldModuleEnabled) return base;
+  const off = settings.strategyTz === 'utc' ? 0 : brokerOffsetHours;
+  const brokerHour = new Date(now + off * 3600000).getUTCHours();
+  base.bias4h = snap.htf?.trend ?? snap.trend;
+  // London-session high/low liquidity pools from the visible candles.
+  const london = candles.filter((c) => { const h = new Date(c.time).getUTCHours(); return h >= 7 && h < 16; });
+  if (london.length) {
+    base.sessionHigh = Math.max(...london.map((c) => c.high));
+    base.sessionLow = Math.min(...london.map((c) => c.low));
+  }
+  const inWindow = brokerHour >= 7 && brokerHour < 9;
+  const trendingDay = snap.adx != null && snap.adx >= 30;
+  if (trendingDay) base.skipReasonBn = 'অতিরিক্ত ট্রেন্ডিং দিন — লিকুইডিটি সুইপ নাও হতে পারে; আজ এড়ান।';
+  else if (!inWindow) base.skipReasonBn = `এন্ট্রি উইন্ডোতে নেই (ব্রোকার সময় ${String(brokerHour).padStart(2, '0')}:০০; ০৭:০০–০৮:০০ দরকার)।`;
+  else base.active = true;
+  return base;
+}
+
+/* ---------------- §4 risk + §5 session context ---------------- */
+
+export interface SpecRisk {
+  riskPct: number;
+  expectancyFormula: string;
+  expectancyR: number | null;
+  positionSizingBn: string;
+  drawdownRecovery: { lossPct: number; recoverPct: number }[];
+  maxTradesPerDay: number;
+  maxTradesPerWeek: number;
+  tradesToday: number;
+  tradesThisWeek: number;
+  lossStreak: number;
+  correlatedGroup: string | null;
+  warningsBn: string[];
+}
+
+const CORRELATED_GROUPS: Record<string, string> = {
+  'eur-usd': 'EUR/USD ↔ GBP/USD (USD-কোরিলেটেড)',
+  'gbp-usd': 'EUR/USD ↔ GBP/USD (USD-কোরিলেটেড)',
+  'aud-usd': 'AUD/USD ↔ NZD/USD (কোরিলেটেড)',
+  'nzd-usd': 'AUD/USD ↔ NZD/USD (কোরিলেটেড)',
+  'usd-chf': 'USD/CHF ↔ USD/JPY (USD-কোরিলেটেড)',
+  'usd-jpy': 'USD/JPY ↔ USD/CHF (USD-কোরিলেটেড)',
+};
+
+export function buildSpecRisk(asset: AnalysisAsset, settings: SpecSettings, edge: { expectancyR: number } | null, tradesToday: number, tradesThisWeek: number, lossStreak: number, newsActive: boolean): SpecRisk {
+  const warningsBn: string[] = [];
+  if (lossStreak >= 3) warningsBn.push(`টানা ${lossStreak}টি লস — সাইজ বাড়াবেন না; gambler's fallacy ও প্রতিশোধমূলক ট্রেড এড়ান।`);
+  if (tradesToday >= settings.maxTradesPerDay) warningsBn.push(`আজকের ট্রেড সীমা (${settings.maxTradesPerDay}) শেষ — আর নতুন ট্রেড নয়।`);
+  if (tradesThisWeek >= settings.maxTradesPerWeek) warningsBn.push(`সাপ্তাহিক ট্রেড সীমা (${settings.maxTradesPerWeek}) শেষ।`);
+  const group = CORRELATED_GROUPS[asset.id] ?? null;
+  if (group) warningsBn.push(`কোরিলেটেড পেয়ার (${group})-এ একসাথে অতিরিক্ত পজিশন নেবেন না।`);
+  if (newsActive) warningsBn.push('বড় নিউজের আগে-পরে স্লিপেজ ও চওড়া স্প্রেড — এখন ট্রেড এড়ান।');
+  if (edge && edge.expectancyR < 0) warningsBn.push('ঐতিহাসিক expectancy নেতিবাচক — এই সেটআপ লাভজনক ছিল না।');
+  warningsBn.push(`প্রতি ট্রেডে সর্বোচ্চ ${settings.riskPct}% ঝুঁকি; অতিরিক্ত লিভারেজ এড়ান; স্টপ-লস কখনো সরাবেন না।`);
+  return {
+    riskPct: settings.riskPct,
+    expectancyFormula: 'E = (P × W) − ((1 − P) × L) − C',
+    expectancyR: edge ? edge.expectancyR : null,
+    positionSizingBn: 'পজিশন সাইজ = ঝুঁকির পরিমাণ ÷ (স্টপ-লস পিপস × প্রতি পিপের মান) — ফিক্সড সাইজ নয়।',
+    drawdownRecovery: [{ lossPct: 10, recoverPct: 11.1 }, { lossPct: 30, recoverPct: 42.9 }, { lossPct: 50, recoverPct: 100 }],
+    maxTradesPerDay: settings.maxTradesPerDay,
+    maxTradesPerWeek: settings.maxTradesPerWeek,
+    tradesToday, tradesThisWeek, lossStreak,
+    correlatedGroup: group,
+    warningsBn,
+  };
+}
+
+export interface SpecSession {
+  nameBn: string;
+  utcNoteBn: string;
+  liquidity: string;
+  overlap: boolean;
+  newsAvoidBn: string | null;
+}
+
+export function buildSpecSession(snap: IndicatorSnapshot, newsActive: boolean, newsTitle: string | null): SpecSession {
+  return {
+    nameBn: snap.session.nameBn,
+    utcNoteBn: 'সেশন (UTC): টোকিও ০০–০৯, লন্ডন ০৭–১৬, নিউ ইয়র্ক ১২–২১; লন্ডন↔নিউ ইয়র্ক ওভারল্যাপ ১২–১৬ UTC-তে লিকুইডিটি সর্বোচ্চ। টোকিওতে ভলিউম কম, রেঞ্জ তৈরি হয়।',
+    liquidity: snap.session.quality,
+    overlap: snap.session.overlap,
+    newsAvoidBn: newsActive ? `বড় নিউজ${newsTitle ? ` (${newsTitle})` : ''} — আগে-পরে ট্রেড এড়ান।` : null,
+  };
+}
+
+/* ---------------- §9 assistant report ---------------- */
+
+export interface SpecReport {
+  source: SourceStatus;
+  marketBias: { timeframe: string; trend: string; regime: string; htfTrend: string | null; summaryBn: string };
+  strategies: StrategyMatch[];
+  tradePlan: {
+    signal: 'BUY' | 'SELL' | 'NEUTRAL';
+    entryLow: number | null; entryHigh: number | null; stopLoss: number | null;
+    takeProfit1: number | null; takeProfit2: number | null;
+    riskReward: number | null; rrAfterCost: number | null;
+  } | null;
+  risk: SpecRisk;
+  session: SpecSession;
+  gold: GoldModuleInfo | null;
+  verdict: 'TRADE' | 'NO_TRADE';
+  verdictBn: string;
+  disclaimer: string;
+}
+
+export interface SpecReportInput {
+  asset: AnalysisAsset;
+  timeframe: string;
+  suggestion: TradeSuggestion;
+  snapshot: IndicatorSnapshot;
+  candles: Candle[];
+  quality: QualityInfo | null;
+  source: SourceStatus;
+  settings: SpecSettings;
+  brokerOffsetHours: number;
+  now: number;
+  tradesToday: number;
+  tradesThisWeek: number;
+  lossStreak: number;
+  newsActive: boolean;
+  newsTitle: string | null;
+}
+
+export function buildSpecReport(inp: SpecReportInput): SpecReport {
+  const { asset, timeframe, suggestion, snapshot, candles, quality, source, settings, brokerOffsetHours, now } = inp;
+  const strategies = matchStrategies(asset, snapshot, timeframe, settings, brokerOffsetHours, now);
+  const risk = buildSpecRisk(asset, settings, quality?.edge ?? null, inp.tradesToday, inp.tradesThisWeek, inp.lossStreak, inp.newsActive);
+  const session = buildSpecSession(snapshot, inp.newsActive, inp.newsTitle);
+  const gold = goldModuleInfo(asset, snapshot, candles, settings, brokerOffsetHours, now);
+  const actionable = suggestion.signal !== 'NEUTRAL' && !(quality?.blocked) && source.verdict === 'OK';
+  const limitHit = inp.tradesToday >= settings.maxTradesPerDay || inp.tradesThisWeek >= settings.maxTradesPerWeek;
+  const verdict: 'TRADE' | 'NO_TRADE' = actionable && !limitHit ? 'TRADE' : 'NO_TRADE';
+  let verdictBn: string;
+  if (verdict === 'TRADE') verdictBn = 'সেটআপ অনুমোদিত — ঝুঁকির নিয়ম মেনে ছোট পজিশনে বিবেচনা করুন (লাভের নিশ্চয়তা নেই)।';
+  else if (source.verdict !== 'OK') verdictBn = 'এখন ট্রেড নয় — ডেটা যাচাই হয়নি।';
+  else if (limitHit) verdictBn = 'এখন ট্রেড নয় — ট্রেড সীমা শেষ।';
+  else verdictBn = 'এখন ট্রেড নয় — নিয়ম পুরো মেলেনি।';
+  const biasSummary = `${timeframe}-এ ট্রেন্ড ${snapshot.trend}, রেজিম ${snapshot.regime}${snapshot.htf ? `, HTF ${snapshot.htf.trend}` : ''}।`;
+  return {
+    source,
+    marketBias: { timeframe, trend: snapshot.trend, regime: snapshot.regime, htfTrend: snapshot.htf?.trend ?? null, summaryBn: biasSummary },
+    strategies,
+    tradePlan: suggestion.signal === 'NEUTRAL' ? null : {
+      signal: suggestion.signal, entryLow: suggestion.entryLow, entryHigh: suggestion.entryHigh, stopLoss: suggestion.stopLoss,
+      takeProfit1: suggestion.takeProfit1, takeProfit2: suggestion.takeProfit2, riskReward: suggestion.riskReward, rrAfterCost: quality?.cost?.rrAfterCost ?? null,
+    },
+    risk, session, gold, verdict, verdictBn,
+    disclaimer: SPEC_DISCLAIMER_BN,
+  };
+}
+
+/** Count actionable signals in history within the current UTC day / ISO week. */
+export function countTrades(history: { at: number; signal: string }[], now: number): { today: number; week: number } {
+  const dayStart = Math.floor(now / 86400000) * 86400000;
+  const d = new Date(now);
+  const dow = (d.getUTCDay() + 6) % 7; // Monday=0
+  const weekStart = dayStart - dow * 86400000;
+  let today = 0; let week = 0;
+  for (const h of history) {
+    if (h.signal === 'NEUTRAL' || !Number.isFinite(h.at)) continue;
+    if (h.at >= dayStart) today++;
+    if (h.at >= weekStart) week++;
+  }
+  return { today, week };
+}
+
 /* ------------------------------------------------------------------ */
 /* Analysis pipeline + cache + history                                 */
 /* ------------------------------------------------------------------ */
@@ -2719,6 +3268,10 @@ interface FullAnalysis {
   engine: 'gemini' | 'rules' | 'ai';
   aiPanel: AiPanel;
   quality: QualityInfo;
+  /** §2 multi-source integrity report. */
+  source: SourceStatus;
+  /** §9 spec-compliance assistant report (data/bias/strategies/plan/risk/verdict). */
+  spec: SpecReport;
   snapshot: IndicatorSnapshot;
   suggestion: TradeSuggestion;
   candles: Candle[];
@@ -3269,7 +3822,7 @@ async function buildMtfMatrix(asset: AnalysisAsset, tfKey: string, currentCandle
   );
 }
 
-async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode): Promise<FullAnalysis> {
+async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode, specSettings: SpecSettings = DEFAULT_SPEC_SETTINGS): Promise<FullAnalysis> {
   // Fetch candles, the higher timeframe, the economic calendar and (for crypto)
   // the Fear & Greed index in parallel. Calendar/F&G are cached hard and fail
   // gracefully so they never block or blow the Twelve Data credit budget.
@@ -3298,6 +3851,29 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
   // P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate.
   const edge = getEdge(asset, tfKey, allCandles, dataSource);
   const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
+
+  // §2 source integrity: cross-check the focus pairs against a second feed when
+  // a paid primary (Twelve Data) is available; apply priority/freshness/Yahoo rules.
+  const feeds: SourceFeed[] = [{ source: note || dataSource, fetchedAt: Date.now(), candles: allCandles }];
+  const CROSS_CHECK_IDS = ['eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
+  if (note === 'twelvedata' && asset.category === 'forex' && CROSS_CHECK_IDS.includes(asset.id)) {
+    try {
+      const yc = await fetchYahooCandles(asset, tfKey);
+      if (yc && yc.length) feeds.push({ source: 'yahoo', fetchedAt: Date.now(), candles: yc });
+    } catch { /* best-effort cross-check; never blocks the primary feed */ }
+  }
+  const sourceStatus = crossCheckSources(feeds, tfKey, Date.now(), dataQuality);
+  const { suggestion: srcGated } = applySourceGates(gated, sourceStatus);
+
+  // §9 spec-compliance report (risk/session/strategies/gold/verdict + disclaimer).
+  const bInfo = brokerInfo(asset, tfKey, snapshot.price, { ...DEFAULT_BROKER_SETTINGS, broker: mode });
+  const tradeCounts = countTrades(history, Date.now());
+  const spec = buildSpecReport({
+    asset, timeframe: tfKey, suggestion: srcGated, snapshot, candles: allCandles, quality,
+    source: sourceStatus, settings: specSettings, brokerOffsetHours: bInfo.serverOffsetHours, now: Date.now(),
+    tradesToday: tradeCounts.today, tradesThisWeek: tradeCounts.week, lossStreak: currentLossStreak(),
+    newsActive: ctx.fundamental.newsBlackout.active, newsTitle: ctx.fundamental.newsBlackout.title,
+  });
   const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
   const nextCandleAt = allCandles[allCandles.length - 1].time + tfMs;
 
@@ -3321,8 +3897,10 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
     dataNote: note,
     engine,
     snapshot,
-    suggestion: gated,
+    suggestion: srcGated,
     quality,
+    source: sourceStatus,
+    spec,
     candles: chartCandles,
     series: {
       ema20,
@@ -3344,14 +3922,14 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
     nextCandleAt,
     fundamental: ctx.fundamental,
     sentiment: ctx.sentiment,
-    broker: { info: brokerInfo(asset, tfKey, snapshot.price, { ...DEFAULT_BROKER_SETTINGS, broker: mode }), session: ctx.broker },
+    broker: { info: bInfo, session: ctx.broker },
   };
   pushHistory(analysis);
   return analysis;
 }
 
-async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean, mode: BrokerMode): Promise<{ analysis: FullAnalysis; cached: boolean }> {
-  const key = `${asset.id}|${tfKey}|${mode}`;
+async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean, mode: BrokerMode, specSettings: SpecSettings = DEFAULT_SPEC_SETTINGS): Promise<{ analysis: FullAnalysis; cached: boolean }> {
+  const key = `${asset.id}|${tfKey}|${mode}|${specSettingsSig(specSettings)}`;
   const hit = analysisCache.get(key);
   const now = Date.now();
   if (hit && (!force || now - hit.at < FORCE_MIN_AGE_MS) && now - hit.at < CACHE_TTL_MS) {
@@ -3361,7 +3939,7 @@ async function getAnalysis(asset: AnalysisAsset, tfKey: string, force: boolean, 
   if (existing) {
     return { analysis: await existing, cached: true };
   }
-  const promise = runAnalysis(asset, tfKey, mode)
+  const promise = runAnalysis(asset, tfKey, mode, specSettings)
     .then((analysis) => {
       analysisCache.set(key, { analysis, at: Date.now() });
       return analysis;
@@ -3509,8 +4087,12 @@ export function registerMarketAnalysisRoutes(app: Express, getBlogPassword?: () 
     if (!tf) return;
     const force = req.query.force === '1';
     const mode: BrokerMode = req.query.broker === 'mt5' ? 'mt5' : 'exness';
+    const specSettings = normalizeSpecSettings({
+      riskPct: req.query.riskPct, maxTradesPerDay: req.query.maxDay, maxTradesPerWeek: req.query.maxWeek,
+      goldModuleEnabled: req.query.gold, strategyTz: req.query.tz,
+    });
     try {
-      const { analysis, cached } = await getAnalysis(asset, tf, force, mode);
+      const { analysis, cached } = await getAnalysis(asset, tf, force, mode, specSettings);
       res.json({ status: 'success', cached, analysis });
     } catch (err) {
       console.error('Market analysis failed:', err);

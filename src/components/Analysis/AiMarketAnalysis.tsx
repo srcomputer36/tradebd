@@ -63,8 +63,11 @@ import {
   type AiPanel,
   type BrokerMode,
   type ExnessAccount,
+  type SpecSettings,
   DEFAULT_BROKER_SETTINGS,
+  DEFAULT_SPEC_SETTINGS,
 } from './types';
+import { SpecReportPanel, SpecSettingsControls } from './SpecCompliance';
 
 const AUTO_SCAN_SECONDS = 300; // 5 minutes
 const REFRESH_COOLDOWN_SECONDS = 30;
@@ -856,6 +859,23 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       // ignore
     }
   }, [brokerSettings]);
+  const [specSettings, setSpecSettings] = useState<SpecSettings>(() => {
+    try {
+      const v = localStorage.getItem('tb_spec_settings');
+      if (v) return { ...DEFAULT_SPEC_SETTINGS, ...(JSON.parse(v) as Partial<SpecSettings>) };
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_SPEC_SETTINGS };
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('tb_spec_settings', JSON.stringify(specSettings));
+    } catch {
+      // ignore
+    }
+  }, [specSettings]);
+  const patchSpecSettings = useCallback((patch: Partial<SpecSettings>) => setSpecSettings((prev) => ({ ...prev, ...patch })), []);
   const [showChangePw, setShowChangePw] = useState(false);
   const [sessionLeft, setSessionLeft] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -926,8 +946,9 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
       setDetailLoading(true);
       setDetailError(null);
       try {
+        const specQs = `&riskPct=${specSettings.riskPct}&maxDay=${specSettings.maxTradesPerDay}&maxWeek=${specSettings.maxTradesPerWeek}&gold=${specSettings.goldModuleEnabled ? 1 : 0}&tz=${specSettings.strategyTz}`;
         const res = await authFetch(
-          `/api/analysis/analyze?asset=${encodeURIComponent(assetId)}&tf=${encodeURIComponent(tf)}&broker=${brokerSettings.broker}${force ? '&force=1' : ''}`
+          `/api/analysis/analyze?asset=${encodeURIComponent(assetId)}&tf=${encodeURIComponent(tf)}&broker=${brokerSettings.broker}${specQs}${force ? '&force=1' : ''}`
         );
         const json = await res.json();
         if (seq !== requestSeq.current) return; // stale response
@@ -950,7 +971,7 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
         if (seq === requestSeq.current) setDetailLoading(false);
       }
     },
-    [isBn, loadHistory, authFetch, brokerSettings.broker]
+    [isBn, loadHistory, authFetch, brokerSettings.broker, specSettings]
   );
 
   // Initial metadata load
@@ -2512,6 +2533,12 @@ const AnalysisDashboard: React.FC<{ auth: AnalysisAuth }> = ({ auth }) => {
             </div>
           </div>
         )}
+
+        {/* Spec-compliance discipline settings + §9 assistant report */}
+        {detail && (
+          <SpecSettingsControls settings={specSettings} onChange={patchSpecSettings} isBn={isBn} />
+        )}
+        {detail?.spec && <SpecReportPanel spec={detail.spec} isBn={isBn} />}
 
         {/* Position calculator */}
         {detail && <PositionCalculator analysis={detail} settings={brokerSettings} />}

@@ -2033,7 +2033,14 @@ function tb_build_independent_prompt($asset, $tfKey, $snap, $candles, $fallback)
     $htfTrend = $snap['htf'] ? $snap['htf']['trend'] : 'n/a';
     $htfRsi = $snap['htf'] ? $f($snap['htf']['rsi'], 1) : 'n/a';
     $st = $snap['supertrend'] ? $snap['supertrend']['direction'] . ' @ ' . $snap['supertrend']['value'] : 'n/a';
-    return "You are a disciplined, conservative technical analyst on the Tradebd educational platform. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL) on this setup. Prefer NEUTRAL when the data is mixed or risky. Do not hype.\n\n"
+    return "You are a disciplined forex trading analysis assistant on the Tradebd educational platform. Your job is to cross-check price data and give rule-based analysis and trade ideas. You NEVER promise profit. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL). Prefer NEUTRAL when data is mixed, stale, mismatched across sources, or risky. Do not hype.\n\n"
+        . "Discipline rules you must honor:\n"
+        . "- Risk: judge Expectancy E = (P×W) − ((1−P)×L) − C, not win-rate alone. Max 1–2% account risk per trade. Position size = risk amount ÷ (stop-loss pips × pip value), never fixed size. A stop-loss is mandatory; never widen it. After losing streaks do NOT increase size (avoid gambler's fallacy / revenge trading). Avoid extra positions on correlated pairs (e.g. EUR/USD + GBP/USD). Discourage excessive leverage. Respect daily/weekly trade limits.\n"
+        . "- Sessions (UTC): London↔New York overlap (12–16 UTC) has the most liquidity; Tokyo is thin/ranging. Avoid trading around high-impact news (rates, CPI, jobs) due to slippage/wide spreads.\n"
+        . "- Strategies: trend (HH/HL), range, retracement, Fibonacci 0.618, RSI divergence, overnight range breakout, 50-pips-a-day, one-hour breakout, SMC/ICT (1h bias → 15m zone → 5m sweep/shift). Only suggest a setup whose rules actually match the data; otherwise say \"no trade now\".\n"
+        . "- Data integrity: if sources disagree on close prices or candles are missing, say \"সোর্সে অমিল\" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say \"ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়\". Never invent numbers absent from the data.\n"
+        . "- Gold (XAU/USD) only when explicitly requested; the speaker's 70–80% success claim is UNVERIFIED — never state it as fact.\n"
+        . "- Never say \"guaranteed profit\" or \"100% signal\". Never suggest a trade without a stop-loss. This is educational, not financial advice; test on a demo account first.\n\n"
         . 'Asset: ' . $asset['symbol'] . ' (' . $asset['category'] . ")\n"
         . 'Timeframe: ' . $tfs[$tfKey]['label'] . "\n"
         . 'Last price: ' . tb_round($snap['price'], $p) . "\n"
@@ -2267,6 +2274,411 @@ function tb_to_opportunity($an, $chance) {
     ];
 }
 
+
+/* ================================================================== */
+/* Spec compliance layer (mirrors server-analysis.ts 1:1)              */
+/* §2 source integrity, §4 risk, §5 session, §7 strategies, §8 gold,   */
+/* §9 assistant report.                                                */
+/* ================================================================== */
+
+function tb_spec_disclaimer_bn() { return 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।'; }
+function tb_spec_disclaimer_en() { return 'This is not financial advice; test on a demo account first.'; }
+
+function tb_spec_default_settings() {
+    return ['riskPct' => 1, 'maxTradesPerDay' => 3, 'maxTradesPerWeek' => 10, 'goldModuleEnabled' => false, 'strategyTz' => 'broker'];
+}
+
+function tb_normalize_spec_settings($raw) {
+    $d = tb_spec_default_settings();
+    if (!is_array($raw)) return $d;
+    $num = function ($v, $lo, $hi, $def) {
+        if (!is_numeric($v)) return $def;
+        $n = (float) $v;
+        if (!is_finite($n)) return $def;
+        return max($lo, min($hi, $n));
+    };
+    return [
+        'riskPct' => $num(isset($raw['riskPct']) ? $raw['riskPct'] : null, 0.1, 2, $d['riskPct']),
+        'maxTradesPerDay' => (int) round($num(isset($raw['maxTradesPerDay']) ? $raw['maxTradesPerDay'] : null, 1, 20, $d['maxTradesPerDay'])),
+        'maxTradesPerWeek' => (int) round($num(isset($raw['maxTradesPerWeek']) ? $raw['maxTradesPerWeek'] : null, 1, 100, $d['maxTradesPerWeek'])),
+        'goldModuleEnabled' => (isset($raw['goldModuleEnabled']) && ($raw['goldModuleEnabled'] === true || $raw['goldModuleEnabled'] === '1')),
+        'strategyTz' => (isset($raw['strategyTz']) && $raw['strategyTz'] === 'utc') ? 'utc' : 'broker',
+    ];
+}
+
+function tb_spec_settings_sig($s) {
+    return $s['riskPct'] . '|' . $s['maxTradesPerDay'] . '|' . $s['maxTradesPerWeek'] . '|' . ($s['goldModuleEnabled'] ? 1 : 0) . '|' . $s['strategyTz'];
+}
+
+/* ---------------- §2 multi-source integrity ---------------- */
+
+function tb_source_priority($name) {
+    $n = strtolower((string) $name);
+    if ($n === 'broker' || $n === 'oanda') return 0;
+    if ($n === 'twelvedata' || $n === 'alphavantage' || $n === 'binance') return 1;
+    if ($n === 'yahoo') return 2;
+    if ($n === 'simulated' || $n === 'live-unreachable') return 9;
+    return 5;
+}
+
+function tb_cross_check_sources($feeds, $tfKey, $now, $dq = null) {
+    $lowTfs = ['5m', '15m'];
+    $tol = 0.001; $missingRatioLimit = 0.2;
+    $list = [];
+    foreach ((array) $feeds as $f) {
+        if ($f && isset($f['candles']) && is_array($f['candles'])) $list[] = $f;
+    }
+    $sources = [];
+    foreach ($list as $f) {
+        $cs = tb_sanitize_candles($f['candles']);
+        $sources[] = [
+            'name' => (string) (isset($f['source']) ? $f['source'] : 'unknown'),
+            'priority' => tb_source_priority(isset($f['source']) ? $f['source'] : ''),
+            'fetchedAt' => isset($f['fetchedAt']) ? (float) $f['fetchedAt'] : 0,
+            'lastCandleAt' => count($cs) ? $cs[count($cs) - 1]['time'] : 0,
+            'bars' => count($cs), '_cs' => $cs,
+        ];
+    }
+    $real = array_values(array_filter($sources, function ($s) { return $s['priority'] < 9 && $s['bars'] > 0; }));
+    $messagesBn = []; $messagesEn = [];
+    $isLow = in_array($tfKey, $lowTfs, true);
+    $chosen = null;
+    if (count($real)) {
+        $sorted = $real;
+        usort($sorted, function ($a, $b) use ($isLow) {
+            if ($isLow) {
+                if ($a['lastCandleAt'] !== $b['lastCandleAt']) return $b['lastCandleAt'] <=> $a['lastCandleAt'];
+                if ($a['fetchedAt'] !== $b['fetchedAt']) return $b['fetchedAt'] <=> $a['fetchedAt'];
+                return $a['priority'] <=> $b['priority'];
+            }
+            if ($a['priority'] !== $b['priority']) return $a['priority'] <=> $b['priority'];
+            if ($a['lastCandleAt'] !== $b['lastCandleAt']) return $b['lastCandleAt'] <=> $a['lastCandleAt'];
+            return $b['fetchedAt'] <=> $a['fetchedAt'];
+        });
+        $chosen = $sorted[0];
+    } elseif (count($sources)) {
+        $chosen = $sources[0];
+    }
+    $mismatch = false; $mismatchDetail = null;
+    if ($chosen && count($real) > 1) {
+        $recent = array_slice($chosen['_cs'], -50);
+        foreach ($real as $other) {
+            if ($other === $chosen) continue;
+            $byTime = [];
+            foreach ($other['_cs'] as $c) $byTime[$c['time']] = $c['close'];
+            $matched = 0; $worst = 0;
+            foreach ($recent as $c) {
+                if (!isset($byTime[$c['time']])) continue;
+                $oc = $byTime[$c['time']];
+                $matched++;
+                $denom = max(abs($c['close']), abs($oc), 1e-12);
+                $rel = abs($c['close'] - $oc) / $denom;
+                if ($rel > $worst) $worst = $rel;
+            }
+            $missingRatio = count($recent) ? (count($recent) - $matched) / count($recent) : 1;
+            if ($worst > $tol) {
+                $mismatch = true;
+                $mismatchDetail = 'সোর্সে অমিল: ' . $chosen['name'] . ' বনাম ' . $other['name'] . ' — close পার্থক্য ' . tb_fixed($worst * 100, 2) . '% (> ' . tb_fixed($tol * 100, 1) . '%)।';
+                $messagesEn[] = 'Source mismatch: ' . $chosen['name'] . ' vs ' . $other['name'] . ' — close divergence ' . tb_fixed($worst * 100, 2) . '%.';
+                break;
+            }
+            if ($missingRatio > $missingRatioLimit) {
+                $mismatch = true;
+                $mismatchDetail = 'সোর্সে অমিল: ' . $other['name'] . '-এ ' . (int) round($missingRatio * 100) . '% ক্যান্ডেল মিসিং (' . $chosen['name'] . '-এর তুলনায়)।';
+                $messagesEn[] = 'Source mismatch: ' . $other['name'] . ' missing ' . (int) round($missingRatio * 100) . '% of candles vs ' . $chosen['name'] . '.';
+                break;
+            }
+        }
+    }
+    $yahooOnlyLowTf = $isLow && count($real) > 0;
+    if ($yahooOnlyLowTf) {
+        foreach ($real as $s) { if ($s['priority'] !== 2) { $yahooOnlyLowTf = false; break; } }
+    }
+    if ($yahooOnlyLowTf) {
+        $messagesBn[] = 'ইয়াহু একমাত্র সোর্স (বিলম্বিত হতে পারে) — ৫/১৫ মিনিটে সিগন্যাল দেওয়া হচ্ছে না; ১ঘ/৪ঘ/দৈনিক ব্যবহার করুন।';
+        $messagesEn[] = 'Yahoo is the only source (may be delayed) — no 5m/15m signal; use 1h/4h/1d.';
+    }
+    $incomplete = false; $incompleteDetail = null;
+    if ($dq && ($dq['freshness'] === 'STALE' || $dq['gaps'] > 6)) {
+        $incomplete = true;
+        $incompleteDetail = 'ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়';
+        $messagesBn[] = $incompleteDetail . ($dq['freshness'] === 'STALE' ? ' (সর্বশেষ ক্যান্ডেল ' . $dq['ageMinutes'] . ' মিনিট পুরনো)' : ' (' . $dq['gaps'] . 'টি গ্যাপ)') . '।';
+        $messagesEn[] = 'Data incomplete — no analysis now' . ($dq['freshness'] === 'STALE' ? ' (last candle ' . $dq['ageMinutes'] . 'm old)' : ' (' . $dq['gaps'] . ' gaps)') . '.';
+    }
+    if ($mismatch && $mismatchDetail) array_unshift($messagesBn, $mismatchDetail);
+    if (!count($real)) {
+        $messagesBn[] = 'ডেমো/সিমুলেটেড ডেটা — লাইভ ফিড নেই।';
+        $messagesEn[] = 'Demo/simulated data — no live feed.';
+    } elseif ($chosen) {
+        $messagesBn[] = 'ব্যবহৃত সোর্স: ' . $chosen['name'] . (count($real) > 1 ? ' (' . count($real) . 'টি সোর্স মিলিয়ে যাচাই করা হয়েছে)' : '') . '।';
+        $messagesEn[] = 'Source used: ' . $chosen['name'] . (count($real) > 1 ? ' (cross-checked ' . count($real) . ' sources)' : '') . '.';
+    }
+    $verdict = $mismatch ? 'MISMATCH' : ($incomplete ? 'INCOMPLETE' : ($yahooOnlyLowTf ? 'YAHOO_TF_BLOCK' : 'OK'));
+    $meta = [];
+    foreach ($sources as $s) $meta[] = ['name' => $s['name'], 'priority' => $s['priority'], 'fetchedAt' => $s['fetchedAt'], 'lastCandleAt' => $s['lastCandleAt'], 'bars' => $s['bars']];
+    return [
+        'sources' => $meta, 'chosen' => $chosen ? $chosen['name'] : null,
+        'mismatch' => $mismatch, 'mismatchDetail' => $mismatchDetail,
+        'yahooOnlyLowTf' => $yahooOnlyLowTf, 'incomplete' => $incomplete, 'incompleteDetail' => $incompleteDetail,
+        'verdict' => $verdict, 'messagesBn' => $messagesBn, 'messagesEn' => $messagesEn,
+    ];
+}
+
+function tb_apply_source_gates($sug, $status) {
+    if ($status['verdict'] === 'OK' || $sug['signal'] === 'NEUTRAL') return ['suggestion' => $sug, 'blocked' => false];
+    $reasonBn = count($status['messagesBn']) ? $status['messagesBn'][0] : 'ডেটা যাচাই করা যায়নি — এখন ট্রেড নয়।';
+    $reasonEn = count($status['messagesEn']) ? $status['messagesEn'][0] : 'Data could not be verified — no trade now.';
+    $out = array_merge($sug, [
+        'signal' => 'NEUTRAL', 'confidence' => 'low',
+        'entryLow' => null, 'entryHigh' => null, 'stopLoss' => null, 'takeProfit1' => null, 'takeProfit2' => null, 'riskReward' => null, 'rr2' => null,
+        'reasonEn' => $reasonEn, 'reasonBn' => $reasonBn, 'plainEn' => $reasonEn, 'plainBn' => $reasonBn,
+        'managementEn' => 'No position. Wait for a clearer setup; re-check after the next auto-scan.',
+        'managementBn' => 'কোনো পজিশন নয়। পরিষ্কার সেটআপের জন্য অপেক্ষা করুন; পরবর্তী অটো-স্ক্যানে আবার দেখুন।',
+        'factors' => array_merge([['side' => 'NEUTRAL', 'weight' => 0, 'labelEn' => $reasonEn, 'labelBn' => $reasonBn]], $sug['factors']),
+    ]);
+    return ['suggestion' => $out, 'blocked' => true];
+}
+
+/* ---------------- §7 strategy library reporting ---------------- */
+
+function tb_strat($id, $nameEn, $nameBn, $direction, $matched, $unmatched) {
+    $status = $direction === 'NEUTRAL' ? 'NO' : (count($unmatched) === 0 ? 'MATCH' : (count($matched) > 0 ? 'PARTIAL' : 'NO'));
+    return ['id' => $id, 'nameEn' => $nameEn, 'nameBn' => $nameBn, 'direction' => $direction, 'status' => $status, 'matched' => $matched, 'unmatched' => $unmatched];
+}
+
+function tb_match_strategies($asset, $snap, $tfKey, $settings, $brokerOffsetHours, $now) {
+    $out = [];
+    $price = $snap['price'];
+    $atr = isset($snap['atr']) && $snap['atr'] !== null ? $snap['atr'] : 0;
+    $up = $snap['trend'] === 'UP'; $down = $snap['trend'] === 'DOWN';
+    $dir = $up ? 'BUY' : ($down ? 'SELL' : 'NEUTRAL');
+    $lowTfs = ['5m', '15m'];
+
+    // (ক) Trend
+    $m = []; $u = [];
+    if ($up || $down) $m[] = $up ? 'আপট্রেন্ড স্ট্রাকচার (HH/HL)' : 'ডাউনট্রেন্ড স্ট্রাকচার (LH/LL)'; else $u[] = 'ট্রেন্ড স্ট্রাকচার অস্পষ্ট';
+    if ($snap['ema20'] !== null && $snap['ema50'] !== null && (($up && $snap['ema20'] > $snap['ema50']) || ($down && $snap['ema20'] < $snap['ema50']))) $m[] = 'EMA20/50 ট্রেন্ডের দিকে'; else $u[] = 'EMA alignment নেই';
+    if ($snap['adx'] !== null && $snap['adx'] >= 20) $m[] = 'ADX ' . tb_fixed($snap['adx'], 0) . ' ≥ ২০'; else $u[] = 'ADX < ২০ (দুর্বল ট্রেন্ড)';
+    if ($snap['rsi'] !== null && (($up && $snap['rsi'] >= 50) || ($down && $snap['rsi'] <= 50))) $m[] = 'RSI মোমেন্টাম ট্রেন্ডের দিকে'; else $u[] = 'RSI মোমেন্টাম বিপরীত';
+    $out[] = tb_strat('trend', 'Trend trading', 'ট্রেন্ড ট্রেডিং', $dir, $m, $u);
+
+    // (খ) Range
+    $m = []; $u = [];
+    $ranging = $snap['regime'] === 'RANGING';
+    if ($ranging) $m[] = 'রেঞ্জিং মার্কেট'; else $u[] = 'মার্কেট রেঞ্জিং নয়';
+    $sup = null; $res = null;
+    foreach ($snap['levels'] as $l) {
+        if ($l['type'] === 'SUPPORT' && ($sup === null || $l['price'] > $sup['price'])) $sup = $l;
+        if ($l['type'] === 'RESISTANCE' && ($res === null || $l['price'] < $res['price'])) $res = $l;
+    }
+    $d = 'NEUTRAL';
+    $near = $atr > 0 ? $atr * 0.6 : $price * 0.002;
+    if ($ranging && $sup && abs($price - $sup['price']) <= $near) { $d = 'BUY'; $m[] = 'দাম সাপোর্টের কাছে'; }
+    elseif ($ranging && $res && abs($price - $res['price']) <= $near) { $d = 'SELL'; $m[] = 'দাম রেজিস্ট্যান্সের কাছে'; }
+    else $u[] = 'দাম সাপোর্ট/রেজিস্ট্যান্সের কাছে নয়';
+    $out[] = tb_strat('range', 'Range trading', 'রেঞ্জ ট্রেডিং', $d, $m, $u);
+
+    // (গ) Retracement
+    $m = []; $u = [];
+    if ($up || $down) $m[] = 'ট্রেন্ড সক্রিয়'; else $u[] = 'ট্রেন্ড নেই';
+    $nearEma = $snap['ema20'] !== null && $atr > 0 && abs($price - $snap['ema20']) <= $atr * 0.8;
+    if ($nearEma) $m[] = 'দাম EMA20 পুলব্যাক জোনে'; else $u[] = 'EMA পুলব্যাক জোনে নয়';
+    if (!empty($snap['fib'])) $m[] = 'ফিবো লেভেল উপলব্ধ'; else $u[] = 'ফিবো সুইং নেই';
+    $out[] = tb_strat('retracement', 'Retracement', 'রিট্রেসমেন্ট', $dir, $m, $u);
+
+    // (ঘ) Fibonacci 0.618
+    $m = []; $u = [];
+    $lvl = null;
+    if (!empty($snap['fib']) && isset($snap['fib']['levels'])) {
+        foreach ($snap['fib']['levels'] as $l) { if (abs($l['ratio'] - 0.618) < 1e-6) { $lvl = $l; break; } }
+    }
+    if (!empty($snap['fib']) && $lvl) {
+        $m[] = 'ফিবো সুইং শনাক্ত';
+        $near = $atr > 0 ? $atr * 0.5 : $price * 0.0015;
+        if (abs($price - $lvl['price']) <= $near) $m[] = 'দাম ০.৬১৮ লেভেলের কাছে'; else $u[] = 'দাম ০.৬১৮ থেকে দূরে';
+        $d = $snap['fib']['direction'] === 'UP' ? 'BUY' : 'SELL';
+        $out[] = tb_strat('fib618', 'Fibonacci 0.618', 'ফিবোনাচ্চি ০.৬১৮', $d, $m, $u);
+    } else {
+        $u[] = 'ফিবো সুইং নেই';
+        $out[] = tb_strat('fib618', 'Fibonacci 0.618', 'ফিবোনাচ্চি ০.৬১৮', 'NEUTRAL', $m, $u);
+    }
+
+    // (ঙ) RSI divergence
+    $m = []; $u = [];
+    if (!empty($snap['divergence'])) {
+        $d = $snap['divergence']['type'] === 'BULLISH' ? 'BUY' : 'SELL';
+        $m[] = $snap['divergence']['type'] === 'BULLISH' ? 'বুলিশ RSI ডাইভারজেন্স' : 'বিয়ারিশ RSI ডাইভারজেন্স';
+        if ($snap['rsi'] !== null && ($snap['rsi'] >= 70 || $snap['rsi'] <= 30)) $m[] = 'RSI ৭০/৩০ জোনে'; else $u[] = 'RSI ৭০/৩০ জোনে নয়';
+        $out[] = tb_strat('rsiDivergence', 'RSI divergence', 'RSI ডাইভারজেন্স', $d, $m, $u);
+    } else {
+        $u[] = 'ডাইভারজেন্স নেই';
+        $out[] = tb_strat('rsiDivergence', 'RSI divergence', 'RSI ডাইভারজেন্স', 'NEUTRAL', $m, $u);
+    }
+
+    // (চ) Overnight range breakout
+    $m = []; $u = [];
+    $tokyo = (bool) preg_match('/tokyo|asian/i', $snap['session']['nameEn']);
+    if ($tokyo) $m[] = 'টোকিও সেশন রেঞ্জ'; else $u[] = 'টোকিও সেশন নয়';
+    $brk = isset($snap['donchian']['breakout']) ? $snap['donchian']['breakout'] : null;
+    if ($brk) $m[] = $brk === 'UP' ? 'রেঞ্জের ওপরে ব্রেকআউট' : 'রেঞ্জের নিচে ব্রেকআউট'; else $u[] = 'ব্রেকআউট হয়নি';
+    $d = $brk === 'UP' ? 'BUY' : ($brk === 'DOWN' ? 'SELL' : 'NEUTRAL');
+    $out[] = tb_strat('overnightBreakout', 'Overnight range breakout', 'ওভারনাইট রেঞ্জ ব্রেকআউট', $d, $m, $u);
+
+    // (ছ) 50-pips-a-day
+    $m = []; $u = [];
+    $eligiblePair = $asset['id'] === 'eur-usd' || $asset['id'] === 'gbp-usd';
+    $off = $settings['strategyTz'] === 'utc' ? 0 : $brokerOffsetHours;
+    $brokerHour = (int) gmdate('G', (int) (($now + $off * 3600000) / 1000));
+    if ($eligiblePair) $m[] = 'EUR/USD বা GBP/USD'; else $u[] = 'শুধু EUR/USD বা GBP/USD-এ প্রযোজ্য';
+    if ($tfKey === '1h') $m[] = '১ ঘণ্টার চার্ট'; else $u[] = '১ ঘণ্টার চার্ট নয়';
+    if ($brokerHour >= 7) $m[] = 'ব্রোকার ০৭:০০ ক্যান্ডেল বন্ধ হয়েছে (এখন ' . str_pad((string) $brokerHour, 2, '0', STR_PAD_LEFT) . ':০০)'; else $u[] = 'ব্রোকার ০৭:০০ ক্যান্ডেল এখনো বন্ধ হয়নি';
+    $d = ($eligiblePair && $tfKey === '1h' && $brokerHour >= 7) ? $dir : 'NEUTRAL';
+    $out[] = tb_strat('pips50', '50-pips-a-day', '৫০-পিপস-এ-ডে', $d, $m, $u);
+
+    // (জ) One-hour breakout
+    $m = []; $u = [];
+    if (!empty($snap['donchian'])) {
+        $m[] = 'আগের রেঞ্জের High/Low শনাক্ত';
+        if ($brk === 'UP') $m[] = 'ওপরের দিকে ব্রেক';
+        elseif ($brk === 'DOWN') $m[] = 'নিচের দিকে ব্রেক';
+        else $u[] = 'এখনো ব্রেক হয়নি (পেন্ডিং অর্ডার)';
+    } else $u[] = 'রেঞ্জ ডেটা নেই';
+    $d = $brk === 'UP' ? 'BUY' : ($brk === 'DOWN' ? 'SELL' : 'NEUTRAL');
+    $out[] = tb_strat('oneHourBreakout', 'One-hour breakout', 'ওয়ান-আওয়ার ব্রেকআউট', $d, $m, $u);
+
+    // (ঝ) SMC/ICT
+    $m = []; $u = [];
+    $htfTrend = isset($snap['htf']['trend']) ? $snap['htf']['trend'] : null;
+    if ($htfTrend === 'UP' || $htfTrend === 'DOWN') $m[] = 'HTF বায়াস ' . ($htfTrend === 'UP' ? 'ক্রেতা' : 'বিক্রেতা') . ' শক্তিশালী'; else $u[] = 'HTF বায়াস অস্পষ্ট';
+    if ($snap['regime'] === 'TRENDING') $m[] = 'স্ট্রাকচার ট্রেন্ডিং'; else $u[] = 'স্ট্রাকচার ট্রেন্ডিং নয়';
+    $lowTfFresh = in_array($tfKey, $lowTfs, true) && isset($snap['dataQuality']['freshness']) && $snap['dataQuality']['freshness'] === 'FRESH';
+    if ($lowTfFresh) $m[] = '৫/১৫ মিনিটের তাজা ডেটা আছে'; else $u[] = '৫/১৫ মিনিটের যাচাইকৃত তাজা ডেটা দরকার';
+    $u[] = 'লিকুইডিটি সুইপ + BOS নিশ্চিত করতে ম্যানুয়াল যাচাই করুন';
+    $d = $htfTrend === 'UP' ? 'BUY' : ($htfTrend === 'DOWN' ? 'SELL' : 'NEUTRAL');
+    $out[] = tb_strat('smcIct', 'SMC/ICT entry model', 'SMC/ICT এন্ট্রি মডেল', $d, $m, $u);
+
+    return $out;
+}
+
+/* ---------------- §8 gold module ---------------- */
+
+function tb_gold_module_info($asset, $snap, $candles, $settings, $brokerOffsetHours, $now) {
+    if ($asset['id'] !== 'xau-usd') return null;
+    $unverified = 'বক্তার ৭০–৮০% সাফল্যের দাবি যাচাই করা হয়নি; এটি সত্য হিসেবে ধরে নেবেন না।';
+    $base = [
+        'enabled' => $settings['goldModuleEnabled'], 'active' => false, 'bias4h' => null, 'sessionHigh' => null, 'sessionLow' => null,
+        'entryWindowBn' => 'নিউ ইয়র্ক শুরুতে লিকুইডিটি সুইপের অপেক্ষা (ব্রোকার সময় ০৭:০০–০৮:০০)।',
+        'executionBn' => '৫ মিনিটের ব্রেক অফ স্ট্রাকচার অথবা ১৫ মিনিটের ক্যান্ডেল ক্লোজ।',
+        'stopRuleBn' => 'স্টপ-লস: ১৫ মিনিট ক্যান্ডেলের Low (বাই-এর ক্ষেত্রে)।',
+        'targetBn' => 'টার্গেট ১:২; ১:১ হলে স্টপ ব্রেক-ইভেনে।',
+        'skipReasonBn' => null, 'unverifiedClaimBn' => $unverified,
+    ];
+    if (!$settings['goldModuleEnabled']) return $base;
+    $off = $settings['strategyTz'] === 'utc' ? 0 : $brokerOffsetHours;
+    $brokerHour = (int) gmdate('G', (int) (($now + $off * 3600000) / 1000));
+    $base['bias4h'] = isset($snap['htf']['trend']) ? $snap['htf']['trend'] : $snap['trend'];
+    $london = [];
+    foreach ($candles as $c) { $h = (int) gmdate('G', (int) ($c['time'] / 1000)); if ($h >= 7 && $h < 16) $london[] = $c; }
+    if (count($london)) {
+        $base['sessionHigh'] = max(array_map(function ($c) { return $c['high']; }, $london));
+        $base['sessionLow'] = min(array_map(function ($c) { return $c['low']; }, $london));
+    }
+    $inWindow = $brokerHour >= 7 && $brokerHour < 9;
+    $trendingDay = $snap['adx'] !== null && $snap['adx'] >= 30;
+    if ($trendingDay) $base['skipReasonBn'] = 'অতিরিক্ত ট্রেন্ডিং দিন — লিকুইডিটি সুইপ নাও হতে পারে; আজ এড়ান।';
+    elseif (!$inWindow) $base['skipReasonBn'] = 'এন্ট্রি উইন্ডোতে নেই (ব্রোকার সময় ' . str_pad((string) $brokerHour, 2, '0', STR_PAD_LEFT) . ':০০; ০৭:০০–০৮:০০ দরকার)।';
+    else $base['active'] = true;
+    return $base;
+}
+
+/* ---------------- §4 risk + §5 session ---------------- */
+
+function tb_correlated_group($assetId) {
+    $groups = [
+        'eur-usd' => 'EUR/USD ↔ GBP/USD (USD-কোরিলেটেড)', 'gbp-usd' => 'EUR/USD ↔ GBP/USD (USD-কোরিলেটেড)',
+        'aud-usd' => 'AUD/USD ↔ NZD/USD (কোরিলেটেড)', 'nzd-usd' => 'AUD/USD ↔ NZD/USD (কোরিলেটেড)',
+        'usd-chf' => 'USD/CHF ↔ USD/JPY (USD-কোরিলেটেড)', 'usd-jpy' => 'USD/JPY ↔ USD/CHF (USD-কোরিলেটেড)',
+    ];
+    return isset($groups[$assetId]) ? $groups[$assetId] : null;
+}
+
+function tb_build_spec_risk($asset, $settings, $edge, $tradesToday, $tradesThisWeek, $lossStreak, $newsActive) {
+    $warningsBn = [];
+    if ($lossStreak >= 3) $warningsBn[] = 'টানা ' . $lossStreak . 'টি লস — সাইজ বাড়াবেন না; gambler\'s fallacy ও প্রতিশোধমূলক ট্রেড এড়ান।';
+    if ($tradesToday >= $settings['maxTradesPerDay']) $warningsBn[] = 'আজকের ট্রেড সীমা (' . $settings['maxTradesPerDay'] . ') শেষ — আর নতুন ট্রেড নয়।';
+    if ($tradesThisWeek >= $settings['maxTradesPerWeek']) $warningsBn[] = 'সাপ্তাহিক ট্রেড সীমা (' . $settings['maxTradesPerWeek'] . ') শেষ।';
+    $group = tb_correlated_group($asset['id']);
+    if ($group) $warningsBn[] = 'কোরিলেটেড পেয়ার (' . $group . ')-এ একসাথে অতিরিক্ত পজিশন নেবেন না।';
+    if ($newsActive) $warningsBn[] = 'বড় নিউজের আগে-পরে স্লিপেজ ও চওড়া স্প্রেড — এখন ট্রেড এড়ান।';
+    if ($edge && $edge['expectancyR'] < 0) $warningsBn[] = 'ঐতিহাসিক expectancy নেতিবাচক — এই সেটআপ লাভজনক ছিল না।';
+    $warningsBn[] = 'প্রতি ট্রেডে সর্বোচ্চ ' . $settings['riskPct'] . '% ঝুঁকি; অতিরিক্ত লিভারেজ এড়ান; স্টপ-লস কখনো সরাবেন না।';
+    return [
+        'riskPct' => $settings['riskPct'],
+        'expectancyFormula' => 'E = (P × W) − ((1 − P) × L) − C',
+        'expectancyR' => $edge ? $edge['expectancyR'] : null,
+        'positionSizingBn' => 'পজিশন সাইজ = ঝুঁকির পরিমাণ ÷ (স্টপ-লস পিপস × প্রতি পিপের মান) — ফিক্সড সাইজ নয়।',
+        'drawdownRecovery' => [['lossPct' => 10, 'recoverPct' => 11.1], ['lossPct' => 30, 'recoverPct' => 42.9], ['lossPct' => 50, 'recoverPct' => 100]],
+        'maxTradesPerDay' => $settings['maxTradesPerDay'], 'maxTradesPerWeek' => $settings['maxTradesPerWeek'],
+        'tradesToday' => $tradesToday, 'tradesThisWeek' => $tradesThisWeek, 'lossStreak' => $lossStreak,
+        'correlatedGroup' => $group, 'warningsBn' => $warningsBn,
+    ];
+}
+
+function tb_build_spec_session($snap, $newsActive, $newsTitle) {
+    return [
+        'nameBn' => $snap['session']['nameBn'],
+        'utcNoteBn' => 'সেশন (UTC): টোকিও ০০–০৯, লন্ডন ০৭–১৬, নিউ ইয়র্ক ১২–২১; লন্ডন↔নিউ ইয়র্ক ওভারল্যাপ ১২–১৬ UTC-তে লিকুইডিটি সর্বোচ্চ। টোকিওতে ভলিউম কম, রেঞ্জ তৈরি হয়।',
+        'liquidity' => $snap['session']['quality'], 'overlap' => $snap['session']['overlap'],
+        'newsAvoidBn' => $newsActive ? 'বড় নিউজ' . ($newsTitle ? ' (' . $newsTitle . ')' : '') . ' — আগে-পরে ট্রেড এড়ান।' : null,
+    ];
+}
+
+/* ---------------- §9 assistant report ---------------- */
+
+function tb_build_spec_report($inp) {
+    $asset = $inp['asset']; $timeframe = $inp['timeframe']; $suggestion = $inp['suggestion'];
+    $snapshot = $inp['snapshot']; $candles = $inp['candles']; $quality = $inp['quality'];
+    $source = $inp['source']; $settings = $inp['settings']; $brokerOffsetHours = $inp['brokerOffsetHours']; $now = $inp['now'];
+    $strategies = tb_match_strategies($asset, $snapshot, $timeframe, $settings, $brokerOffsetHours, $now);
+    $risk = tb_build_spec_risk($asset, $settings, ($quality && isset($quality['edge'])) ? $quality['edge'] : null, $inp['tradesToday'], $inp['tradesThisWeek'], $inp['lossStreak'], $inp['newsActive']);
+    $session = tb_build_spec_session($snapshot, $inp['newsActive'], $inp['newsTitle']);
+    $gold = tb_gold_module_info($asset, $snapshot, $candles, $settings, $brokerOffsetHours, $now);
+    $actionable = $suggestion['signal'] !== 'NEUTRAL' && !($quality && $quality['blocked']) && $source['verdict'] === 'OK';
+    $limitHit = $inp['tradesToday'] >= $settings['maxTradesPerDay'] || $inp['tradesThisWeek'] >= $settings['maxTradesPerWeek'];
+    $verdict = ($actionable && !$limitHit) ? 'TRADE' : 'NO_TRADE';
+    if ($verdict === 'TRADE') $verdictBn = 'সেটআপ অনুমোদিত — ঝুঁকির নিয়ম মেনে ছোট পজিশনে বিবেচনা করুন (লাভের নিশ্চয়তা নেই)।';
+    elseif ($source['verdict'] !== 'OK') $verdictBn = 'এখন ট্রেড নয় — ডেটা যাচাই হয়নি।';
+    elseif ($limitHit) $verdictBn = 'এখন ট্রেড নয় — ট্রেড সীমা শেষ।';
+    else $verdictBn = 'এখন ট্রেড নয় — নিয়ম পুরো মেলেনি।';
+    $biasSummary = $timeframe . '-এ ট্রেন্ড ' . $snapshot['trend'] . ', রেজিম ' . $snapshot['regime'] . (!empty($snapshot['htf']) ? ', HTF ' . $snapshot['htf']['trend'] : '') . '।';
+    $tradePlan = null;
+    if ($suggestion['signal'] !== 'NEUTRAL') {
+        $tradePlan = [
+            'signal' => $suggestion['signal'], 'entryLow' => $suggestion['entryLow'], 'entryHigh' => $suggestion['entryHigh'],
+            'stopLoss' => $suggestion['stopLoss'], 'takeProfit1' => $suggestion['takeProfit1'], 'takeProfit2' => $suggestion['takeProfit2'],
+            'riskReward' => $suggestion['riskReward'], 'rrAfterCost' => ($quality && isset($quality['cost']['rrAfterCost'])) ? $quality['cost']['rrAfterCost'] : null,
+        ];
+    }
+    return [
+        'source' => $source,
+        'marketBias' => ['timeframe' => $timeframe, 'trend' => $snapshot['trend'], 'regime' => $snapshot['regime'], 'htfTrend' => isset($snapshot['htf']['trend']) ? $snapshot['htf']['trend'] : null, 'summaryBn' => $biasSummary],
+        'strategies' => $strategies, 'tradePlan' => $tradePlan, 'risk' => $risk, 'session' => $session, 'gold' => $gold,
+        'verdict' => $verdict, 'verdictBn' => $verdictBn, 'disclaimer' => tb_spec_disclaimer_bn(),
+    ];
+}
+
+function tb_count_trades($history, $now) {
+    $dayStart = intdiv($now, 86400000) * 86400000;
+    $dow = (((int) gmdate('w', (int) ($now / 1000))) + 6) % 7;
+    $weekStart = $dayStart - $dow * 86400000;
+    $today = 0; $week = 0;
+    foreach ($history as $h) {
+        if (!isset($h['signal']) || $h['signal'] === 'NEUTRAL' || !isset($h['at']) || !is_finite((float) $h['at'])) continue;
+        if ($h['at'] >= $dayStart) $today++;
+        if ($h['at'] >= $weekStart) $week++;
+    }
+    return ['today' => $today, 'week' => $week];
+}
 
 
 function tb_learning_empty() {
