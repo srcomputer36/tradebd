@@ -371,6 +371,13 @@ export const fetchTransport: Transport = async (url, opts) => {
   } finally { clearTimeout(t); }
 };
 
+/** auto-setup / provider-test দ্রুত probe-র timeout: সাধারণত ১২s, কিন্তু মডেলের নিজস্ব
+ *  timeoutMs বড় হলে সেটাই সম্মান করি (ধীর reasoning মডেল যেমন Nemotron-এর ১২০s)।
+ *  PHP tb_ai_probe মডেলের timeout-ই ব্যবহার করে — এই helper সেই প্যারিটি রাখে। */
+export function autoSetupProbeTimeoutMs(modelTimeoutMs?: number): number {
+  return Math.max(12000, typeof modelTimeoutMs === 'number' && modelTimeoutMs > 0 ? modelTimeoutMs : 0);
+}
+
 /* ------------------------------------------------------------------ */
 /*  অ্যাডাপ্টার: প্রতিটি ফরম্যাটে চ্যাট কল → টেক্সট ফেরত                  */
 /* ------------------------------------------------------------------ */

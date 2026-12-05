@@ -16,7 +16,7 @@ import {
   getKeys, getAccount, providerStatus, runDiscovery, probeModel, runAI, buildChatMessages,
   setProviderKey, removeProviderKey,
   loadVotes, saveVotes, applyVote, pickBattlePair, leaderboard, rankModels,
-  fetchTransport, FREE_ONLY, BOT_DISCLAIMER, type Provider, type ModelEntry,
+  fetchTransport, autoSetupProbeTimeoutMs, FREE_ONLY, BOT_DISCLAIMER, type Provider, type ModelEntry,
 } from './server-ai-providers';
 
 const BASE = '/api/analysis/bot';
@@ -104,7 +104,7 @@ export function registerForexAiRoutes(app: Express): void {
     if (!setProviderKey(providerId, key)) return res.status(500).json({ status: 'error', error: 'key সংরক্ষণ ব্যর্থ হয়েছে।' });
     // key বসানোর সাথে সাথেই নিজে থেকে মডেল খুঁজে পরীক্ষা করে সক্রিয় করি (ব্যবহারকারীকে আলাদা কিছু চাপতে হয় না)।
     const ctx2 = gatherContext();
-    const quick = (url: string, o: any) => fetchTransport(url, { ...o, timeoutMs: 12000 });
+    const quick = (url: string, o: any) => fetchTransport(url, { ...o, timeoutMs: autoSetupProbeTimeoutMs(o.timeoutMs) });
     let autoSetup = { added: 0, active: 0, ok: false };
     try {
       const r = await runDiscovery({ providers: ctx2.providers, settings: ctx2.settings, registry: ctx2.registry, keyMap: ctx2.keyMap, accountMap: ctx2.accountMap, transport: quick, onlyProviderId: providerId, probeLimit: 5 });
@@ -188,7 +188,7 @@ export function registerForexAiRoutes(app: Express): void {
     const keys = ctx.keyMap[p.id] || [];
     if (!keys.length) return res.json({ status: 'success', id: p.id, ok: false, keyPresent: false, modelsFound: 0, active: 0, detailBn: 'key নেই — আগে key যুক্ত করুন।' });
     try {
-      const quick = (url: string, o: any) => fetchTransport(url, { ...o, timeoutMs: 12000 });
+      const quick = (url: string, o: any) => fetchTransport(url, { ...o, timeoutMs: autoSetupProbeTimeoutMs(o.timeoutMs) });
       const r = await runDiscovery({ providers: ctx.providers, settings: ctx.settings, registry: ctx.registry, keyMap: ctx.keyMap, accountMap: ctx.accountMap, transport: quick, onlyProviderId: p.id, probeLimit: 3 });
       saveRegistry(r.registry); saveSettings(r.settings);
       const mine = r.registry.models.filter(m => m.providerId === p.id && m.removedAt === 0);
