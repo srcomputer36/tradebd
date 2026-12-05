@@ -411,7 +411,7 @@ function tb_ai_provider_status($providers, $settings, $usage, $registry, $keyMap
         $count = function ($st) use ($models) { $n = 0; foreach ($models as $m) if ($m['status'] === $st) $n++; return $n; };
         $out[] = [
             'id' => $p['id'], 'name' => $p['name'], 'adapter' => $p['adapter'], 'enabled' => $p['enabled'], 'priority' => $p['priority'],
-            'billingWarning' => $p['billingWarning'], 'note_bn' => isset($p['note_bn']) ? $p['note_bn'] : '',
+            'billingWarning' => $p['billingWarning'], 'note_bn' => isset($p['note_bn']) ? $p['note_bn'] : '', 'signupUrl' => isset($p['signupUrl']) ? $p['signupUrl'] : '',
             'keyPresent' => count($keys) > 0, 'keyCount' => count($keys), 'keyEnv' => $p['keyEnv'], 'keySource' => tb_ai_key_source($p),
             'lastSuccess' => isset($settings['lastSuccess'][$p['id']]) ? $settings['lastSuccess'][$p['id']] : 0,
             'usageToday' => ($u && $u['dayKey'] === $dk) ? $u['dayCount'] : 0,

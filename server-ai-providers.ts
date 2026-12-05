@@ -53,6 +53,7 @@ export interface Provider {
   billingWarning: boolean;
   extraHeaders?: Record<string, string>;
   note_bn?: string;
+  signupUrl?: string;
 }
 
 export interface ModelEntry {
@@ -674,7 +675,7 @@ export function providerStatus(providers: Provider[], settings: SettingsStore, u
     const u = usage.providers[p.id];
     return {
       id: p.id, name: p.name, adapter: p.adapter, enabled: p.enabled, priority: p.priority,
-      billingWarning: p.billingWarning, note_bn: p.note_bn || '',
+      billingWarning: p.billingWarning, note_bn: p.note_bn || '', signupUrl: p.signupUrl || '',
       keyPresent: keys.length > 0, keyCount: keys.length, keyEnv: p.keyEnv, keySource: keySource(p),
       lastSuccess: settings.lastSuccess?.[p.id] || 0,
       usageToday: u && u.dayKey === dk ? u.dayCount : 0,

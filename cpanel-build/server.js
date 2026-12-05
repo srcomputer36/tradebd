@@ -1332,6 +1332,7 @@ function providerStatus(providers, settings, usage, registry, keyMap, now) {
       priority: p.priority,
       billingWarning: p.billingWarning,
       note_bn: p.note_bn || "",
+      signupUrl: p.signupUrl || "",
       keyPresent: keys.length > 0,
       keyCount: keys.length,
       keyEnv: p.keyEnv,

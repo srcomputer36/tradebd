@@ -12,7 +12,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Swords, Trophy, ThumbsUp, Loader2, ShieldCheck, Sparkles, AlertTriangle,
-  CheckCircle2, XCircle, Scale, RefreshCw, Cpu,
+  CheckCircle2, XCircle, Scale, RefreshCw, Cpu, KeyRound, ExternalLink, ChevronDown, ChevronUp,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
 
@@ -25,6 +25,7 @@ interface ModelRow { id: string; providerId: string; providerName: string; model
 interface BattleSide { providerId: string; providerName: string; modelId: string; ok: boolean; answer: string; error?: string | null; }
 interface BattleResult { battleId: string; a: BattleSide; b: BattleSide; marketVerdict?: string | null; marketSource?: string | null; canVote: boolean; }
 interface LbRow { modelId: string; providerId: string; providerName: string; elo: number; wins: number; }
+interface ProviderInfo { id: string; name: string; keyPresent: boolean; keySource: string; signupUrl?: string; billingWarning: boolean; modelCounts: { active: number }; }
 
 export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, isBn }) => {
   const { authFetch } = auth;
@@ -43,6 +44,12 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
   const [lb, setLb] = useState<LbRow[]>([]);
   const [totalVotes, setTotalVotes] = useState(0);
   const [loadingLb, setLoadingLb] = useState(false);
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [showKeys, setShowKeys] = useState(false);
+  const [keyOpen, setKeyOpen] = useState<string | null>(null);
+  const [keyVal, setKeyVal] = useState('');
+  const [keyBusy, setKeyBusy] = useState<string | null>(null);
+  const [keyMsg, setKeyMsg] = useState<string | null>(null);
 
   const usable = models.filter(m => m.status === 'active' && m.free && !m.disabled && m.removedAt === 0);
 
@@ -64,7 +71,32 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
     setLoadingLb(false);
   }, [authFetch]);
 
-  useEffect(() => { loadModels(); loadLb(); }, [loadModels, loadLb]);
+  const loadProviders = useCallback(async () => {
+    try {
+      const r = await authFetch('/api/analysis/bot/ai/providers');
+      const j = await r.json();
+      if (j.status === 'success') setProviders(j.providers || []);
+    } catch { /* */ }
+  }, [authFetch]);
+
+  const saveKey = useCallback(async (pid: string) => {
+    const k = keyVal.trim();
+    if (!k) return;
+    setKeyBusy(pid); setKeyMsg(null);
+    try {
+      const r = await authFetch('/api/analysis/bot/ai/keys', { method: 'POST', body: JSON.stringify({ providerId: pid, key: k }) });
+      const j = await r.json();
+      if (j.status === 'success') {
+        const n = j.autoSetup?.active || 0;
+        setKeyMsg(n > 0 ? t(`সংযুক্ত! ${n}টি ফ্রি মডেল সক্রিয় হয়েছে।`, `Connected! ${n} free models active.`) : t('key সংযুক্ত — মডেল খোঁজা চলছে…', 'Key connected — discovering models…'));
+        setKeyVal(''); setKeyOpen(null);
+        await Promise.all([loadProviders(), loadModels()]);
+      } else setKeyMsg(j.error || t('ব্যর্থ হয়েছে।', 'Failed.'));
+    } catch { setKeyMsg(t('সংযোগ করা যায়নি।', 'Could not connect.')); }
+    setKeyBusy(null);
+  }, [authFetch, keyVal, loadProviders, loadModels, t]);
+
+  useEffect(() => { loadModels(); loadLb(); loadProviders(); }, [loadModels, loadLb, loadProviders]);
 
   const runBattle = useCallback(async () => {
     const q = question.trim();
@@ -125,14 +157,55 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-2.5 flex items-center gap-2 flex-wrap">
         <Cpu className="w-4 h-4 text-[#06b6d4] shrink-0" />
         <span className="text-[11px] text-slate-300 font-bold">{usable.length} {t('টি ফ্রি মডেল প্রস্তুত', 'free models ready')}</span>
-        <span className="text-[10px] text-slate-500">{t('— key ও নলেজ ট্যাবে আরও প্রোভাইডারের key দিলেই নতুন মডেল যুক্ত হয়।', '— add more provider keys in Keys & Knowledge to grow the pool.')}</span>
-        <button type="button" onClick={() => { loadModels(); loadLb(); }} className="ml-auto flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0f172a] border border-[#1e293b] text-slate-400 text-[10px] font-bold hover:text-slate-200 transition"><RefreshCw className="w-3 h-3" />{t('রিফ্রেশ', 'Refresh')}</button>
+        <span className="text-[10px] text-slate-500">{t('— নিচে "মডেল যুক্ত করুন" থেকে ফ্রি key দিন।', '— add free keys below via "Connect models".')}</span>
+        <button type="button" onClick={() => { loadModels(); loadLb(); loadProviders(); }} className="ml-auto flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0f172a] border border-[#1e293b] text-slate-400 text-[10px] font-bold hover:text-slate-200 transition"><RefreshCw className="w-3 h-3" />{t('রিফ্রেশ', 'Refresh')}</button>
+      </div>
+
+      {/* মডেল যুক্ত করুন — ফ্রি key সংযোগ (আরেনা থেকেই) */}
+      <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-2.5 flex flex-col gap-2">
+        <button type="button" onClick={() => setShowKeys(v => !v)} className="flex items-center gap-2 text-left">
+          <KeyRound className="w-4 h-4 text-[#06b6d4] shrink-0" />
+          <span className="text-[12px] font-extrabold text-slate-100 flex-1">{t('মডেল যুক্ত করুন (ফ্রি key)', 'Connect models (free keys)')}</span>
+          <span className="text-[10px] text-slate-500">{providers.filter(p => p.keyPresent).length}/{providers.length} {t('সংযুক্ত', 'connected')}</span>
+          {showKeys ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+        </button>
+        {showKeys && (
+          <div className="flex flex-col gap-1 pt-1">
+            <p className="text-[10px] text-slate-500">{t('প্রতিটি প্রোভাইডারের "ফ্রি key নিন" লিংকে গিয়ে key তৈরি করুন, তারপর এখানে পেস্ট করে সংরক্ষণ করুন। key বসালেই ফ্রি মডেল নিজে থেকে সক্রিয় হয়। তুলনার জন্য ২টি ভিন্ন প্রোভাইডারের key দিন।', 'Open each provider "Get a free key" link, create a key, then paste & save here. Free models activate automatically. Connect 2 different providers to compare.')}</p>
+            {keyMsg && <div className="rounded-lg bg-[#0f172a] border border-[#1e293b] px-2.5 py-1.5 text-[10px] text-slate-300">{keyMsg}</div>}
+            <div className="flex flex-col divide-y divide-[#1e293b]">
+              {providers.map(p => (
+                <div key={p.id} className="py-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold text-slate-200 flex-1 min-w-0 truncate">{p.name}</span>
+                    {p.modelCounts.active > 0 && <span className="text-[9px] text-emerald-300 font-bold">{p.modelCounts.active} {t('সক্রিয়', 'active')}</span>}
+                    <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${p.keyPresent ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300' : 'bg-[#1e293b] border-[#334155] text-slate-500'}`}>{p.keyPresent ? t('সংযুক্ত', 'Connected') : t('key নেই', 'No key')}</span>
+                    <button type="button" onClick={() => { setKeyOpen(o => o === p.id ? null : p.id); setKeyVal(''); setKeyMsg(null); }} className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0f172a] border border-[#1e293b] text-slate-300 text-[10px] font-bold hover:text-slate-100 transition">{keyOpen === p.id ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}{p.keyPresent ? t('বদলান', 'Change') : t('key দিন', 'Add key')}</button>
+                  </div>
+                  {p.signupUrl && (
+                    <a href={p.signupUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 mt-1 text-[10px] text-[#06b6d4] font-bold hover:text-[#22d3ee] transition">
+                      <ExternalLink className="w-3 h-3" />{t('ফ্রি key নিন', 'Get a free key')} — {p.name}
+                    </a>
+                  )}
+                  {p.billingWarning && <p className="text-[9px] text-amber-400/90 mt-0.5 flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />{t('ফ্রি টিয়ার ব্যবহার করুন — বিলিং/ক্রেডিট চালু করবেন না।', 'Use the free tier — do not enable billing/credits.')}</p>}
+                  {keyOpen === p.id && (
+                    <div className="flex flex-col gap-1.5 pt-1.5">
+                      <input type="password" value={keyVal} onChange={e => setKeyVal(e.target.value)} autoComplete="off" placeholder={t('key পেস্ট করুন (একাধিক হলে কমা দিন)', 'Paste key (comma-separate for multiple)')} className="bg-[#0f172a] border border-[#1e293b] rounded-lg px-2.5 py-1.5 text-slate-100 text-[11px] focus:outline-none focus:border-[#a855f7]/60 w-full" />
+                      <button type="button" onClick={() => saveKey(p.id)} disabled={keyBusy === p.id || !keyVal.trim()} className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc] text-[11px] font-bold disabled:opacity-50 hover:bg-[#a855f7]/30 transition">{keyBusy === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}{keyBusy === p.id ? t('সংযোগ হচ্ছে…', 'Connecting…') : t('সংরক্ষণ', 'Save')}</button>
+                      <p className="text-[9px] text-slate-600 flex items-start gap-1"><ShieldCheck className="w-3 h-3 mt-0.5 shrink-0" />{t('key শুধু সার্ভারে জমা হয় — ব্রাউজারে ফেরত আসে না, দেখানোও হয় না।', 'Key stays on the server only — never returned to or shown in the browser.')}</p>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {usable.length < 2 && (
         <div className="rounded-lg bg-amber-500/10 border border-amber-500/40 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-1.5">
           <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-          {t('তুলনার জন্য কমপক্ষে ২টি সক্রিয় ফ্রি মডেল দরকার (ভিন্ন প্রোভাইডার)। "key ও নলেজ" ট্যাবে ২টি প্রোভাইডারের key যুক্ত করে "সব পরীক্ষা করুন" চাপুন।', 'Need at least 2 active free models (different providers) to compare. Connect 2 provider keys in "Keys & Knowledge" and tap "Test all".')}
+          {t('তুলনার জন্য কমপক্ষে ২টি সক্রিয় ফ্রি মডেল দরকার (ভিন্ন প্রোভাইডার)। উপরে "মডেল যুক্ত করুন" খুলে ২টি প্রোভাইডারের ফ্রি key দিন — মডেল নিজে থেকে সক্রিয় হবে।', 'Need at least 2 active free models (different providers) to compare. Open "Connect models" above and add free keys for 2 providers — models activate automatically.')}
         </div>
       )}
 
