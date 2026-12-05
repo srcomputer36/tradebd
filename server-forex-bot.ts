@@ -139,7 +139,7 @@ function isDuplicate(entries: BotKnowledge[], title: string, body: string, ignor
   return entries.some((e) => e.id !== ignoreId && e.title.trim().toLowerCase() === t && e.body.trim() === b);
 }
 
-function newId(): string { return 'kb_' + crypto.randomBytes(9).toString('hex'); }
+export function newId(): string { return 'kb_' + crypto.randomBytes(9).toString('hex'); }
 
 /* ------------------------------------------------------------------ */
 /*  আর্টিকেল লিংক থেকে লেখা আনার চেষ্টা (ব্যর্থ হলে পেস্ট করতে বলবে)।     */

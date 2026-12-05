@@ -12,10 +12,11 @@ import React, { useCallback, useState } from 'react';
 import {
   Bot, Sparkles, Database, Newspaper, Target, MessageSquare, Play, Loader2, CheckCircle2,
   XCircle, AlertTriangle, ShieldCheck, TrendingUp, TrendingDown, Minus, ListChecks,
-  BookOpen, LineChart, RefreshCw, Zap, Radar, Clock,
+  BookOpen, LineChart, RefreshCw, Zap, Radar, Clock, ClipboardList, Upload,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
 import { ForexBot } from './ForexBot';
+import { JournalPanel, ImportPanel } from './JournalImport';
 import { useLanguage } from '../../context/LanguageContext';
 
 const DISCLAIMER = 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
@@ -363,7 +364,7 @@ export const AiAgent: React.FC<{ auth: AnalysisAuth; AdvancedView: React.FC<{ au
   const { language } = useLanguage();
   const isBn = language === 'bn';
   const t = (bn: string, en: string) => (isBn ? bn : en);
-  const [tab, setTab] = useState<'agent' | 'suggest' | 'tools' | 'advanced'>('agent');
+  const [tab, setTab] = useState<'agent' | 'suggest' | 'journal' | 'import' | 'tools' | 'advanced'>('agent');
 
   if (auth.status !== 'authed') {
     return (
@@ -377,6 +378,8 @@ export const AiAgent: React.FC<{ auth: AnalysisAuth; AdvancedView: React.FC<{ au
   const tabs: Array<[typeof tab, string, React.ReactNode]> = [
     ['agent', t('এজেন্ট', 'Agent'), <Sparkles className="w-3.5 h-3.5" key="a" />],
     ['suggest', t('সাজেশন', 'Suggestions'), <Target className="w-3.5 h-3.5" key="s" />],
+    ['journal', t('জার্নাল', 'Journal'), <ClipboardList className="w-3.5 h-3.5" key="j" />],
+    ['import', t('ইম্পোর্ট', 'Import'), <Upload className="w-3.5 h-3.5" key="i" />],
     ['tools', t('বট ও নলেজ', 'Bot & knowledge'), <BookOpen className="w-3.5 h-3.5" key="t" />],
     ['advanced', t('অ্যাডভান্সড চার্ট', 'Advanced chart'), <LineChart className="w-3.5 h-3.5" key="d" />],
   ];
@@ -403,6 +406,8 @@ export const AiAgent: React.FC<{ auth: AnalysisAuth; AdvancedView: React.FC<{ au
 
       {tab === 'agent' && <AgentRunner auth={auth} isBn={isBn} />}
       {tab === 'suggest' && <SuggestionsPanel auth={auth} isBn={isBn} />}
+      {tab === 'journal' && <JournalPanel auth={auth} isBn={isBn} />}
+      {tab === 'import' && <ImportPanel auth={auth} isBn={isBn} />}
       {tab === 'tools' && <ForexBot auth={auth} isBn={isBn} />}
       {tab === 'advanced' && <AdvancedView auth={auth} />}
 

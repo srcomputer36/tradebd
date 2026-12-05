@@ -29,7 +29,7 @@ function tb_json_out($data, $code = 200) {
 if (PHP_VERSION_ID < 70400) {
     tb_json_out(['status' => 'error', 'code' => 'PHP_TOO_OLD', 'error' => 'PHP 7.4+ required (8.1+ recommended). Change it in cPanel -> Select PHP Version.'], 500);
 }
-foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php', 'forex-suggest-engine.php'] as $tb_req) {
+foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php', 'forex-suggest-engine.php', 'forex-journal-engine.php', 'forex-import-engine.php'] as $tb_req) {
     if (!is_file(__DIR__ . '/' . $tb_req)) {
         tb_json_out(['status' => 'error', 'code' => 'MISSING_FILE', 'error' => 'Required file missing: ' . $tb_req . '. Deploy ALL PHP files. cPanel Git: ensure .cpanel.yml copies this file, then Pull + Deploy HEAD. ZIP: extract all files.'], 500);
     }
@@ -39,6 +39,8 @@ require __DIR__ . '/forex-bot-engine.php'; // ফরেক্স বটের �
 require __DIR__ . '/ai-providers-engine.php'; // ফ্রি AI প্রোভাইডার ফাংশন
 require __DIR__ . '/forex-data-engine.php'; // ফরেক্স বট মার্কেট ডেটা (ধাপ ৫)
 require __DIR__ . '/forex-suggest-engine.php'; // ফরেক্স বট সাজেশন (§৮)
+require __DIR__ . '/forex-journal-engine.php'; // জার্নাল + পারফরম্যান্স (§৮)
+require __DIR__ . '/forex-import-engine.php'; // বাল্ক ইম্পোর্ট (§৯)
 
 // If a PHP fatal error happens anywhere below, return JSON (not an HTML error
 // page) so the frontend can show the real cause instead of "could not reach".
@@ -1531,6 +1533,94 @@ if ($route === '/bot/suggest' && $method === 'POST') {
     $osb = isset($body['openSameBase']) && is_array($body['openSameBase']) ? $body['openSameBase'] : [];
     $result = tb_suggest_scan($tf, $settings, $pairs, $osb, (int) ($body['tradesToday'] ?? 0), (int) ($body['tradesWeek'] ?? 0), (int) ($body['lossStreak'] ?? 0), $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE);
     tb_json_out(['status' => 'success', 'cards' => $result['cards'], 'rejected' => $result['rejected'], 'scanned' => $result['scanned'], 'tf' => $result['tf'], 'settings' => $settings, 'disclaimer' => TB_SUGGEST_FOOTER_BN]);
+}
+
+/* ===================================================================== */
+/*  §৮ জার্নাল + পারফরম্যান্স                                              */
+/* ===================================================================== */
+if ($route === '/bot/journal' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $entries = tb_journal_load();
+    usort($entries, function ($a, $b) { return $b['at'] <=> $a['at']; });
+    tb_json_out(['status' => 'success', 'count' => count($entries), 'entries' => $entries]);
+}
+
+if ($route === '/bot/journal' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $v = tb_journal_validate(tb_request_body());
+    if (!$v['ok']) tb_json_out(['status' => 'error', 'error' => $v['error']], 400);
+    $entries = tb_journal_load();
+    $entry = array_merge(['id' => tb_journal_new_id()], $v['value'], ['at' => tb_now_ms()]);
+    $entries[] = $entry;
+    if (!tb_journal_save($entries)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'entry' => $entry]);
+}
+
+if (preg_match('#^/bot/journal/([A-Za-z0-9_]+)$#', $route, $jm) && $method === 'DELETE') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $entries = tb_journal_load();
+    $next = array_values(array_filter($entries, function ($e) use ($jm) { return $e['id'] !== $jm[1]; }));
+    if (count($next) === count($entries)) tb_json_out(['status' => 'error', 'error' => 'এন্ট্রি পাওয়া যায়নি।'], 404);
+    if (!tb_journal_save($next)) tb_json_out(['status' => 'error', 'error' => 'মুছে ফেলা ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'removed' => count($entries) - count($next)]);
+}
+
+if ($route === '/bot/journal/performance' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $cost = isset($_GET['cost']) && is_numeric($_GET['cost']) ? (float) $_GET['cost'] : 0;
+    tb_json_out(['status' => 'success', 'report' => tb_journal_performance(tb_journal_load(), $cost)]);
+}
+
+/* ===================================================================== */
+/*  §৯ বাল্ক ইম্পোর্ট                                                       */
+/* ===================================================================== */
+if ($route === '/bot/import/discover' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $blogsFile = __DIR__ . '/blogs-data.json';
+    $blogs = file_exists($blogsFile) ? json_decode((string) @file_get_contents($blogsFile), true) : [];
+    $items = tb_import_discover(is_array($blogs) ? $blogs : []);
+    $out = [];
+    foreach ($items as $i) $out[] = ['key' => $i['key'], 'title' => $i['title'], 'body' => $i['body'], 'type' => $i['type'], 'source' => $i['source'], 'link' => $i['link'], 'chars' => $i['chars'], 'excerpt' => tb_import_substr($i['body'], 0, 160)];
+    tb_json_out(['status' => 'success', 'count' => count($out), 'items' => $out]);
+}
+
+if ($route === '/bot/import/preview' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $text = tb_import_substr((string) ($body['text'] ?? ''), 0, 200000);
+    $chunks = tb_import_split($text);
+    $sensitive = 0; $preview = [];
+    foreach ($chunks as $c) { $cl = tb_import_sanitize($c['body']); $sensitive += $cl['removedCount']; $preview[] = ['title' => $c['title'], 'type' => $c['type'], 'chars' => tb_import_strlen($c['body']), 'excerpt' => tb_import_substr($cl['text'], 0, 160)]; }
+    tb_json_out(['status' => 'success', 'count' => count($preview), 'items' => $preview, 'sensitiveRemoved' => $sensitive, 'sensitiveNoteBn' => $sensitive > 0 ? TB_IMPORT_SENSITIVE_NOTE_BN : null]);
+}
+
+if ($route === '/bot/import' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $items = isset($body['items']) ? $body['items'] : null;
+    if (!is_array($items)) tb_json_out(['status' => 'error', 'error' => 'items অ্যারে দিন।'], 400);
+    $source = substr((string) ($body['source'] ?? 'bulk-import'), 0, 60);
+    $existing = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    $report = tb_import_build_batch(array_slice($items, 0, 500), $existing, $source, tb_now_ms());
+    if ($report['imported'] > 0 && !tb_bot_save_knowledge($TB_BOT_KNOWLEDGE_FILE, array_merge($existing, $report['entries']))) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'batchId' => $report['batchId'], 'imported' => $report['imported'], 'skipped' => $report['skipped'], 'duplicates' => $report['duplicates'], 'sensitiveRemoved' => $report['sensitiveRemoved'], 'sensitiveNoteBn' => $report['sensitiveNoteBn'], 'count' => count($existing) + $report['imported']]);
+}
+
+if ($route === '/bot/import/undo' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $batchId = substr((string) ($body['batchId'] ?? ''), 0, 60);
+    if ($batchId === '') tb_json_out(['status' => 'error', 'error' => 'batchId দিন।'], 400);
+    $existing = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    $r = tb_import_undo($existing, $batchId);
+    if ($r['removed'] > 0 && !tb_bot_save_knowledge($TB_BOT_KNOWLEDGE_FILE, $r['entries'])) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'removed' => $r['removed'], 'count' => count($r['entries'])]);
+}
+
+if ($route === '/bot/import/test' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $qa = tb_import_test(tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE));
+    tb_json_out(['status' => 'success', 'count' => count($qa), 'questions' => $qa]);
 }
 
 tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);
