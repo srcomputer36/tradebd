@@ -516,6 +516,12 @@ registerForexSuggestRoutes(app);
 registerForexJournalRoutes(app);
 registerForexImportRoutes(app);
 
+// অজানা /api/analysis/* রুট → JSON 404 (PHP রাউটারের মতো)। SPA HTML ফেরত দিলে
+// ক্লায়েন্ট ভুল করে "ডিপ্লয় সমস্যা" ভাবে; তাই সব অ্যানালাইসিস রুটের পরে এটি বসে।
+app.all(['/api/analysis', '/api/analysis/*'], (_req, res) => {
+  res.status(404).json({ status: 'error', error: 'Not found' });
+});
+
 // Server-side Blog Articles storage & Admin Authentication for user-published SEO articles
 // Blog storage lives in public/ in the repo layout, but at the deploy root in
 // the cPanel artifact (where api-blogs.php also reads/writes it).

@@ -578,7 +578,8 @@ export function registerForexDataRoutes(app: Express): void {
     if (source !== 'twelvedata' && source !== 'alphavantage') {
       return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন (twelvedata / alphavantage)।' });
     }
-    const key = String(req.body?.key ?? '').trim().slice(0, 500);
+    const key = String(req.body?.key ?? '').trim();
+    if (key.length > 500) return res.status(400).json({ status: 'error', error: 'key অনেক বড় (সর্বোচ্চ ৫০০ অক্ষর)।' });
     if (!key || /\s/.test(key.replace(/,/g, ''))) return res.status(400).json({ status: 'error', error: 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।' });
     const store = loadKeyStore();
     store[source] = key;

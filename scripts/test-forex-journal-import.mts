@@ -15,7 +15,7 @@ import {
   sanitizeImportText, splitBulkPaste, autoType, discoverSiteData, buildImportBatch, undoBatch,
   knowledgeTest, SENSITIVE_NOTE_BN, type ImportItem,
 } from '../server-forex-import';
-import type { BotKnowledge } from '../server-forex-bot';
+import { validateEntry, type BotKnowledge } from '../server-forex-bot';
 
 let pass = 0, fail = 0;
 const ck = (n: string, c: boolean, x = '') => { c ? (pass++, console.log('  PASS  ' + n)) : (fail++, console.log('  FAIL  ' + n + ' ' + x)); };
@@ -207,6 +207,28 @@ r = await req('/api/analysis/bot/import/undo', { method: 'POST', token, csrf, bo
 ck('import undo without batchId → 400', r.status === 400);
 r = await req('/api/analysis/bot/import/discover', { token });
 ck('import discover returns items array', r.status === 200 && Array.isArray(r.json.items));
+
+/* ==================== বাগ-অডিট ফিক্স যাচাই ==================== */
+console.log('--- bug-fix audit: sensitive manual knowledge + key limits + 404 ---');
+// হাতে-লেখা নলেজেও সংবেদনশীল তথ্য বাদ — Node↔PHP validateEntry প্যারিটি
+const sensRaw = { type: 'strategy', title: 'api_key=sk-abcdef1234567890', body: 'ইমেইল test@example.com ফোন 01712345678 balance: 1000' };
+const nodeVal: any = validateEntry(sensRaw);
+const phpVal: any = await phpFn('tb_bot_validate_entry', [sensRaw]);
+ck('validateEntry strips sensitive (Node)', nodeVal.ok && !/sk-abcdef1234567890|test@example\.com|01712345678/.test(nodeVal.value.title + nodeVal.value.body));
+ck('validateEntry sanitize Node↔PHP parity', eq(nodeVal, phpVal));
+ck('validateEntry keeps clean text', (validateEntry({ type: 'strategy', title: 'সাধারণ', body: 'এন্ট্রি নিয়ম' }) as any).value.body === 'এন্ট্রি নিয়ম');
+// PHP রুট: হাতে-লেখা নলেজ POST → সংবেদনশীল বাদ
+r = await req('/api/analysis/bot/knowledge', { method: 'POST', token, csrf, body: sensRaw });
+ck('PHP manual knowledge strips sensitive', r.status === 200 && !/sk-abcdef1234567890|test@example\.com|01712345678/.test(r.json.entry.body + r.json.entry.title));
+if (r.json?.entry?.id) await req('/api/analysis/bot/knowledge/' + r.json.entry.id, { method: 'DELETE', token, csrf });
+// PHP রুট: overlong key প্রত্যাখ্যান (আগে নীরবে কেটে নিত)
+r = await req('/api/analysis/bot/data/keys', { method: 'POST', token, csrf, body: { source: 'twelvedata', key: 'x'.repeat(600) } });
+ck('PHP data key >500 → 400', r.status === 400);
+r = await req('/api/analysis/bot/ai/keys', { method: 'POST', token, csrf, body: { providerId: 'openrouter', key: 'x'.repeat(1200) } });
+ck('PHP ai key >1000 → 400', r.status === 400);
+// PHP রুট: অজানা রুট → JSON 404
+r = await req('/api/analysis/bot/nope', { token });
+ck('PHP unknown bot route → 404 JSON', r.status === 404 && r.json && r.json.error === 'Not found');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

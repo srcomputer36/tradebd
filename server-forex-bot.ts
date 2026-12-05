@@ -106,6 +106,28 @@ function cleanTags(v: unknown): string[] {
   return out;
 }
 
+// সংবেদনশীল তথ্য (key/পাসওয়ার্ড/ইমেইল/ফোন/ব্যালেন্স) শনাক্ত ও বাদ।
+// নলেজে হাতে-লেখা তথ্যেও এটি প্রয়োগ হয় — যাতে কোনো key/ব্যক্তিগত তথ্য ভুলবশত
+// নলেজে জমা না হয় (নলেজ পরে AI প্রোভাইডারকে পাঠানো হয়, তাই এটি জরুরি)।
+const SENSITIVE_PATTERNS: RegExp[] = [
+  /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|access[_-]?key)\s*[:=]\s*\S+/gi,
+  /\bsk-[A-Za-z0-9_-]{10,}\b/g,
+  /\b(?:ghp|github_pat|glpat|xox[baprs]|AIza)[A-Za-z0-9_-]{10,}\b/g,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+  /(?:\+?88)?01[3-9]\d{8}\b/g,
+  /\+\d[\d\s-]{9,}\d/g,
+  /(?:balance|account|a\/c|acct|ব্যালেন্স|অ্যাকাউন্ট)\s*(?:no|number|নম্বর)?\s*[:=]?\s*\d[\d,.]*/gi,
+];
+
+export function sanitizeSensitiveText(text: string): { text: string; removedCount: number } {
+  let out = String(text || '');
+  let removedCount = 0;
+  for (const re of SENSITIVE_PATTERNS) {
+    out = out.replace(re, () => { removedCount++; return '[সংবেদনশীল তথ্য বাদ]'; });
+  }
+  return { text: out, removedCount };
+}
+
 export interface EntryValidation { ok: boolean; error?: string; value?: Omit<BotKnowledge, 'id' | 'createdAt' | 'updatedAt'>; }
 
 // নতুন/সম্পাদিত এন্ট্রি যাচাই করে। সমস্যা হলে সহজ বাংলায় কারণ দেয়।
@@ -113,9 +135,9 @@ export function validateEntry(raw: any, existing?: BotKnowledge): EntryValidatio
   if (!raw || typeof raw !== 'object') return { ok: false, error: 'অবৈধ ইনপুট।' };
   const type = (raw.type ?? existing?.type) as BotKnowledgeType;
   if (!BOT_KNOWLEDGE_TYPES.includes(type)) return { ok: false, error: 'ধরন বাছাই করুন (স্ট্র্যাটেজি/আর্টিকেল/ভিডিও/ডেটা নোট/সোর্স/পেয়ার/সিস্টেম নিয়ম)।' };
-  const title = cleanStr(raw.title ?? existing?.title, MAX_TITLE);
+  const title = cleanStr(sanitizeSensitiveText(cleanStr(raw.title ?? existing?.title, MAX_TITLE)).text, MAX_TITLE);
   if (!title) return { ok: false, error: 'শিরোনাম দিন।' };
-  const body = cleanStr(raw.body ?? existing?.body, MAX_BODY);
+  const body = cleanStr(sanitizeSensitiveText(cleanStr(raw.body ?? existing?.body, MAX_BODY)).text, MAX_BODY);
   const link = cleanStr(raw.link ?? existing?.link, MAX_LINK);
   // ভিডিও হলে ট্রান্সক্রিপ্ট/সারাংশ (body) বাধ্যতামূলক — AI ভিডিও দেখতে পারে না।
   if (type === 'video' && !body) return { ok: false, error: 'ভিডিও থেকে বট শুধু আপনার দেওয়া সারাংশ/ট্রান্সক্রিপ্ট শিখবে — তাই সারাংশ লিখুন।' };

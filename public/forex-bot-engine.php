@@ -15,6 +15,33 @@ function tb_bot_knowledge_types() {
     return ['strategy', 'article', 'video', 'data-note', 'sources', 'pairs', 'system-rules'];
 }
 
+// সংবেদনশীল তথ্য (key/পাসওয়ার্ড/ইমেইল/ফোন/ব্যালেন্স) শনাক্ত ও বাদ।
+// হাতে-লেখা নলেজেও প্রয়োগ হয় — নলেজ পরে AI প্রোভাইডারকে পাঠানো হয়, তাই জরুরি।
+// (Node-এর sanitizeSensitiveText-এর হুবহু মিরর; ইম্পোর্ট ইঞ্জিনও এটি ব্যবহার করে।)
+if (!function_exists('tb_bot_sensitive_patterns')) {
+    function tb_bot_sensitive_patterns() {
+        return [
+            '/(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|access[_-]?key)\s*[:=]\s*\S+/i',
+            '/\bsk-[A-Za-z0-9_-]{10,}\b/',
+            '/\b(?:ghp|github_pat|glpat|xox[baprs]|AIza)[A-Za-z0-9_-]{10,}\b/',
+            '/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/',
+            '/(?:\+?88)?01[3-9]\d{8}\b/',
+            '/\+\d[\d\s-]{9,}\d/',
+            '/(?:balance|account|a\/c|acct|ব্যালেন্স|অ্যাকাউন্ট)\s*(?:no|number|নম্বর)?\s*[:=]?\s*\d[\d,.]*/iu',
+        ];
+    }
+}
+if (!function_exists('tb_bot_sanitize')) {
+    function tb_bot_sanitize($text) {
+        $out = (string) $text;
+        $removed = 0;
+        foreach (tb_bot_sensitive_patterns() as $re) {
+            $out = preg_replace_callback($re, function ($m) use (&$removed) { $removed++; return '[সংবেদনশীল তথ্য বাদ]'; }, $out);
+        }
+        return ['text' => $out, 'removedCount' => $removed];
+    }
+}
+
 // ফাইল থেকে নলেজ পড়ে। ফাইল না থাকলে/নষ্ট হলে খালি তালিকা (ক্র্যাশ করে না)।
 function tb_bot_load_knowledge($file) {
     $store = tb_store_load($file, ['version' => 1, 'entries' => []]);
@@ -58,9 +85,9 @@ function tb_bot_validate_entry($raw, $existing = null) {
     if (!in_array($type, tb_bot_knowledge_types(), true)) {
         return ['ok' => false, 'error' => 'ধরন বাছাই করুন (স্ট্র্যাটেজি/আর্টিকেল/ভিডিও/ডেটা নোট/সোর্স/পেয়ার/সিস্টেম নিয়ম)।'];
     }
-    $title = tb_bot_clean_str(isset($raw['title']) ? $raw['title'] : ($existing ? $existing['title'] : ''), 200);
+    $title = tb_bot_clean_str(tb_bot_sanitize(tb_bot_clean_str(isset($raw['title']) ? $raw['title'] : ($existing ? $existing['title'] : ''), 200))['text'], 200);
     if ($title === '') return ['ok' => false, 'error' => 'শিরোনাম দিন।'];
-    $body = tb_bot_clean_str(isset($raw['body']) ? $raw['body'] : ($existing ? $existing['body'] : ''), 50000);
+    $body = tb_bot_clean_str(tb_bot_sanitize(tb_bot_clean_str(isset($raw['body']) ? $raw['body'] : ($existing ? $existing['body'] : ''), 50000))['text'], 50000);
     $link = tb_bot_clean_str(isset($raw['link']) ? $raw['link'] : ($existing ? $existing['link'] : ''), 500);
     if ($type === 'video' && $body === '') {
         return ['ok' => false, 'error' => 'ভিডিও থেকে বট শুধু আপনার দেওয়া সারাংশ/ট্রান্সক্রিপ্ট শিখবে — তাই সারাংশ লিখুন।'];
