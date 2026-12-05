@@ -8,8 +8,10 @@
  * ============================================================================
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bot, Plus, Trash2, Pencil, Eye, Power, Link2, BookOpen, Loader2, ShieldCheck, AlertTriangle, FileText, Video, Database, ListTree, ScrollText, X } from 'lucide-react';
+import { Bot, Plus, Trash2, Pencil, Eye, Power, Link2, BookOpen, Loader2, ShieldCheck, AlertTriangle, FileText, Video, Database, ListTree, ScrollText, X, Cpu, MessageSquare } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
+import { ForexAiModels } from './ForexAiModels';
+import { ForexBotChat } from './ForexBotChat';
 
 // নলেজ এন্ট্রির ধরন (সার্ভারের BOT_KNOWLEDGE_TYPES-এর সাথে মেলে)।
 type KnowledgeType = 'strategy' | 'article' | 'video' | 'data-note' | 'sources' | 'pairs' | 'system-rules';
@@ -42,6 +44,7 @@ export const ForexBot: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [viewEntry, setViewEntry] = useState<KnowledgeEntry | null>(null);
+  const [botTab, setBotTab] = useState<'knowledge' | 'ai' | 'chat'>('knowledge');
 
   const t = (bn: string, en: string) => (isBn ? bn : en);
 
@@ -148,6 +151,17 @@ export const ForexBot: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth
         </div>
       </div>
 
+      {/* সাব-ট্যাব: নলেজ / AI মডেল / চ্যাট */}
+      <div className="flex gap-1 rounded-xl bg-[#0a0f1e] border border-[#1e293b] p-1">
+        {([['knowledge', t('নলেজ', 'Knowledge'), <BookOpen className="w-3.5 h-3.5" key="k" />], ['ai', t('AI মডেল', 'AI models'), <Cpu className="w-3.5 h-3.5" key="a" />], ['chat', t('চ্যাট', 'Chat'), <MessageSquare className="w-3.5 h-3.5" key="c" />]] as Array<[typeof botTab, string, React.ReactNode]>).map(([key, label, icon]) => (
+          <button key={key} type="button" onClick={() => setBotTab(key)} className={`flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold transition ${botTab === key ? 'bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc]' : 'text-slate-400 hover:text-slate-200'}`}>{icon}{label}</button>
+        ))}
+      </div>
+
+      {botTab === 'ai' && <ForexAiModels auth={auth} isBn={isBn} />}
+      {botTab === 'chat' && <ForexBotChat auth={auth} isBn={isBn} />}
+
+      {botTab === 'knowledge' && (<>
       {error && <div className="rounded-lg bg-rose-500/10 border border-rose-500/40 px-3 py-2 text-[11px] text-rose-300 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />{error}</div>}
       {message && <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 px-3 py-2 text-[11px] text-emerald-300">{message}</div>}
 
@@ -262,6 +276,7 @@ export const ForexBot: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth
           </div>
         </div>
       )}
+      </>)}
 
       <p className="text-[9px] text-slate-600 italic text-center">{t('এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।', 'This is not financial advice; test on a demo account first.')}</p>
     </div>

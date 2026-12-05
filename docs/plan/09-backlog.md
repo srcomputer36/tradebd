@@ -61,8 +61,8 @@
 ## 🤖 ফরেক্স বট (আলাদা ট্যাব — ব্যবহারকারীর নতুন স্পেক, PR #36)
 - [x] **BOT.1** ধাপ ১: অ্যাডমিন লগইন — বিদ্যমান সার্ভার-সাইড auth পুনর্ব্যবহার (.env পাসওয়ার্ড, lockout, CSRF); `/api/analysis/bot/*` 401/403 গেটেড।
 - [x] **BOT.2** ধাপ ২: নলেজ প্যানেল — ৭ ধরন (strategy/article/video/data-note/sources/pairs/system-rules), add/list/view/edit/delete/toggle, সার্ভার ফাইল স্টোরেজ (`forex-bot-knowledge.json`), ডুপ্লিকেট 409, ভিডিওতে সারাংশ বাধ্যতামূলক, আর্টিকেল-লিংক fetch→need-paste; Node+PHP প্যারিটি ১৩/০; হার্নেস ১৯৩/০; গাইড `docs/forex-bot-guide.md`।
-- [ ] **BOT.3** ধাপ ৩: এক-AI চ্যাট (§4 পাঁচ-অংশ উত্তর; system-rules প্রথমে; নলেজ = তথ্য মাত্র, নির্দেশ নয়)।
-- [ ] **BOT.4** ধাপ ৪: ফ্রি-AI fallback চেইন (OpenRouter :free / Gemini / Groq / CF Workers AI / HF) + অ্যাডমিন-সম্পাদনযোগ্য অগ্রাধিকার + "AI স্ট্যাটাস" প্যানেল; key প্রতি-সার্ভিস আলাদা .env ভ্যার।
+- [x] **BOT.3** ধাপ ৩: এক-AI চ্যাট (§4 পাঁচ-অংশ উত্তর; system-rules প্রথমে; নলেজ = তথ্য মাত্র, নির্দেশ নয়)। `ForexBotChat.tsx` + `/bot/chat`; প্রাসঙ্গিক নলেজ বাছাই; ডিসক্লেমার।
+- [x] **BOT.4** ধাপ ৪: ফ্রি-AI প্রোভাইডার প্লাগইন (`providers.json` ৯টি: OpenRouter/Gemini/Groq/Cerebras/NVIDIA/Mistral/GitHub/CF/HF) + OpenAI/Gemini/CF/HF অ্যাডাপ্টার + auto-discovery (OpenRouter zero-price, -1 বাদ; declared=অনুমোদিত তালিকা) + পরীক্ষা→সক্রিয় + ফেইলওভার/circuit-breaker + লিমিট ট্র্যাকিং + একাধিক key রোটেশন + দ্বিতীয়-মতামত সুইচ + গোপনীয়তা ফিল্টার + শুধু-ফ্রি স্থায়ী সুইচ + অ্যাডমিন "AI মডেল" পেজ (`ForexAiModels.tsx`)। Node `server-ai-providers.ts`/`server-ai-routes.ts` ↔ PHP `ai-providers-engine.php` প্যারিটি; টেস্ট `scripts/test-ai-providers.mts` **৫৯/০**। লাইভ সক্রিয়করণে ব্যবহারকারীর key লাগবে।
 - [ ] **BOT.5** ধাপ ৫: মার্কেট ডেটা (§5) — sources/pairs নলেজ থেকে পড়া, ক্রস-সোর্স চেক, ১–৫ মিনিট ক্যাশ, অসম্পূর্ণ ⇒ বিশ্লেষণ বন্ধ।
 - [ ] **BOT.6** ধাপ ৬: নলেজ JSON এক্সপোর্ট/ইম্পোর্ট ব্যাকআপ।
 - [ ] **BOT.7** §৮ সাজেশন সিস্টেম: সব-পেয়ার স্ক্যান, রুল-ম্যাচ স্কোর (win% কখনো নয়), ≥৮০% থ্রেশহোল্ড, সর্বোচ্চ ৩ কার্ড, লট-হিসাব প্রদর্শন, ব্লক-নিয়ম (নিউজ/স্প্রেড/ক্যাপ/৩-লস/একই-বেস ২টি), জার্নাল + পারফরম্যান্স পেজ (<১০০ ফলাফলে নির্ভরযোগ্য-নয় ব্যানার)।
