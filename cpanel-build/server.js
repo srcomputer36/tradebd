@@ -4476,8 +4476,10 @@ async function runDiscovery(opts) {
   const discoveredFree = {};
   let added = 0, removed = 0;
   const seen = /* @__PURE__ */ new Set();
+  const analysisScore = (tags) => (tags.includes("reasoning") ? 3 : 0) + (tags.includes("big") ? 2 : 0) + (tags.includes("large-context") ? 1 : 0);
   for (const p of opts.providers) {
     if (!p.enabled) continue;
+    if (opts.onlyProviderId && p.id !== opts.onlyProviderId) continue;
     const keys = opts.keyMap[p.id] || [];
     if (keys.length === 0) continue;
     let found = [];
@@ -4487,6 +4489,7 @@ async function runDiscovery(opts) {
       continue;
     }
     discoveredFree[p.id] = found.filter((f) => f.free).map((f) => f.modelId);
+    const providerEntries = [];
     for (const f of found) {
       const id = `${p.id}::${f.modelId}`;
       seen.add(id);
@@ -4506,7 +4509,14 @@ async function runDiscovery(opts) {
           settings.changeLog.push({ at: now, kind: "added", messageBn: `\u09AE\u09A1\u09C7\u09B2 \u09AB\u09BF\u09B0\u09C7 \u098F\u09B8\u09C7\u099B\u09C7: ${p.name} / ${f.modelId}` });
         }
       }
-      const probe = await probeModel(p, f.modelId, keys[0], opts.accountMap[p.id] || "", opts.transport);
+      providerEntries.push(entry);
+    }
+    let toProbe = providerEntries;
+    if (opts.probeLimit && opts.probeLimit > 0) {
+      toProbe = [...providerEntries].sort((a, b) => analysisScore(b.tags) - analysisScore(a.tags)).slice(0, opts.probeLimit);
+    }
+    for (const entry of toProbe) {
+      const probe = await probeModel(p, entry.modelId, keys[0], opts.accountMap[p.id] || "", opts.transport);
       entry.lastTestAt = now;
       entry.lastTestOk = probe.ok;
       if (probe.ok) {
@@ -4518,6 +4528,7 @@ async function runDiscovery(opts) {
     }
   }
   for (const m of registry.models) {
+    if (opts.onlyProviderId && m.providerId !== opts.onlyProviderId) continue;
     const p = opts.providers.find((x) => x.id === m.providerId);
     if (!p || !p.enabled || (opts.keyMap[p.id] || []).length === 0) continue;
     if (!seen.has(m.id) && m.removedAt === 0) {
@@ -4529,7 +4540,8 @@ async function runDiscovery(opts) {
   }
   settings.lastDiscoveryAt = now;
   if (settings.changeLog.length > 200) settings.changeLog = settings.changeLog.slice(-200);
-  return { registry, settings, discoveredFree, added, removed };
+  const active = registry.models.filter((m) => m.status === "active" && m.removedAt === 0 && (!opts.onlyProviderId || m.providerId === opts.onlyProviderId)).length;
+  return { registry, settings, discoveredFree, added, removed, active };
 }
 function providerStatus(providers, settings, usage, registry, keyMap, now) {
   const dk = dayKey(now);
@@ -4658,7 +4670,7 @@ function registerForexAiRoutes(app2) {
     if (!saveSettings(s)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
     res.json({ status: "success", secondOpinion: s.secondOpinion, dailyDiscovery: s.dailyDiscovery, freeOnly: FREE_ONLY, freeOnlyLocked: true });
   });
-  app2.post(`${BASE}/ai/keys`, requireAnalysisAdmin, (req, res) => {
+  app2.post(`${BASE}/ai/keys`, requireAnalysisAdmin, async (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;
     const ctx = gatherContext();
     const providerId = cleanStr2(req.body?.providerId, 40);
@@ -4667,7 +4679,17 @@ function registerForexAiRoutes(app2) {
     if (!p) return res.status(404).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09A8\u09C7\u0987\u0964" });
     if (!key || /\s/.test(key.replace(/,/g, ""))) return res.status(400).json({ status: "error", error: "\u09B8\u09A0\u09BF\u0995 key \u09A6\u09BF\u09A8 (\u0995\u09AE\u09BE \u099B\u09BE\u09DC\u09BE \u09AB\u09BE\u0981\u0995/\u09A8\u09A4\u09C1\u09A8 \u09B2\u09BE\u0987\u09A8 \u09A5\u09BE\u0995\u09AC\u09C7 \u09A8\u09BE)\u0964" });
     if (!setProviderKey(providerId, key)) return res.status(500).json({ status: "error", error: "key \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
-    res.json({ status: "success", providerId, keyPresent: true, keyCount: getKeys(p).length, keySource: "panel" });
+    const ctx2 = gatherContext();
+    const quick = (url, o) => fetchTransport(url, { ...o, timeoutMs: 12e3 });
+    let autoSetup = { added: 0, active: 0, ok: false };
+    try {
+      const r = await runDiscovery({ providers: ctx2.providers, settings: ctx2.settings, registry: ctx2.registry, keyMap: ctx2.keyMap, accountMap: ctx2.accountMap, transport: quick, onlyProviderId: providerId, probeLimit: 5 });
+      saveRegistry(r.registry);
+      saveSettings(r.settings);
+      autoSetup = { added: r.added, active: r.active, ok: r.active > 0 };
+    } catch {
+    }
+    res.json({ status: "success", providerId, keyPresent: true, keyCount: getKeys(p).length, keySource: "panel", autoSetup });
   });
   app2.post(`${BASE}/ai/keys/remove`, requireAnalysisAdmin, (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;

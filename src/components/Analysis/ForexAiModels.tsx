@@ -73,6 +73,24 @@ export const ForexAiModels: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({
     finally { setBusy(null); }
   }, [auth.authFetch, load, isBn]);
 
+  // key বসালেই নিজে থেকে মডেল খোঁজা + পরীক্ষা + সক্রিয় হয় (আলাদা কিছু চাপতে হয় না)।
+  const saveKey = useCallback(async (pid: string, value: string) => {
+    setBusy('key' + pid); setError(null); setMessage(null);
+    try {
+      const res = await auth.authFetch('/api/analysis/bot/ai/keys', { method: 'POST', body: JSON.stringify({ providerId: pid, key: value }) });
+      const json = await res.json();
+      if (res.ok && json.status === 'success') {
+        const n = json.autoSetup?.active || 0;
+        setMessage(n > 0
+          ? t(`key সংযুক্ত! ${n}টি ফ্রি মডেল সক্রিয় হয়েছে — এখন "চ্যাট" ট্যাবে প্রশ্ন করুন।`, `Key connected! ${n} free model(s) activated — now ask in the Chat tab.`)
+          : t('key সংযুক্ত হয়েছে, কিন্তু কোনো মডেল সক্রিয় হয়নি। key ঠিক আছে কি না দেখুন; প্রয়োজনে "সব পরীক্ষা করুন" চাপুন।', 'Key saved, but no model activated. Check the key; if needed press "Test all".'));
+        setKeyEdit(null);
+        await load();
+      } else setError(json.error || t('key সংরক্ষণ ব্যর্থ।', 'Could not save key.'));
+    } catch (e: any) { if (e?.message !== 'AUTH_REQUIRED') setError(t('সার্ভারে সংযোগ করা যায়নি।', 'Could not reach server.')); }
+    finally { setBusy(null); }
+  }, [auth.authFetch, load, isBn]);
+
   if (auth.status !== 'authed') {
     return (
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-4 py-6 text-center">
@@ -158,10 +176,10 @@ export const ForexAiModels: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({
               </div>
               {keyEdit?.id === p.id && (
                 <div className="mt-2 rounded-lg bg-[#0a0f1e] border border-[#155e75] p-2 flex flex-col gap-1.5">
-                  <div className="text-[9px] text-[#67e8f9]">{t('এখানে key পেস্ট করুন (একাধিক হলে কমা দিয়ে)। সংরক্ষণের পর key আর দেখানো হয় না।', 'Paste the key here (comma-separate for multiple). After saving, the key is never shown again.')}</div>
+                  <div className="text-[9px] text-[#67e8f9]">{t('এখানে key পেস্ট করুন (একাধিক হলে কমা দিয়ে)। সংরক্ষণ চাপলেই নিজে থেকে মডেল খুঁজে পরীক্ষা করে সক্রিয় করবে (কয়েক সেকেন্ড লাগতে পারে)। key আর কখনো দেখানো হয় না।', 'Paste the key here (comma-separate for multiple). On Save it automatically finds, tests and activates models (may take a few seconds). The key is never shown again.')}</div>
                   <div className="flex gap-1.5">
                     <input type="password" autoComplete="off" value={keyEdit.value} onChange={e => setKeyEdit({ id: p.id, value: e.target.value })} placeholder={`${p.keyEnv} …`} className="flex-1 bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px] font-mono" />
-                    <button type="button" onClick={() => { const v = keyEdit.value; act('key' + p.id, '/api/analysis/bot/ai/keys', { providerId: p.id, key: v }, t('key সংযুক্ত হয়েছে। এখন "এখনই খুঁজুন" চাপুন।', 'Key connected. Now press "Discover now".')); setKeyEdit(null); }} disabled={!!busy || !keyEdit.value.trim()} className="px-2.5 py-1.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-bold disabled:opacity-50">{t('সংরক্ষণ', 'Save')}</button>
+                    <button type="button" onClick={() => saveKey(p.id, keyEdit.value)} disabled={!!busy || !keyEdit.value.trim()} className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-bold disabled:opacity-50">{busy === 'key' + p.id ? <Loader2 className="w-3 h-3 animate-spin" /> : null}{busy === 'key' + p.id ? t('সংযোগ হচ্ছে…', 'Connecting…') : t('সংরক্ষণ', 'Save')}</button>
                     {p.keySource === 'panel' && <button type="button" onClick={() => { act('keyrm' + p.id, '/api/analysis/bot/ai/keys/remove', { providerId: p.id }, t('key মুছে ফেলা হয়েছে।', 'Key removed.')); setKeyEdit(null); }} disabled={!!busy} className="px-2.5 py-1.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[10px] font-bold disabled:opacity-50">{t('মুছুন', 'Remove')}</button>}
                   </div>
                 </div>

@@ -74,7 +74,7 @@ export function registerForexAiRoutes(app: Express): void {
   });
 
   /* ---------- প্যানেল থেকে key সংযোগ (নিরাপদ: key শুধু সার্ভারে জমা হয়) ---------- */
-  app.post(`${BASE}/ai/keys`, requireAnalysisAdmin, (req: Request, res: Response) => {
+  app.post(`${BASE}/ai/keys`, requireAnalysisAdmin, async (req: Request, res: Response) => {
     if (!requireAnalysisCsrf(req, res)) return;
     const ctx = gatherContext();
     const providerId = cleanStr(req.body?.providerId, 40);
@@ -83,8 +83,17 @@ export function registerForexAiRoutes(app: Express): void {
     if (!p) return res.status(404).json({ status: 'error', error: 'প্রোভাইডার নেই।' });
     if (!key || /\s/.test(key.replace(/,/g, ''))) return res.status(400).json({ status: 'error', error: 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।' });
     if (!setProviderKey(providerId, key)) return res.status(500).json({ status: 'error', error: 'key সংরক্ষণ ব্যর্থ হয়েছে।' });
-    // key কখনো ফেরত পাঠানো হয় না — শুধু স্ট্যাটাস।
-    res.json({ status: 'success', providerId, keyPresent: true, keyCount: getKeys(p).length, keySource: 'panel' });
+    // key বসানোর সাথে সাথেই নিজে থেকে মডেল খুঁজে পরীক্ষা করে সক্রিয় করি (ব্যবহারকারীকে আলাদা কিছু চাপতে হয় না)।
+    const ctx2 = gatherContext();
+    const quick = (url: string, o: any) => fetchTransport(url, { ...o, timeoutMs: 12000 });
+    let autoSetup = { added: 0, active: 0, ok: false };
+    try {
+      const r = await runDiscovery({ providers: ctx2.providers, settings: ctx2.settings, registry: ctx2.registry, keyMap: ctx2.keyMap, accountMap: ctx2.accountMap, transport: quick, onlyProviderId: providerId, probeLimit: 5 });
+      saveRegistry(r.registry); saveSettings(r.settings);
+      autoSetup = { added: r.added, active: r.active, ok: r.active > 0 };
+    } catch { /* discovery ব্যর্থ হলেও key জমা থাকে; পরে আবার চেষ্টা করা যায় */ }
+    // key কখনো ফেরত পাঠানো হয় না — শুধু স্ট্যাটাস ও সেটআপ ফল।
+    res.json({ status: 'success', providerId, keyPresent: true, keyCount: getKeys(p).length, keySource: 'panel', autoSetup });
   });
   app.post(`${BASE}/ai/keys/remove`, requireAnalysisAdmin, (req: Request, res: Response) => {
     if (!requireAnalysisCsrf(req, res)) return;
