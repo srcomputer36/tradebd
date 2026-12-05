@@ -13,7 +13,7 @@ import type { AnalysisAuth } from './useAnalysisAuth';
 
 interface ProviderStatus {
   id: string; name: string; adapter: string; enabled: boolean; priority: number;
-  billingWarning: boolean; note_bn: string; keyPresent: boolean; keyCount: number; keyEnv: string;
+  billingWarning: boolean; note_bn: string; keyPresent: boolean; keyCount: number; keyEnv: string; keySource: 'panel' | 'env' | 'none';
   lastSuccess: number; usageToday: number; limits: { perMinute: number; perDay: number };
   modelCounts: { active: number; testing: number; inactive: number; cooldown: number };
 }
@@ -42,6 +42,7 @@ export const ForexAiModels: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({
   const [message, setMessage] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [addForm, setAddForm] = useState({ id: '', name: '', baseUrl: '', keyEnv: '', adapter: 'openai', approvedFreeModels: '' });
+  const [keyEdit, setKeyEdit] = useState<{ id: string; value: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -87,6 +88,12 @@ export const ForexAiModels: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({
     <div className="flex flex-col gap-3">
       {error && <div className="rounded-lg bg-rose-500/10 border border-rose-500/40 px-3 py-2 text-[11px] text-rose-300 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />{error}</div>}
       {message && <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 px-3 py-2 text-[11px] text-emerald-300">{message}</div>}
+
+      {/* key সংযোগ নির্দেশনা (নিরাপদ) */}
+      <div className="rounded-lg bg-[#083344]/60 border border-[#155e75] px-3 py-2 text-[10px] text-[#67e8f9] flex items-start gap-1.5">
+        <KeyRound className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+        <span>{t('key যোগ করতে প্রোভাইডারের পাশের 🔑 বাটনে চাপুন এবং key পেস্ট করুন। key শুধু সার্ভারে জমা হয় — কোড, git বা ব্রাউজারে যায় না। অনুগ্রহ করে key চ্যাটে বা কাউকে দেবেন না।', 'To add a key, press the 🔑 button next to a provider and paste the key. Keys are stored only on the server — never in code, git, or the browser. Please never share your key in chat or with anyone.')}</span>
+      </div>
 
       {/* টুলবার + শুধু-ফ্রি ব্যাজ */}
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-3 flex flex-col gap-2">
@@ -138,16 +145,27 @@ export const ForexAiModels: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-[11px] font-bold text-slate-200">{p.name}</span>
                   {p.keyPresent
-                    ? <span className="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">{t('key আছে', 'key set')}{p.keyCount > 1 ? ` ×${p.keyCount}` : ''}</span>
+                    ? <span className="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">{t('key আছে', 'key set')}{p.keySource === 'panel' ? t(' (প্যানেল)', ' (panel)') : p.keySource === 'env' ? ' (.env)' : ''}{p.keyCount > 1 ? ` ×${p.keyCount}` : ''}</span>
                     : <span className="text-[8px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40">{t('key নেই', 'no key')}</span>}
                   {p.billingWarning && <span className="text-[8px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/40" title={t('এই সার্ভিসে বিলিং চালু করবেন না', 'Do not enable billing on this service')}>{t('বিলিং চালু করবেন না', 'no billing')}</span>}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[8px] text-slate-500">{t('আজ', 'today')}: {p.usageToday}/{p.limits.perDay}</span>
                   <input type="number" min={1} max={99} defaultValue={p.priority} onBlur={(e) => { const v = Number(e.target.value); if (v !== p.priority) act('pr' + p.id, `/api/analysis/bot/ai/providers/${p.id}/priority`, { priority: v }, t('অগ্রাধিকার বদলানো হয়েছে।', 'Priority updated.')); }} className="w-12 bg-[#0a0f1e] border border-[#1e293b] rounded px-1 py-0.5 text-[9px] text-slate-300" title={t('অগ্রাধিকার (ছোট = আগে)', 'Priority (lower = first)')} />
+                  <button type="button" onClick={() => setKeyEdit(keyEdit?.id === p.id ? null : { id: p.id, value: '' })} className="p-1 rounded text-slate-400 hover:text-[#06b6d4]" title={t('key যোগ/বদল করুন', 'Add/change key')}><KeyRound className="w-3.5 h-3.5" /></button>
                   <button type="button" onClick={() => act('tg' + p.id, `/api/analysis/bot/ai/providers/${p.id}/toggle`, {}, t('স্ট্যাটাস বদলানো হয়েছে।', 'Status changed.'))} className={`p-1 rounded ${p.enabled ? 'text-emerald-400' : 'text-slate-600'}`}><Power className="w-3.5 h-3.5" /></button>
                 </div>
               </div>
+              {keyEdit?.id === p.id && (
+                <div className="mt-2 rounded-lg bg-[#0a0f1e] border border-[#155e75] p-2 flex flex-col gap-1.5">
+                  <div className="text-[9px] text-[#67e8f9]">{t('এখানে key পেস্ট করুন (একাধিক হলে কমা দিয়ে)। সংরক্ষণের পর key আর দেখানো হয় না।', 'Paste the key here (comma-separate for multiple). After saving, the key is never shown again.')}</div>
+                  <div className="flex gap-1.5">
+                    <input type="password" autoComplete="off" value={keyEdit.value} onChange={e => setKeyEdit({ id: p.id, value: e.target.value })} placeholder={`${p.keyEnv} …`} className="flex-1 bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px] font-mono" />
+                    <button type="button" onClick={() => { const v = keyEdit.value; act('key' + p.id, '/api/analysis/bot/ai/keys', { providerId: p.id, key: v }, t('key সংযুক্ত হয়েছে। এখন "এখনই খুঁজুন" চাপুন।', 'Key connected. Now press "Discover now".')); setKeyEdit(null); }} disabled={!!busy || !keyEdit.value.trim()} className="px-2.5 py-1.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-bold disabled:opacity-50">{t('সংরক্ষণ', 'Save')}</button>
+                    {p.keySource === 'panel' && <button type="button" onClick={() => { act('keyrm' + p.id, '/api/analysis/bot/ai/keys/remove', { providerId: p.id }, t('key মুছে ফেলা হয়েছে।', 'Key removed.')); setKeyEdit(null); }} disabled={!!busy} className="px-2.5 py-1.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[10px] font-bold disabled:opacity-50">{t('মুছুন', 'Remove')}</button>}
+                  </div>
+                </div>
+              )}
               <div className="flex items-center gap-2 mt-1 text-[8px] text-slate-500 flex-wrap">
                 <span className="text-emerald-400/80">{t('সক্রিয়', 'active')} {p.modelCounts.active}</span>
                 <span className="text-amber-400/80">{t('পরীক্ষাধীন', 'testing')} {p.modelCounts.testing}</span>

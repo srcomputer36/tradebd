@@ -20,6 +20,8 @@ forex-bot-chat.json
 forex-bot-models.json
 forex-bot-ai-usage.json
 forex-bot-ai-settings.json
+# অ্যাডমিন প্যানেল থেকে দেওয়া AI key (সুরক্ষিত সার্ভার ফাইল — git-এ কখনো যায় না)
+.tradebd-ai-keys.php
 
 # downloadable deploy package (regenerable)
 tradebd-cpanel-upload.zip
