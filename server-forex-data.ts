@@ -646,6 +646,54 @@ function pickChosenFeed(feeds: BotFeed[], tf: string): BotFeed | null {
 }
 
 /** AI-কে পাঠানোর জন্য সংক্ষিপ্ত সারাংশ — শুধু আসল সংখ্যা, অথবা প্রত্যাখ্যান বার্তা। */
+/** প্রোগ্রাম-হিসাবকৃত ইন্ডিকেটর (আসল ক্যান্ডেল থেকে) — AI-কে গ্রাউন্ডেড প্রসঙ্গ দেয়।
+ *  rounding = floor(x·10^d + 0.5)/10^d (PHP tb_data_bot_indicators-র সাথে হুবহু প্যারিটি)। */
+export interface BotIndicators {
+  ema20: number | null; ema50: number | null; ema200: number | null;
+  rsi14: number | null; atrPips: number | null;
+  swingHigh: number | null; swingLow: number | null;
+  trend: 'UPTREND' | 'DOWNTREND' | 'RANGE';
+}
+const indRound = (v: number, d: number): number => { const f = Math.pow(10, d); return Math.floor(v * f + 0.5) / f; };
+export function botIndicators(candles: BotCandle[], pip: number, digits: number): BotIndicators {
+  const closes = candles.map(c => c.close);
+  const n = closes.length;
+  const ema = (period: number): number | null => {
+    if (n < period) return null;
+    const k = 2 / (period + 1);
+    let e = 0; for (let i = 0; i < period; i++) e += closes[i]; e /= period;
+    for (let i = period; i < n; i++) e = closes[i] * k + e * (1 - k);
+    return indRound(e, digits);
+  };
+  const ema20 = ema(20), ema50 = ema(50), ema200 = ema(200);
+  let rsi14: number | null = null;
+  if (n >= 15) {
+    let gain = 0, loss = 0;
+    for (let i = 1; i <= 14; i++) { const d = closes[i] - closes[i - 1]; if (d >= 0) gain += d; else loss -= d; }
+    let ag = gain / 14, al = loss / 14;
+    for (let i = 15; i < n; i++) { const d = closes[i] - closes[i - 1]; ag = (ag * 13 + Math.max(d, 0)) / 14; al = (al * 13 + Math.max(-d, 0)) / 14; }
+    rsi14 = indRound(al === 0 ? 100 : 100 - 100 / (1 + ag / al), 1);
+  }
+  let atrPips: number | null = null;
+  if (n >= 15 && pip > 0) {
+    const trs: number[] = [];
+    for (let i = 1; i < n; i++) { const h = candles[i].high, l = candles[i].low, pc = candles[i - 1].close; trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc))); }
+    let a = 0; for (let i = 0; i < 14; i++) a += trs[i]; a /= 14;
+    for (let i = 14; i < trs.length; i++) a = (a * 13 + trs[i]) / 14;
+    atrPips = indRound(a / pip, 1);
+  }
+  const recent = candles.slice(-20);
+  const swingHigh = recent.length ? indRound(Math.max(...recent.map(c => c.high)), digits) : null;
+  const swingLow = recent.length ? indRound(Math.min(...recent.map(c => c.low)), digits) : null;
+  let trend: BotIndicators['trend'] = 'RANGE';
+  const last = n ? closes[n - 1] : 0;
+  if (ema20 != null && ema50 != null && ema200 != null) {
+    if (ema20 > ema50 && ema50 > ema200 && last > ema20) trend = 'UPTREND';
+    else if (ema20 < ema50 && ema50 < ema200 && last < ema20) trend = 'DOWNTREND';
+  }
+  return { ema20, ema50, ema200, rsi14, atrPips, swingHigh, swingLow, trend };
+}
+
 export function buildSummary(pair: string, tf: string, pairCfg: BotPair | null, status: BotSourceStatus, quality: BotDataQuality | null, candles: BotCandle[]): string {
   const head = `পেয়ার: ${pair} | টাইমফ্রেম: ${tf}`;
   if (status.verdict !== 'OK' || !candles.length) {
@@ -663,10 +711,23 @@ export function buildSummary(pair: string, tf: string, pairCfg: BotPair | null, 
     `ব্যবহৃত সোর্স: ${status.chosen}${status.sources.length > 1 ? ` (${status.sources.length}টি সোর্স মিলিয়ে যাচাই)` : ''}।`,
     q,
     `সর্বশেষ close: ${fmt(last.close)} | ক্যান্ডেল সংখ্যা: ${candles.length}`,
+    indicatorLines(pair, pairCfg, candles, digits),
     'সাম্প্রতিক ক্যান্ডেল (আসল ডেটা, UTC):',
     ...lines,
     'নির্দেশ: উপরের আসল সংখ্যা ছাড়া অন্য কোনো দাম বানাবেন না। লট/RR/মূল্যের হিসাব প্রোগ্রাম করবে, আপনি শুধু ব্যাখ্যা দিন।',
   ].filter(Boolean).join('\n');
+}
+
+/** সামারির ইন্ডিকেটর লাইন (প্রোগ্রাম-হিসাবকৃত; AI শুধু ব্যাখ্যা দেয়)। */
+function indicatorLines(pair: string, pairCfg: BotPair | null, candles: BotCandle[], digits: number): string {
+  const ind = botIndicators(candles, pairCfg?.pip ?? pipSizeOf(pair), digits);
+  const fmt = (n: number) => n.toFixed(digits);
+  const orDash = (v: number | null, f: (n: number) => string) => v == null ? '—' : f(v);
+  const one = (n: number) => n.toFixed(1);
+  const trendBn = ind.trend === 'UPTREND' ? 'ঊর্ধ্বমুখী' : ind.trend === 'DOWNTREND' ? 'নিম্নমুখী' : 'রেঞ্জ/মিশ্র';
+  const l1 = `ইন্ডিকেটর (প্রোগ্রাম-হিসাবকৃত): EMA20=${orDash(ind.ema20, fmt)} EMA50=${orDash(ind.ema50, fmt)} EMA200=${orDash(ind.ema200, fmt)} | RSI14=${orDash(ind.rsi14, one)} | ATR14=${orDash(ind.atrPips, one)} পিপ | ট্রেন্ড: ${trendBn}`;
+  const l2 = `সাপোর্ট/রেজিস্ট্যান্স (২০ ক্যান্ডেল): সাপোর্ট=${orDash(ind.swingLow, fmt)} রেজিস্ট্যান্স=${orDash(ind.swingHigh, fmt)}`;
+  return l1 + '\n' + l2;
 }
 
 /* ------------------------------------------------------------------ */

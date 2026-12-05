@@ -1702,7 +1702,10 @@ if ($route === '/bot/chat' && $method === 'POST') {
     $result = tb_ai_run('analysis', $messages, $ctx);
     if (!$result['ok']) tb_json_out(['status' => 'error', 'error' => $result['error'], 'tried' => $result['tried'], 'disclaimer' => TB_BOT_DISCLAIMER]);
     $st = tb_ai_load_settings(); $st['lastSuccess'][$result['providerId']] = tb_now_ms(); tb_ai_save_settings($st);
-    tb_json_out(['status' => 'success', 'answer' => $result['text'], 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'disclaimer' => TB_BOT_DISCLAIMER]);
+    $second = isset($result['secondOpinion']) ? $result['secondOpinion'] : null;
+    $answer = $result['text'];
+    if ($second && empty($second['agree'])) $answer = 'মডেলগুলো একমত নয়, এখন ট্রেড নয়।' . "\n\n" . $result['text'];
+    tb_json_out(['status' => 'success', 'answer' => $answer, 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'secondOpinion' => $second, 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'disclaimer' => TB_BOT_DISCLAIMER]);
 }
 
 /* ---------- Arena: পাশাপাশি ২ মডেল তুলনা (ব্যাটল) ---------- */

@@ -392,24 +392,68 @@ function tb_ai_run($task, $messages, $ctx) {
     $safe = [];
     foreach ($messages as $m) $safe[] = ['role' => $m['role'], 'content' => tb_ai_privacy($m['content'])];
     $usage = $ctx['usage'];
+    $registry = $ctx['registry'];
+    // id দিয়ে মডেল-ইনডেক্স (ক্রম বদলায় না — শুধু entry হালনাগাদ হয়)।
+    $idxOf = function ($id) use ($registry) { foreach ($registry['models'] as $i => $m) if ($m['id'] === $id) return $i; return -1; };
+    $firstSuccess = null;
     foreach ($ranked as $cand) {
         $p = $cand['provider']; $model = $cand['model'];
         $keys = $ctx['keyMap'][$p['id']]; $account = $ctx['accountMap'][$p['id']];
         if (!tb_ai_is_free($p, $model['modelId'], $ctx['discoveredFree'][$p['id']])) { $tried[] = ['providerId' => $p['id'], 'modelId' => $model['modelId'], 'error' => 'NOT_FREE']; continue; }
+        $work = $model; // একাধিক key-র ব্যর্থতা এই entry-তে জমা হয় (failStreak হারায় না)।
         $n = max(1, count($keys));
+        $succeeded = false;
         for ($ki = 0; $ki < $n; $ki++) {
             $key = count($keys) ? $keys[$ki % count($keys)] : '';
+            $start = tb_now_ms();
             try {
                 $text = tb_ai_call_adapter($p, $key, $model['modelId'], $safe, $account);
+                $ms = tb_now_ms() - $start;
+                $work['avgMs'] = $work['avgMs'] ? (int) round(($work['avgMs'] + $ms) / 2) : $ms;
+                $work = tb_ai_circuit($work, false, $now);
+                $i = $idxOf($work['id']); if ($i >= 0) $registry['models'][$i] = $work;
                 $usage = tb_ai_bump_usage($usage, $p['id'], $model['id'], $now);
-                tb_ai_save_usage($usage);
-                return ['ok' => true, 'text' => $text, 'providerId' => $p['id'], 'modelId' => $model['modelId'], 'tried' => $tried, 'usage' => $usage];
+                $firstSuccess = ['text' => $text, 'providerId' => $p['id'], 'modelId' => $model['modelId']];
+                $succeeded = true;
+                break;
             } catch (Exception $e) {
                 $tried[] = ['providerId' => $p['id'], 'modelId' => $model['modelId'], 'error' => $e->getMessage()];
+                $work = tb_ai_circuit($work, true, $now);
+                $i = $idxOf($work['id']); if ($i >= 0) $registry['models'][$i] = $work;
             }
         }
+        if ($succeeded && $firstSuccess) {
+            // দ্বিতীয় মতামত (ঐচ্ছিক): ভিন্ন প্রোভাইডারের মডেল, ফ্রি-লিমিটের অধীন।
+            $second = null;
+            if (!empty($ctx['settings']['secondOpinion'])) {
+                $other = null;
+                foreach ($ranked as $c2) if ($c2['provider']['id'] !== $p['id'] && !tb_ai_over_limit($c2['provider'], $usage, $now)) { $other = $c2; break; }
+                if ($other && tb_ai_is_free($other['provider'], $other['model']['modelId'], $ctx['discoveredFree'][$other['provider']['id']])) {
+                    $okeys = $ctx['keyMap'][$other['provider']['id']];
+                    $t2start = tb_now_ms();
+                    try {
+                        $t2 = tb_ai_call_adapter($other['provider'], count($okeys) ? $okeys[0] : '', $other['model']['modelId'], $safe, $ctx['accountMap'][$other['provider']['id']]);
+                        $ms2 = tb_now_ms() - $t2start;
+                        $om = $other['model'];
+                        $om['avgMs'] = $om['avgMs'] ? (int) round(($om['avgMs'] + $ms2) / 2) : $ms2;
+                        $om = tb_ai_circuit($om, false, $now);
+                        $i = $idxOf($om['id']); if ($i >= 0) $registry['models'][$i] = $om;
+                        $usage = tb_ai_bump_usage($usage, $other['provider']['id'], $other['model']['id'], $now);
+                        $d1 = tb_ai_extract_direction($firstSuccess['text']); $d2 = tb_ai_extract_direction($t2);
+                        $second = ['agree' => ($d1 !== null && $d1 === $d2), 'providerId' => $other['provider']['id'], 'modelId' => $other['model']['modelId']];
+                    } catch (Exception $e) {
+                        $om = tb_ai_circuit($other['model'], true, $now);
+                        $i = $idxOf($om['id']); if ($i >= 0) $registry['models'][$i] = $om;
+                        $second = ['agree' => false, 'providerId' => $other['provider']['id'], 'modelId' => $other['model']['modelId']];
+                    }
+                }
+            }
+            tb_ai_save_registry($registry); tb_ai_save_usage($usage);
+            return ['ok' => true, 'text' => $firstSuccess['text'], 'providerId' => $firstSuccess['providerId'], 'modelId' => $firstSuccess['modelId'], 'secondOpinion' => $second, 'tried' => $tried, 'usage' => $usage, 'registry' => $registry];
+        }
     }
-    return ['ok' => false, 'text' => '', 'error' => 'সব ফ্রি AI সার্ভিস ব্যর্থ হয়েছে (লিমিট/ত্রুটি)। কিছুক্ষণ পরে আবার চেষ্টা করুন। কোনো উত্তর বানানো হয়নি।', 'tried' => $tried];
+    tb_ai_save_registry($registry); tb_ai_save_usage($usage);
+    return ['ok' => false, 'text' => '', 'error' => 'সব ফ্রি AI সার্ভিস ব্যর্থ হয়েছে (লিমিট/ত্রুটি)। কিছুক্ষণ পরে আবার চেষ্টা করুন। কোনো উত্তর বানানো হয়নি।', 'tried' => $tried, 'usage' => $usage, 'registry' => $registry];
 }
 
 function tb_ai_provider_status($providers, $settings, $usage, $registry, $keyMap, $nowMs) {
@@ -463,6 +507,7 @@ function tb_ai_build_chat($knowledge, $question, $pair, $tf, $marketSummary = nu
         'ডেটা/নিয়ম অসম্পূর্ণ হলে স্পষ্ট বলুন "এখন ট্রেড নয়"। সংখ্যা বানাবেন না।',
         'উত্তর দিন ঠিক ৫ অংশে: ১) ডেটার অবস্থা ২) মার্কেট বায়াস ৩) কোন স্ট্র্যাটেজি নিয়ম মিলেছে/মেলেনি ৪) এন্ট্রি/SL/টার্গেট/RR (শুধু ব্যাখ্যা, হিসাব প্রোগ্রাম করবে) ৫) ঝুঁকির সতর্কতা।',
         'লট সাইজ/রিস্ক:রিওয়ার্ড/মূল্যের হিসাব আপনি করবেন না — শুধু নিয়ম মেলানোর ব্যাখ্যা দিন।',
+        'ইন্ডিকেটর ব্লক থাকলে ট্রেন্ড (EMA), মোমেন্টাম (RSI) ও সাপোর্ট/রেজিস্ট্যান্স একদিকে মিলছে কি না দেখুন — তিনটি একদিকে না মিললে দিক-নির্দেশনা দেবেন না, "এখন ট্রেড নয়" বলুন। শুধু প্রদত্ত ইন্ডিকেটর সংখ্যা ব্যবহার করুন।',
         'উত্তরের শেষে ঠিক এই লাইনটি দিন: "' . TB_BOT_DISCLAIMER . '"',
     ]);
     $enabled = array_values(array_filter($knowledge, function ($k) { return !empty($k['enabled']); }));
