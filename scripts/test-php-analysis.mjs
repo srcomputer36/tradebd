@@ -1130,6 +1130,14 @@ check('health page never leaks the admin password', !r.text.includes('Tradebd@20
   r = await req('/api-analysis-missing.php?route=/auth/status');
   check('missing engine -> JSON MISSING_FILE (not HTML)', r.status === 500 && !!r.json && r.json.code === 'MISSING_FILE', JSON.stringify(r.json));
 }
+// Git-deploy guard: every public/*.php backend must be copied by .cpanel.yml,
+// otherwise it is missing on the server (the exact login-after-deploy bug).
+{
+  const cpanelYml = fs.readFileSync('.cpanel.yml', 'utf8');
+  const phpFiles = fs.readdirSync('public').filter(f => f.endsWith('.php'));
+  const missingFromDeploy = phpFiles.filter(f => !cpanelYml.includes(f));
+  check('.cpanel.yml copies every public/*.php (Git deploy)', missingFromDeploy.length === 0, 'missing: ' + missingFromDeploy.join(', '));
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

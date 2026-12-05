@@ -31,7 +31,7 @@ if (PHP_VERSION_ID < 70400) {
 }
 foreach (['analysis-engine.php', 'forex-bot-engine.php'] as $tb_req) {
     if (!is_file(__DIR__ . '/' . $tb_req)) {
-        tb_json_out(['status' => 'error', 'code' => 'MISSING_FILE', 'error' => 'Required file missing: ' . $tb_req . '. Re-upload the full ZIP and extract ALL files.'], 500);
+        tb_json_out(['status' => 'error', 'code' => 'MISSING_FILE', 'error' => 'Required file missing: ' . $tb_req . '. Deploy ALL PHP files. cPanel Git: ensure .cpanel.yml copies this file, then Pull + Deploy HEAD. ZIP: extract all files.'], 500);
     }
 }
 require __DIR__ . '/analysis-engine.php';
