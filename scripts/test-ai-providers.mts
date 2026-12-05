@@ -10,7 +10,7 @@ import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import {
   filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
-  circuitUpdate, rankModels, extractDirection, runAI, FREE_ONLY,
+  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, FREE_ONLY,
   setProviderKey, removeProviderKey, getKeys, keySource,
   type Provider, type ModelEntry, type RegistryStore, type UsageStore, type SettingsStore, type Transport,
 } from '../server-ai-providers';
@@ -161,6 +161,26 @@ ck('second opinion: different direction -> disagree', r2.ok && r2.secondOpinion?
 // no active model -> clear Bengali notice
 r2 = await runAI({ task: 'analysis', messages: msgs, registry: { version: 1, updatedAt: 0, models: [] }, providers: [provA], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockFailover, now: nowFixed });
 ck('no model -> Bengali notice', !r2.ok && /কোনো সক্রিয় ফ্রি AI মডেল নেই/.test(r2.error || ''), JSON.stringify(r2.error));
+
+/* ---------------- auto-setup on key save (runDiscovery scoped) ---------------- */
+console.log('--- auto-setup (runDiscovery scoped + probeLimit) ---');
+const mockDiscover: Transport = async (url, opts) => {
+  if ((opts.method || 'GET') === 'GET') {
+    return { ok: true, status: 200, json: { data: [
+      { id: 'm1:free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'm2:free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'm3:free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'paid-model', pricing: { prompt: '0.1', completion: '0.1' } },
+    ] }, text: '' };
+  }
+  return { ok: true, status: 200, json: { choices: [{ message: { content: 'OK' } }] }, text: '' };
+};
+const discReg: RegistryStore = { version: 1, updatedAt: 0, models: [] };
+const discSettings: SettingsStore = { ...settings, changeLog: [] };
+const dr = await runDiscovery({ providers: [orProvider], settings: discSettings, registry: discReg, keyMap: { openrouter: ['k'] }, accountMap: {}, transport: mockDiscover, onlyProviderId: 'openrouter', probeLimit: 2, now: nowFixed });
+ck('auto-setup adds only free models (paid excluded)', dr.added === 3 && dr.registry.models.every(m => m.modelId !== 'paid-model'), JSON.stringify({ added: dr.added }));
+ck('auto-setup probeLimit activates only 2', dr.active === 2 && dr.registry.models.filter(m => m.status === 'active').length === 2 && dr.registry.models.filter(m => m.status === 'testing').length === 1, JSON.stringify({ active: dr.active }));
+ck('auto-setup marks discovered free set', eq(dr.discoveredFree.openrouter?.sort(), ['m1:free', 'm2:free', 'm3:free']));
 
 /* ---------------- admin key store (Node) ---------------- */
 console.log('--- admin key store (Node) ---');

@@ -1340,7 +1340,16 @@ if ($route === '/bot/ai/keys' && $method === 'POST') {
     if (!$p) tb_json_out(['status' => 'error', 'error' => 'প্রোভাইডার নেই।'], 404);
     if ($key === '' || preg_match('/\s/', str_replace(',', '', $key))) tb_json_out(['status' => 'error', 'error' => 'সঠিক key দিন (কমা ছাড়া ফাঁক/নতুন লাইন থাকবে না)।'], 400);
     if (!tb_ai_set_key($pid, $key)) tb_json_out(['status' => 'error', 'error' => 'key সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
-    tb_json_out(['status' => 'success', 'providerId' => $pid, 'keyPresent' => true, 'keyCount' => count(tb_ai_keys($p)), 'keySource' => 'panel']);
+    // key বসানোর সাথে সাথেই নিজে থেকে মডেল খুঁজে পরীক্ষা করে সক্রিয় করি।
+    @set_time_limit(120); // শেয়ার্ড হোস্টিংয়ে যাতে মাঝপথে থেমে না যায়
+    $ctx2 = tb_ai_gather();
+    $autoSetup = ['added' => 0, 'active' => 0, 'ok' => false];
+    try {
+        $r = tb_ai_run_discovery($ctx2, $pid, 3);
+        tb_ai_save_registry($r['registry']); tb_ai_save_settings($r['settings']);
+        $autoSetup = ['added' => $r['added'], 'active' => $r['active'], 'ok' => $r['active'] > 0];
+    } catch (Exception $e) { /* key জমা থাকে; পরে আবার চেষ্টা করা যায় */ }
+    tb_json_out(['status' => 'success', 'providerId' => $pid, 'keyPresent' => true, 'keyCount' => count(tb_ai_keys($p)), 'keySource' => 'panel', 'autoSetup' => $autoSetup]);
 }
 if ($route === '/bot/ai/keys/remove' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
@@ -1354,36 +1363,10 @@ if ($route === '/bot/ai/keys/remove' && $method === 'POST') {
 }
 if ($route === '/bot/ai/discover' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
-    $ctx = tb_ai_gather(); $now = tb_now_ms(); $registry = $ctx['registry']; $settings = $ctx['settings'];
-    $added = 0; $removed = 0; $seen = [];
-    foreach ($ctx['providers'] as $p) {
-        if (!$p['enabled'] || count($ctx['keyMap'][$p['id']]) === 0) continue;
-        try { $found = tb_ai_discover_provider($p, $ctx['keyMap'][$p['id']][0], $ctx['accountMap'][$p['id']]); } catch (Exception $e) { continue; }
-        foreach ($found as $f) {
-            $id = $p['id'] . '::' . $f['modelId']; $seen[$id] = true;
-            $idx = -1; foreach ($registry['models'] as $i => $m) if ($m['id'] === $id) { $idx = $i; break; }
-            if ($idx < 0) {
-                $registry['models'][] = ['id' => $id, 'providerId' => $p['id'], 'modelId' => $f['modelId'], 'name' => $f['name'], 'tags' => $f['tags'], 'status' => 'testing', 'free' => $f['free'], 'lastTestAt' => 0, 'lastTestOk' => null, 'avgMs' => 0, 'failStreak' => 0, 'cooldownUntil' => 0, 'addedAt' => $now, 'removedAt' => 0];
-                $idx = count($registry['models']) - 1; $added++;
-                $settings['changeLog'][] = ['at' => $now, 'kind' => 'added', 'messageBn' => 'নতুন মডেল পাওয়া গেছে: ' . $p['name'] . ' / ' . $f['modelId'] . ' (পরীক্ষাধীন)'];
-            } else {
-                $registry['models'][$idx]['tags'] = $f['tags']; $registry['models'][$idx]['free'] = $f['free']; $registry['models'][$idx]['name'] = $f['name'];
-                if ($registry['models'][$idx]['removedAt'] > 0) { $registry['models'][$idx]['removedAt'] = 0; $registry['models'][$idx]['status'] = 'testing'; }
-            }
-            $probe = tb_ai_probe($p, $f['modelId'], $ctx['keyMap'][$p['id']][0], $ctx['accountMap'][$p['id']]);
-            $registry['models'][$idx]['lastTestAt'] = $now; $registry['models'][$idx]['lastTestOk'] = $probe['ok'];
-            if ($probe['ok']) { $registry['models'][$idx]['avgMs'] = $probe['ms']; if ($registry['models'][$idx]['status'] !== 'cooldown') $registry['models'][$idx]['status'] = 'active'; }
-            elseif ($registry['models'][$idx]['status'] === 'testing') $registry['models'][$idx]['status'] = 'inactive';
-        }
-    }
-    foreach ($registry['models'] as $i => $m) {
-        $p = null; foreach ($ctx['providers'] as $pp) if ($pp['id'] === $m['providerId']) { $p = $pp; break; }
-        if (!$p || !$p['enabled'] || count($ctx['keyMap'][$p['id']]) === 0) continue;
-        if (!isset($seen[$m['id']]) && $m['removedAt'] == 0) { $registry['models'][$i]['removedAt'] = $now; $registry['models'][$i]['status'] = 'inactive'; $removed++; $settings['changeLog'][] = ['at' => $now, 'kind' => 'removed', 'messageBn' => 'মডেল তালিকা থেকে উধাও: ' . $p['name'] . ' / ' . $m['modelId'] . ' (নিষ্ক্রিয়)']; }
-    }
-    $settings['lastDiscoveryAt'] = $now;
-    tb_ai_save_registry($registry); tb_ai_save_settings($settings);
-    tb_json_out(['status' => 'success', 'added' => $added, 'removed' => $removed, 'count' => count($registry['models']), 'lastDiscoveryAt' => $now]);
+    $ctx = tb_ai_gather();
+    $r = tb_ai_run_discovery($ctx);
+    tb_ai_save_registry($r['registry']); tb_ai_save_settings($r['settings']);
+    tb_json_out(['status' => 'success', 'added' => $r['added'], 'removed' => $r['removed'], 'count' => count($r['registry']['models']), 'lastDiscoveryAt' => $r['settings']['lastDiscoveryAt']]);
 }
 if ($route === '/bot/ai/test-all' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);

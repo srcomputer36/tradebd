@@ -558,22 +558,27 @@ export function extractDirection(text: string): string | null {
 export async function runDiscovery(opts: {
   providers: Provider[]; settings: SettingsStore; registry: RegistryStore;
   keyMap: Record<string, string[]>; accountMap: Record<string, string>; transport: Transport; now?: number;
-}): Promise<{ registry: RegistryStore; settings: SettingsStore; discoveredFree: Record<string, string[]>; added: number; removed: number }> {
+  onlyProviderId?: string;  // শুধু একটি প্রোভাইডার (key বসানোর পর দ্রুত auto-setup)
+  probeLimit?: number;      // সর্বোচ্চ কয়টি মডেল পরীক্ষা করবে (বাকিগুলো পরীক্ষাধীন থাকে)
+}): Promise<{ registry: RegistryStore; settings: SettingsStore; discoveredFree: Record<string, string[]>; added: number; removed: number; active: number }> {
   const now = opts.now ?? Date.now();
   const registry = opts.registry;
   const settings = opts.settings;
   const discoveredFree: Record<string, string[]> = {};
   let added = 0, removed = 0;
   const seen = new Set<string>();
+  const analysisScore = (tags: string[]): number => (tags.includes('reasoning') ? 3 : 0) + (tags.includes('big') ? 2 : 0) + (tags.includes('large-context') ? 1 : 0);
 
   for (const p of opts.providers) {
     if (!p.enabled) continue;
+    if (opts.onlyProviderId && p.id !== opts.onlyProviderId) continue;
     const keys = opts.keyMap[p.id] || [];
     if (keys.length === 0) continue; // key নেই → discovery সম্ভব নয়
     let found: Array<{ modelId: string; name: string; tags: string[]; free: boolean }> = [];
     try { found = await discoverProvider(p, opts.transport, keys[0], opts.accountMap[p.id] || ''); }
     catch { continue; }
     discoveredFree[p.id] = found.filter(f => f.free).map(f => f.modelId);
+    const providerEntries: ModelEntry[] = [];
     for (const f of found) {
       const id = `${p.id}::${f.modelId}`;
       seen.add(id);
@@ -587,15 +592,23 @@ export async function runDiscovery(opts: {
         entry.tags = f.tags; entry.free = f.free; entry.name = f.name;
         if (entry.removedAt > 0) { entry.removedAt = 0; entry.status = 'testing'; settings.changeLog.push({ at: now, kind: 'added', messageBn: `মডেল ফিরে এসেছে: ${p.name} / ${f.modelId}` }); }
       }
-      // ছোট পরীক্ষা → পাশ করলে সক্রিয়
-      const probe = await probeModel(p, f.modelId, keys[0], opts.accountMap[p.id] || '', opts.transport);
+      providerEntries.push(entry);
+    }
+    // কোন মডেল পরীক্ষা করবে: probeLimit দিলে বিশ্লেষণ-উপযোগী সেরা কয়টি আগে।
+    let toProbe = providerEntries;
+    if (opts.probeLimit && opts.probeLimit > 0) {
+      toProbe = [...providerEntries].sort((a, b) => analysisScore(b.tags) - analysisScore(a.tags)).slice(0, opts.probeLimit);
+    }
+    for (const entry of toProbe) {
+      const probe = await probeModel(p, entry.modelId, keys[0], opts.accountMap[p.id] || '', opts.transport);
       entry.lastTestAt = now; entry.lastTestOk = probe.ok;
       if (probe.ok) { entry.avgMs = entry.avgMs ? Math.round((entry.avgMs + probe.ms) / 2) : probe.ms; if (entry.status !== 'cooldown') entry.status = 'active'; }
       else if (entry.status === 'testing') { entry.status = 'inactive'; }
     }
   }
-  // যে মডেল আর তালিকায় নেই → নিষ্ক্রিয়
+  // যে মডেল আর তালিকায় নেই → নিষ্ক্রিয় (স্কোপ করা থাকলে শুধু সেই প্রোভাইডার)
   for (const m of registry.models) {
+    if (opts.onlyProviderId && m.providerId !== opts.onlyProviderId) continue;
     const p = opts.providers.find(x => x.id === m.providerId);
     if (!p || !p.enabled || (opts.keyMap[p.id] || []).length === 0) continue;
     if (!seen.has(m.id) && m.removedAt === 0) {
@@ -605,7 +618,8 @@ export async function runDiscovery(opts: {
   }
   settings.lastDiscoveryAt = now;
   if (settings.changeLog.length > 200) settings.changeLog = settings.changeLog.slice(-200);
-  return { registry, settings, discoveredFree, added, removed };
+  const active = registry.models.filter(m => m.status === 'active' && m.removedAt === 0 && (!opts.onlyProviderId || m.providerId === opts.onlyProviderId)).length;
+  return { registry, settings, discoveredFree, added, removed, active };
 }
 
 /** অ্যাডমিন প্যানেলের প্রোভাইডার-স্ট্যাটাস সারাংশ। */
