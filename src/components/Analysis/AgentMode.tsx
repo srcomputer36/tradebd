@@ -14,7 +14,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot, Sparkles, Database, Newspaper, Target, MessageSquare, Loader2, CheckCircle2,
   XCircle, AlertTriangle, TrendingUp, TrendingDown, Minus, Radar, Send, Zap,
-  ShieldCheck, ListChecks, BarChart3,
+  ShieldCheck, ListChecks, BarChart3, Cpu,
 } from 'lucide-react';
 import type { AnalysisAuth } from './useAnalysisAuth';
 import { SuggestCardView, type SuggestCard } from './AiAgent';
@@ -101,6 +101,8 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [modelId, setModelId] = useState('');
+  const [modelOptions, setModelOptions] = useState<Array<{ id: string; label: string }>>([]);
   const aliveRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -112,6 +114,18 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
     return () => { aliveRef.current = false; abortRef.current?.abort(); };
   }, []);
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' }); }, [turns]);
+  // মডেল পিকারের জন্য সক্রিয় ফ্রি মডেল তালিকা (একবার)।
+  useEffect(() => {
+    let alive = true;
+    authFetch('/api/analysis/bot/ai/models').then(r => r.json()).then(j => {
+      if (!alive || j.status !== 'success') return;
+      const opts = (j.models || [])
+        .filter((m: any) => m.status === 'active' && m.free && !m.disabled && m.removedAt === 0)
+        .map((m: any) => ({ id: m.id, label: `${m.providerName} · ${m.modelId}` }));
+      setModelOptions(opts);
+    }).catch(() => { /* session handled by authFetch */ });
+    return () => { alive = false; };
+  }, [authFetch]);
 
   const patchTurn = useCallback((id: string, patch: Partial<AgentTurn> | ((prev: AgentTurn) => Partial<AgentTurn>)) => {
     if (!aliveRef.current) return;
@@ -229,7 +243,7 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
       const context = facts.join('\n');
       const q = `${t('নিচের সংগৃহীত তথ্যের ভিত্তিতে বাংলায় একটি সমন্বিত, সতর্ক মতামত দিন। সংখ্যা বানাবেন না; তথ্য অসম্পূর্ণ হলে "এখন ট্রেড নয়" বলুন।', 'Based on the collected facts below, give a consolidated, cautious view in Bengali. Do not invent numbers; if data is incomplete say "no trade now".')}\n\n${t('ব্যবহারকারীর প্রশ্ন:', 'User question:')} ${text}\n\n${t('সংগৃহীত তথ্য:', 'Collected facts:')}\n${context || t('(কোনো তথ্য সংগৃহীত হয়নি)', '(no facts collected)')}`;
       try {
-        const r = await authFetch('/api/analysis/bot/chat', { method: 'POST', headers: H, ...sig, body: JSON.stringify({ question: q, pair: intent.pair || undefined, tf: intent.pair ? tf : undefined }) });
+        const r = await authFetch('/api/analysis/bot/chat', { method: 'POST', headers: H, ...sig, body: JSON.stringify({ question: q, pair: intent.pair || undefined, tf: intent.pair ? tf : undefined, modelId: modelId || undefined }) });
         const j = await r.json();
         if (j.status === 'success' && j.answer) {
           patchTurn(agentId, { answer: j.answer });
@@ -254,7 +268,7 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
       patchTurn(agentId, { status: 'done', opportunities: opps });
       setBusy(false);
     }
-  }, [authFetch, busy, isBn, patchStep, patchTurn, t]);
+  }, [authFetch, busy, isBn, patchStep, patchTurn, t, modelId]);
 
   // ড্যাশবোর্ড থেকে handoff (seed)
   useEffect(() => {
@@ -351,6 +365,18 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
           </div>
         ))}
       </div>
+
+      {/* মডেল পিকার — নির্দিষ্ট ফ্রি মডেল বা অটো */}
+      {modelOptions.length > 0 && (
+        <div className="flex items-center gap-2 rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-2.5 py-1.5">
+          <Cpu className="w-3.5 h-3.5 text-[#06b6d4] shrink-0" />
+          <span className="text-[10px] text-slate-500 font-bold shrink-0">{t('মডেল', 'Model')}</span>
+          <select value={modelId} onChange={e => setModelId(e.target.value)} className="flex-1 bg-[#0f172a] border border-[#1e293b] rounded-lg px-2 py-1 text-slate-200 text-[11px] focus:outline-none focus:border-[#a855f7]/60 min-w-0">
+            <option value="">{t('অটো — সেরা ফ্রি মডেল (ভোট অনুযায়ী)', 'Auto — best free model (by votes)')}</option>
+            {modelOptions.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+        </div>
+      )}
 
       {/* ইনপুট */}
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] p-2 flex items-end gap-2">

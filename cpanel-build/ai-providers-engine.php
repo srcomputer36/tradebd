@@ -99,7 +99,7 @@ function tb_ai_circuit($entry, $failed, $nowMs) {
 }
 
 /** কাজ অনুযায়ী মডেল র‍্যাঙ্কিং (সেরা আগে)। */
-function tb_ai_rank($task, $registry, $providers, $usage, $nowMs, $keyMap, $disabledModels) {
+function tb_ai_rank($task, $registry, $providers, $usage, $nowMs, $keyMap, $disabledModels, $elo = []) {
     $pmap = [];
     foreach ($providers as $p) $pmap[$p['id']] = $p;
     $candidates = [];
@@ -114,7 +114,7 @@ function tb_ai_rank($task, $registry, $providers, $usage, $nowMs, $keyMap, $disa
         if (tb_ai_over_limit($p, $usage, $nowMs)) continue;
         $candidates[] = ['provider' => $p, 'model' => $m];
     }
-    $taskScore = function ($m) use ($task) {
+    $taskScore = function ($m) use ($task, $elo) {
         $s = 0; $tags = $m['tags'];
         if ($task === 'analysis') {
             if (in_array('reasoning', $tags, true)) $s += 3;
@@ -124,6 +124,8 @@ function tb_ai_rank($task, $registry, $providers, $usage, $nowMs, $keyMap, $disa
             if (in_array('fast', $tags, true)) $s += 3;
             if (!in_array('big', $tags, true)) $s += 2;
         }
+        // arena ভোট-বুস্ট (Node voteBoost-এর হুবহু মিরর)।
+        $s += tb_ai_vote_boost($elo, $m['id']);
         return $s;
     };
     usort($candidates, function ($a, $b) use ($taskScore) {
@@ -355,7 +357,26 @@ function tb_ai_run($task, $messages, $ctx) {
     $now = tb_now_ms();
     $keyBool = [];
     foreach ($ctx['providers'] as $p) $keyBool[$p['id']] = count($ctx['keyMap'][$p['id']]) > 0;
-    $ranked = tb_ai_rank($task, $ctx['registry'], $ctx['providers'], $ctx['usage'], $now, $keyBool, $ctx['settings']['disabledModels']);
+    $eloMap = isset($ctx['elo']) && is_array($ctx['elo']) ? $ctx['elo'] : [];
+    $ranked = tb_ai_rank($task, $ctx['registry'], $ctx['providers'], $ctx['usage'], $now, $keyBool, $ctx['settings']['disabledModels'], $eloMap);
+    // নির্দিষ্ট মডেল বাছাই থাকলে আগে (ব্যর্থ হলে স্বাভাবিক ফেলওভার)।
+    $prefer = isset($ctx['preferModelId']) ? (string)$ctx['preferModelId'] : '';
+    if ($prefer !== '') {
+        foreach ($ranked as $i => $cand) {
+            if ($cand['model']['id'] === $prefer && $i > 0) {
+                $pick = array_splice($ranked, $i, 1);
+                array_unshift($ranked, $pick[0]);
+                break;
+            }
+        }
+    }
+    // ব্যাটল মোড: শুধু একটি নির্দিষ্ট মডেল (ফেলওভার নেই)।
+    $only = isset($ctx['onlyModelId']) ? (string)$ctx['onlyModelId'] : '';
+    if ($only !== '') {
+        $one = null;
+        foreach ($ranked as $cand) if ($cand['model']['id'] === $only) { $one = $cand; break; }
+        $ranked = $one !== null ? [$one] : [];
+    }
     $tried = [];
     if (count($ranked) === 0) return ['ok' => false, 'text' => '', 'error' => 'কোনো সক্রিয় ফ্রি AI মডেল নেই। অ্যাডমিন প্যানেলে key যোগ করে "সব পরীক্ষা করুন" চাপুন।', 'tried' => $tried];
     $safe = [];
@@ -498,4 +519,92 @@ function tb_ai_run_discovery($ctx, $onlyPid = null, $probeLimit = 0) {
     $active = 0;
     foreach ($registry['models'] as $m) if ($m['status'] === 'active' && $m['removedAt'] == 0 && ($onlyPid === null || $m['providerId'] === $onlyPid)) $active++;
     return ['registry' => $registry, 'settings' => $settings, 'added' => $added, 'removed' => $removed, 'active' => $active];
+}
+
+/* ------------------------------------------------------------------ */
+/*  Arena.ai-স্টাইল মাল্টি-মডেল: ভোট → Elo → র‍্যাঙ্ক-বুস্ট, ব্যাটল।       */
+/*  server-ai-providers.ts-এর হুবহু মিরর (JS Math.round = floor(x+0.5))। */
+/* ------------------------------------------------------------------ */
+define('TB_AI_ELO_START', 1000);
+define('TB_AI_ELO_K', 24);
+
+function tb_ai_votes_file() { return __DIR__ . '/forex-bot-ai-votes.json'; }
+function tb_ai_load_votes() {
+    $r = tb_ai_load_json(tb_ai_votes_file(), []);
+    $hist = isset($r['history']) && is_array($r['history']) ? array_slice($r['history'], -200) : [];
+    return ['version' => 1,
+        'elo' => isset($r['elo']) && is_array($r['elo']) ? $r['elo'] : [],
+        'wins' => isset($r['wins']) && is_array($r['wins']) ? $r['wins'] : [],
+        'votes' => isset($r['votes']) && is_numeric($r['votes']) ? (int)$r['votes'] : 0,
+        'history' => $hist];
+}
+function tb_ai_save_votes($v) {
+    // খালি map যেন {} হয় (Node-এর JSON প্যারিটি), [] নয়।
+    $v['elo'] = (object)(array)$v['elo']; $v['wins'] = (object)(array)$v['wins'];
+    return tb_ai_save_json(tb_ai_votes_file(), $v);
+}
+
+/** Elo প্রত্যাশিত স্কোর (০–১)। */
+function tb_ai_elo_expected($a, $b) { return 1 / (1 + pow(10, ($b - $a) / 400)); }
+/** JS Math.round-এর হুবহু আচরণ (ঋণাত্মক অর্ধেকেও floor(x+0.5))। */
+function tb_ai_round($x) { return (int)floor($x + 0.5); }
+/** দুই রেটিং + ফলাফল (১=A জয়, ০.৫=টাই, ০=B জয়) → নতুন [a,b]। */
+function tb_ai_elo_update($ra, $rb, $scoreA) {
+    $ea = tb_ai_elo_expected($ra, $rb);
+    $na = tb_ai_round($ra + TB_AI_ELO_K * ($scoreA - $ea));
+    $nb = tb_ai_round($rb + TB_AI_ELO_K * ((1 - $scoreA) - (1 - $ea)));
+    return [$na, $nb];
+}
+/** ভোট প্রয়োগ: নতুন স্টোর। অজানা মডেল ১০০০ থেকে শুরু। */
+function tb_ai_apply_vote($store, $a, $b, $winner, $nowMs) {
+    $ra = isset($store['elo'][$a]) && is_numeric($store['elo'][$a]) ? $store['elo'][$a] : TB_AI_ELO_START;
+    $rb = isset($store['elo'][$b]) && is_numeric($store['elo'][$b]) ? $store['elo'][$b] : TB_AI_ELO_START;
+    $scoreA = $winner === 'a' ? 1 : ($winner === 'b' ? 0 : 0.5);
+    list($na, $nb) = tb_ai_elo_update($ra, $rb, $scoreA);
+    $elo = $store['elo']; $elo[$a] = $na; $elo[$b] = $nb;
+    $wins = $store['wins'];
+    if ($winner === 'a') $wins[$a] = (isset($wins[$a]) ? $wins[$a] : 0) + 1;
+    elseif ($winner === 'b') $wins[$b] = (isset($wins[$b]) ? $wins[$b] : 0) + 1;
+    $history = $store['history'];
+    $history[] = ['a' => $a, 'b' => $b, 'winner' => $winner, 'at' => $nowMs];
+    if (count($history) > 200) $history = array_slice($history, -200);
+    return ['version' => 1, 'elo' => (object)$elo, 'wins' => (object)$wins, 'votes' => $store['votes'] + 1, 'history' => $history];
+}
+/** র‍্যাঙ্ক-বুস্ট: Elo ১০০০ থেকে প্রতি ১০০-এ +১ পয়েন্ট (সীমা ±২)। */
+function tb_ai_vote_boost($elo, $modelId) {
+    $r = isset($elo[$modelId]) && is_numeric($elo[$modelId]) ? $elo[$modelId] : TB_AI_ELO_START;
+    return max(-2, min(2, tb_ai_round(($r - TB_AI_ELO_START) / 100)));
+}
+/** ব্যাটল-জোড়া: দুটি ভিন্ন প্রোভাইডারের মডেল। */
+function tb_ai_pick_battle_pair($ranked, $preferA = '', $preferB = '') {
+    if (count($ranked) === 0) return [];
+    $find = function ($id) use ($ranked) {
+        if ($id === '') return null;
+        foreach ($ranked as $c) if ($c['model']['id'] === $id) return $c;
+        return null;
+    };
+    $a = $find($preferA); if ($a === null) $a = $ranked[0];
+    $b = $find($preferB);
+    if ($b === null || $b['model']['id'] === $a['model']['id']) {
+        $b = null;
+        foreach ($ranked as $c) if ($c['provider']['id'] !== $a['provider']['id'] && $c['model']['id'] !== $a['model']['id']) { $b = $c; break; }
+    }
+    if ($b === null) { foreach ($ranked as $c) if ($c['model']['id'] !== $a['model']['id']) { $b = $c; break; } }
+    return $b !== null ? [$a, $b] : [$a];
+}
+/** leaderboard: Elo অনুসারে (শুধু সক্রিয় মডেল)। */
+function tb_ai_leaderboard($store, $registry, $limit = 20) {
+    $eloMap = (array)$store['elo']; $winsMap = (array)$store['wins'];
+    $byId = [];
+    foreach ($registry['models'] as $m) $byId[$m['id']] = $m;
+    $rows = [];
+    foreach ($eloMap as $id => $r) {
+        if (!isset($byId[$id]) || $byId[$id]['status'] !== 'active' || $byId[$id]['removedAt'] != 0) continue;
+        $rows[] = ['modelId' => $id, 'providerId' => $byId[$id]['providerId'], 'elo' => $r, 'wins' => isset($winsMap[$id]) ? $winsMap[$id] : 0];
+    }
+    usort($rows, function ($x, $y) {
+        if ($y['elo'] !== $x['elo']) return $y['elo'] - $x['elo'];
+        return strcmp($x['modelId'], $y['modelId']);
+    });
+    return array_slice($rows, 0, $limit);
 }

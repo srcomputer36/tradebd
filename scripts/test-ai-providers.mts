@@ -12,7 +12,9 @@ import {
   filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
   circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY,
   setProviderKey, removeProviderKey, getKeys, keySource,
-  type Provider, type ModelEntry, type RegistryStore, type UsageStore, type SettingsStore, type Transport,
+  eloExpected, eloUpdate, applyVote, voteBoost, pickBattlePair, leaderboard, loadVotes, saveVotes,
+  ELO_START, ELO_K,
+  type Provider, type ModelEntry, type RegistryStore, type UsageStore, type SettingsStore, type Transport, type VoteStore,
 } from '../server-ai-providers';
 
 let pass = 0, fail = 0;
@@ -161,6 +163,85 @@ ck('second opinion: different direction -> disagree', r2.ok && r2.secondOpinion?
 // no active model -> clear Bengali notice
 r2 = await runAI({ task: 'analysis', messages: msgs, registry: { version: 1, updatedAt: 0, models: [] }, providers: [provA], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockFailover, now: nowFixed });
 ck('no model -> Bengali notice', !r2.ok && /কোনো সক্রিয় ফ্রি AI মডেল নেই/.test(r2.error || ''), JSON.stringify(r2.error));
+
+// preferModelId: chosen model tried first even if lower-ranked
+const mockTag: Transport = async (url) => ({ ok: true, status: 200, json: { choices: [{ message: { content: url.includes('a.example') ? 'FROM_A' : 'FROM_B' } }] }, text: '' });
+r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockTag, now: nowFixed, preferModelId: 'provB::m2' });
+ck('preferModelId picks chosen model first', r2.ok && r2.providerId === 'provB' && r2.text === 'FROM_B', JSON.stringify({ p: r2.providerId, t: r2.text }));
+// preferModelId failover: chosen fails -> falls back to other
+const mockPreferFail: Transport = async (url) => url.includes('b.example') ? { ok: false, status: 500, json: null, text: 'err' } : { ok: true, status: 200, json: { choices: [{ message: { content: 'FROM_A' } }] }, text: '' };
+r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockPreferFail, now: nowFixed, preferModelId: 'provB::m2' });
+ck('preferModelId failover when chosen fails', r2.ok && r2.providerId === 'provA', JSON.stringify({ p: r2.providerId }));
+// onlyModelId: battle side — no failover, chosen fails -> error (not other model)
+r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockPreferFail, now: nowFixed, onlyModelId: 'provB::m2' });
+ck('onlyModelId no failover (battle integrity)', !r2.ok && r2.tried.every(t => t.providerId === 'provB' && t.modelId === 'm2'), JSON.stringify(r2.tried));
+r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockTag, now: nowFixed, onlyModelId: 'provA::m1' });
+ck('onlyModelId runs exactly the chosen model', r2.ok && r2.providerId === 'provA' && r2.text === 'FROM_A', JSON.stringify({ p: r2.providerId }));
+// onlyModelId unknown -> no model notice
+r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockTag, now: nowFixed, onlyModelId: 'nope::x' });
+ck('onlyModelId unknown -> no active model', !r2.ok && /কোনো সক্রিয় ফ্রি AI মডেল নেই/.test(r2.error || ''));
+
+/* ---------------- Arena: Elo / ভোট / ব্যাটল-পেয়ার / leaderboard প্যারিটি ---------------- */
+console.log('--- arena pure-function parity (Node ↔ PHP) ---');
+ck('ELO_START=1000, K=24', ELO_START === 1000 && ELO_K === 24);
+for (const [ra, rb] of [[1000, 1000], [1200, 1000], [900, 1100], [1000, 1400]]) {
+  const n = eloExpected(ra, rb); const ph = await phpFn('tb_ai_elo_expected', [ra, rb]);
+  ck('eloExpected parity ' + ra + '/' + rb, Math.abs(n - ph) < 1e-9, JSON.stringify({ n, ph }));
+}
+for (const [ra, rb, sc] of [[1000, 1000, 1], [1000, 1000, 0], [1000, 1000, 0.5], [1200, 1000, 0], [950, 1050, 1]]) {
+  const n = eloUpdate(ra, rb, sc); const ph = await phpFn('tb_ai_elo_update', [ra, rb, sc]);
+  ck('eloUpdate parity ' + ra + '/' + rb + '/' + sc, eq(n, ph), JSON.stringify({ n, ph }));
+}
+ck('eloUpdate winner gains, loser drops', eloUpdate(1000, 1000, 1)[0] > 1000 && eloUpdate(1000, 1000, 1)[1] < 1000);
+ck('eloUpdate tie at equal ratings = no change', eq(eloUpdate(1000, 1000, 0.5), [1000, 1000]));
+ck('eloUpdate conserves total (equal start)', eloUpdate(1000, 1000, 1)[0] + eloUpdate(1000, 1000, 1)[1] === 2000);
+
+const emptyVotes: VoteStore = { version: 1, elo: {}, wins: {}, votes: 0, history: [] };
+for (const winner of ['a', 'b', 'tie'] as const) {
+  const n = applyVote(emptyVotes, 'provA::m1', 'provB::m2', winner, nowFixed);
+  const ph = await phpFn('tb_ai_apply_vote', [emptyVotes, 'provA::m1', 'provB::m2', winner, nowFixed]);
+  ck('applyVote parity winner=' + winner, eq(n, ph), JSON.stringify({ n: n.elo, ph: ph.elo }));
+}
+const v1 = applyVote(emptyVotes, 'provA::m1', 'provB::m2', 'a', nowFixed);
+ck('applyVote increments votes + wins', v1.votes === 1 && v1.wins['provA::m1'] === 1 && !v1.wins['provB::m2']);
+ck('applyVote records history', v1.history.length === 1 && v1.history[0].winner === 'a');
+ck('applyVote does not mutate input', emptyVotes.votes === 0 && Object.keys(emptyVotes.elo).length === 0);
+const v2 = applyVote(v1, 'provA::m1', 'provB::m2', 'a', nowFixed + 1);
+ck('applyVote winner elo rises with wins', v2.elo['provA::m1'] > v1.elo['provA::m1']);
+
+for (const [elo, id] of [[{}, 'x'], [{ x: 1000 }, 'x'], [{ x: 1200 }, 'x'], [{ x: 800 }, 'x'], [{ x: 2000 }, 'x'], [{ x: 100 }, 'x']] as Array<[Record<string, number>, string]>) {
+  const n = voteBoost(elo, id); const ph = await phpFn('tb_ai_vote_boost', [elo, id]);
+  ck('voteBoost parity ' + JSON.stringify(elo), n === ph, JSON.stringify({ n, ph }));
+}
+ck('voteBoost clamps to ±2', voteBoost({ x: 5000 }, 'x') === 2 && voteBoost({ x: 0 }, 'x') === -2);
+ck('voteBoost unknown model = 0', voteBoost({}, 'nope') === 0);
+
+// rankModels with elo boost parity
+const eloBoost = { 'groq::small-fast': 1300 };
+const nRankElo = rankModels('analysis', reg, provs, emptyUsage, nowFixed, keyMap, [], eloBoost).map(x => x.model.id);
+const pRankElo = (await phpFn('tb_ai_rank', ['analysis', reg, provs, emptyUsage, nowFixed, keyMap, [], eloBoost])).map((x: any) => x.model.id);
+ck('rankModels elo-boost parity', eq(nRankElo, pRankElo), JSON.stringify({ nRankElo, pRankElo }));
+
+// pickBattlePair parity (different providers)
+const rankedForBattle = rankModels('analysis', reg2, [provA, provB], emptyUsage, nowFixed, { provA: true, provB: true }, []);
+for (const [pa, pb] of [['', ''], ['provA::m1', 'provB::m2'], ['provB::m2', ''], ['nonexistent', '']] as Array<[string, string]>) {
+  const n = pickBattlePair(rankedForBattle, pa || undefined, pb || undefined).map(x => x.model.id);
+  const ph = (await phpFn('tb_ai_pick_battle_pair', [rankedForBattle, pa, pb])).map((x: any) => x.model.id);
+  ck('pickBattlePair parity ' + pa + '/' + pb, eq(n, ph), JSON.stringify({ n, ph }));
+}
+const bp = pickBattlePair(rankedForBattle);
+ck('pickBattlePair picks 2 different providers', bp.length === 2 && bp[0].provider.id !== bp[1].provider.id);
+ck('pickBattlePair empty ranked -> []', pickBattlePair([]).length === 0);
+const singleProv = rankModels('analysis', regK, [provK], emptyUsage, nowFixed, { provK: true }, []);
+ck('pickBattlePair single provider -> 1 side', pickBattlePair(singleProv).length === 1);
+
+// leaderboard parity
+const lbStore = applyVote(applyVote(emptyVotes, 'provA::m1', 'provB::m2', 'a', nowFixed), 'provA::m1', 'provB::m2', 'a', nowFixed + 1);
+const nLb = leaderboard(lbStore, reg2);
+const pLb = await phpFn('tb_ai_leaderboard', [lbStore, reg2, 20]);
+ck('leaderboard parity', eq(nLb, pLb), JSON.stringify({ nLb, pLb }));
+ck('leaderboard sorts by elo desc', nLb[0].modelId === 'provA::m1' && nLb[0].elo >= nLb[1].elo);
+ck('leaderboard excludes inactive/removed', leaderboard(lbStore, { version: 1, updatedAt: 0, models: [{ ...reg2.models[0], status: 'inactive' }, reg2.models[1]] }).every(r => r.modelId !== 'provA::m1'));
 
 /* ---------------- auto-setup on key save (runDiscovery scoped) ---------------- */
 console.log('--- auto-setup (runDiscovery scoped + probeLimit) ---');
@@ -313,6 +394,74 @@ rr = await req('/api/analysis/bot/ai/keys', { method: 'POST', body: { providerId
 ck('set key gated 401', rr.status === 401);
 rr = await req('/api/analysis/bot/ai/keys/remove', { method: 'POST', token: tok, csrf, body: { providerId: 'openrouter' } });
 ck('remove key -> no key (no env)', rr.status === 200 && rr.json.keyPresent === false, JSON.stringify(rr.json));
+
+/* ---------------- Arena PHP routes: battle / vote / leaderboard ---------------- */
+console.log('--- arena PHP routes (admin-gated) ---');
+// seed two active free models from different providers for vote/leaderboard
+php.writeFile('/www/forex-bot-models.json', JSON.stringify({ version: 1, updatedAt: 0, models: [mk('va', 'openrouter', ['big'], 100), mk('vb', 'groq', ['fast'], 100)] }));
+php.writeFile('/www/forex-bot-ai-votes.json', JSON.stringify({ version: 1, elo: {}, wins: {}, votes: 0, history: [] }));
+rr = await req('/api/analysis/bot/ai/battle', { method: 'POST', body: { question: 'x' } });
+ck('battle gated 401', rr.status === 401 && rr.json?.code === 'AUTH_REQUIRED');
+rr = await req('/api/analysis/bot/ai/battle', { method: 'POST', token: tok, body: { question: 'x' } });
+ck('battle without CSRF 403', rr.status === 403 && rr.json?.code === 'CSRF_INVALID');
+rr = await req('/api/analysis/bot/ai/battle', { method: 'POST', token: tok, csrf, body: { question: '' } });
+ck('battle empty question 400', rr.status === 400);
+rr = await req('/api/analysis/bot/ai/battle', { method: 'POST', token: tok, csrf, body: { question: 'EUR/USD?' } });
+ck('battle <2 keyed models -> Bengali notice + disclaimer', rr.status === 200 && rr.json.status === 'error' && /কমপক্ষে ২টি/.test(rr.json.error || '') && rr.json.disclaimer === 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।', JSON.stringify(rr.json).slice(0, 160));
+// vote validation
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', body: { a: 'openrouter::va', b: 'groq::vb', winner: 'a' } });
+ck('vote gated 401', rr.status === 401);
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, body: { a: 'openrouter::va', b: 'groq::vb', winner: 'a' } });
+ck('vote without CSRF 403', rr.status === 403);
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'openrouter::va', b: 'openrouter::va', winner: 'a' } });
+ck('vote same model 400', rr.status === 400);
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'openrouter::va', b: 'groq::vb', winner: 'z' } });
+ck('vote bad winner 400', rr.status === 400);
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'nope::x', b: 'groq::vb', winner: 'a' } });
+ck('vote unknown model 400', rr.status === 400);
+// vote success -> elo updates + leaderboard
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'openrouter::va', b: 'groq::vb', winner: 'a' } });
+ck('vote success increments + returns leaderboard', rr.status === 200 && rr.json.votes === 1 && Array.isArray(rr.json.leaderboard) && rr.json.leaderboard[0].modelId === 'openrouter::va', JSON.stringify(rr.json).slice(0, 200));
+ck('vote winner elo > loser elo', rr.json.leaderboard[0].elo > rr.json.leaderboard[1].elo);
+ck('vote response carries disclaimer', rr.json.disclaimer === 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।');
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'openrouter::va', b: 'groq::vb', winner: 'tie' } });
+ck('vote tie keeps both, votes=2', rr.status === 200 && rr.json.votes === 2);
+// leaderboard route
+rr = await req('/api/analysis/bot/ai/leaderboard');
+ck('leaderboard gated 401', rr.status === 401);
+rr = await req('/api/analysis/bot/ai/leaderboard', { token: tok });
+ck('leaderboard returns rows + providerName + totalVotes', rr.status === 200 && rr.json.totalVotes === 2 && rr.json.leaderboard.length === 2 && !!rr.json.leaderboard[0].providerName, JSON.stringify(rr.json).slice(0, 200));
+ck('leaderboard sorted by elo desc', rr.json.leaderboard[0].elo >= rr.json.leaderboard[1].elo);
+// chat accepts modelId (no key -> still structured error, never crashes)
+rr = await req('/api/analysis/bot/chat', { method: 'POST', token: tok, csrf, body: { question: 'EUR/USD?', modelId: 'openrouter::va' } });
+ck('chat with modelId no-key -> structured error + disclaimer', rr.status === 200 && rr.json.status === 'error' && !!rr.json.disclaimer, JSON.stringify(rr.json).slice(0, 120));
+
+/* ---------------- Arena PHP battle orchestration (mock HTTP, engine-level) ---------------- */
+console.log('--- arena PHP battle orchestration (mock transport) ---');
+const rtB = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 3 } });
+const phpB = new PHP(rtB); phpB.mkdir('/www');
+for (const f of ['analysis-engine.php', 'ai-providers-engine.php']) phpB.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
+const battleCtx = {
+  settings: { version: 1, secondOpinion: true, dailyDiscovery: false, overrides: {}, extraProviders: [], approvedModels: {}, disabledModels: [], changeLog: [], lastDiscoveryAt: 0, lastSuccess: {} },
+  registry: { version: 1, updatedAt: 0, models: [mk('m1', 'provA', ['reasoning', 'big'], 100), mk('m2', 'provB', ['big'], 100)] },
+  usage: { version: 1, providers: {}, models: {} },
+  providers: [{ ...orProvider, id: 'provA', baseUrl: 'https://a.example/v1', priority: 1 }, { ...orProvider, id: 'provB', baseUrl: 'https://b.example/v1', priority: 2 }],
+  keyMap: { provA: ['kA'], provB: ['kB'] }, accountMap: { provA: '', provB: '' }, discoveredFree: { provA: ['m1'], provB: ['m2'] },
+};
+const battleCode = `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);
+  if(!function_exists('tb_ai_http')){ function tb_ai_http($u,$m,$h,$b){ $ans = strpos($u,'a.example')!==false ? 'FROM_A' : 'FROM_B'; return ['ok'=>true,'status'=>200,'json'=>['choices'=>[['message'=>['content'=>$ans]]]],'text'=>'']; } }
+  require_once '/www/analysis-engine.php'; require_once '/www/ai-providers-engine.php';
+  $ctx=json_decode('${JSON.stringify(battleCtx).replace(/'/g, "\\'")}',true);
+  $keyBool=[]; foreach($ctx['providers'] as $p) $keyBool[$p['id']]=count($ctx['keyMap'][$p['id']])>0;
+  $ranked=tb_ai_rank('analysis',$ctx['registry'],$ctx['providers'],$ctx['usage'],tb_now_ms(),$keyBool,$ctx['settings']['disabledModels'],[]);
+  $pair=tb_ai_pick_battle_pair($ranked,'','');
+  $sides=[];
+  foreach($pair as $pick){ $sc=$ctx; $sc['settings']['secondOpinion']=false; $sc['onlyModelId']=$pick['model']['id']; $r=tb_ai_run('analysis',[['role'=>'user','content'=>'hi']],$sc); $sides[]=['providerId'=>$pick['provider']['id'],'modelId'=>$pick['model']['id'],'ok'=>$r['ok'],'answer'=>$r['ok']?$r['text']:'']; }
+  echo json_encode(['sides'=>$sides,'pairCount'=>count($pair)],JSON_UNESCAPED_UNICODE);`;
+const bRes = JSON.parse((await phpB.run({ code: battleCode })).text);
+ck('PHP battle picks 2 different providers', bRes.pairCount === 2 && bRes.sides[0].providerId !== bRes.sides[1].providerId, JSON.stringify(bRes));
+ck('PHP battle side A answers FROM_A (onlyModelId, no cross-failover)', bRes.sides[0].ok && bRes.sides[0].answer === 'FROM_A', JSON.stringify(bRes.sides[0]));
+ck('PHP battle side B answers FROM_B', bRes.sides[1].ok && bRes.sides[1].answer === 'FROM_B', JSON.stringify(bRes.sides[1]));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
