@@ -25,6 +25,11 @@ completion = client.chat.completions.create(
 - key কখনো ব্রাউজারে ফেরত না; গোপনীয়তা ফিল্টার; ডিসক্লেইমার।
 - মডেলটি ভিশন-ল্যাঙ্গুয়েজ হলেও এখানে টেক্সট বিশ্লেষণে ব্যবহার হয়।
 
+## সক্রিয়করণ ফিক্স (key দেওয়ার পর মডেল নিষ্ক্রিয় থাকার সমস্যা)
+- সমস্যা: Node-র key-route ও provider-test দ্রুত probe-তে সব মডেলকে ১২s cap করত → Nemotron-এর মতো ধীর reasoning মডেল probe-তে ফেল করে নিষ্ক্রিয় থেকে যেত। PHP আগে থেকেই মডেলের নিজস্ব timeout (১২০s) ব্যবহার করত — parity gap।
+- ফিক্স: `autoSetupProbeTimeoutMs(modelTimeoutMs)` helper — সাধারণত ১২s, কিন্তু মডেলের `timeoutMs` বড় হলে সেটাই (Nemotron ১২০s)। দুটো quick-জায়গায় ব্যবহৃত। PHP-র সাথে প্যারিটি।
+- মডেল সক্রিয় করার পথ: key যোগ (auto-setup) অথবা "সব পরীক্ষা করুন" / "এখনই খুঁজুন"; নিষ্ক্রিয় মডেল চালু করলে testing→probe→active।
+
 ## টেস্ট
 - modelParams body-মার্জ Node↔PHP প্যারিটি (মক ট্রান্সপোর্ট)।
 - timeout পাসথ্রু; discovery মডেল+ট্যাগ; isFreeModel অনুমোদিত।

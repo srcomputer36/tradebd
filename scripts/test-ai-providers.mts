@@ -10,7 +10,7 @@ import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import {
   filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
-  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY, providerStatus, probeModel,
+  circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY, providerStatus, probeModel, autoSetupProbeTimeoutMs,
   setProviderKey, removeProviderKey, getKeys, keySource,
   eloExpected, eloUpdate, applyVote, voteBoost, pickBattlePair, leaderboard, loadVotes, saveVotes,
   ELO_START, ELO_K,
@@ -394,6 +394,12 @@ ck('nemotron discovery parity', eq(nvNode, nvPhpD.result), JSON.stringify({ n: n
 const nemoNode = nvNode.find(m => m.modelId === NEMO);
 ck('nemotron discovered free', !!nemoNode && nemoNode.free === true);
 ck('nemotron tags big + reasoning', !!nemoNode && nemoNode.tags.includes('big') && nemoNode.tags.includes('reasoning'), JSON.stringify(nemoNode?.tags));
+
+// autoSetup quick-probe timeout: honors slow model's own timeout (PHP parity)
+ck('autoSetup timeout honors nemotron 120s', autoSetupProbeTimeoutMs(120000) === 120000);
+ck('autoSetup timeout default quick 12s', autoSetupProbeTimeoutMs(undefined) === 12000);
+ck('autoSetup timeout floors at 12s', autoSetupProbeTimeoutMs(5000) === 12000);
+ck('autoSetup timeout ignores zero/negative', autoSetupProbeTimeoutMs(0) === 12000 && autoSetupProbeTimeoutMs(-5) === 12000);
 
 /* ---------------- admin key store (Node) ---------------- */
 console.log('--- admin key store (Node) ---');

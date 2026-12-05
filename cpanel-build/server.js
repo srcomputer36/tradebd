@@ -1065,6 +1065,9 @@ var fetchTransport = async (url, opts) => {
     clearTimeout(t);
   }
 };
+function autoSetupProbeTimeoutMs(modelTimeoutMs) {
+  return Math.max(12e3, typeof modelTimeoutMs === "number" && modelTimeoutMs > 0 ? modelTimeoutMs : 0);
+}
 async function callAdapter(p, key, modelId, messages, transport, account) {
   if (p.adapter === "openai") {
     const mp = { ...p.modelParams && p.modelParams[modelId] || {} };
@@ -5705,7 +5708,7 @@ function registerForexAiRoutes(app2) {
     if (!key || /\s/.test(key.replace(/,/g, ""))) return res.status(400).json({ status: "error", error: "\u09B8\u09A0\u09BF\u0995 key \u09A6\u09BF\u09A8 (\u0995\u09AE\u09BE \u099B\u09BE\u09DC\u09BE \u09AB\u09BE\u0981\u0995/\u09A8\u09A4\u09C1\u09A8 \u09B2\u09BE\u0987\u09A8 \u09A5\u09BE\u0995\u09AC\u09C7 \u09A8\u09BE)\u0964" });
     if (!setProviderKey(providerId, key)) return res.status(500).json({ status: "error", error: "key \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964" });
     const ctx2 = gatherContext();
-    const quick = (url, o) => fetchTransport(url, { ...o, timeoutMs: 12e3 });
+    const quick = (url, o) => fetchTransport(url, { ...o, timeoutMs: autoSetupProbeTimeoutMs(o.timeoutMs) });
     let autoSetup = { added: 0, active: 0, ok: false };
     try {
       const r = await runDiscovery({ providers: ctx2.providers, settings: ctx2.settings, registry: ctx2.registry, keyMap: ctx2.keyMap, accountMap: ctx2.accountMap, transport: quick, onlyProviderId: providerId, probeLimit: 5 });
@@ -5788,7 +5791,7 @@ function registerForexAiRoutes(app2) {
     const keys = ctx.keyMap[p.id] || [];
     if (!keys.length) return res.json({ status: "success", id: p.id, ok: false, keyPresent: false, modelsFound: 0, active: 0, detailBn: "key \u09A8\u09C7\u0987 \u2014 \u0986\u0997\u09C7 key \u09AF\u09C1\u0995\u09CD\u09A4 \u0995\u09B0\u09C1\u09A8\u0964" });
     try {
-      const quick = (url, o) => fetchTransport(url, { ...o, timeoutMs: 12e3 });
+      const quick = (url, o) => fetchTransport(url, { ...o, timeoutMs: autoSetupProbeTimeoutMs(o.timeoutMs) });
       const r = await runDiscovery({ providers: ctx.providers, settings: ctx.settings, registry: ctx.registry, keyMap: ctx.keyMap, accountMap: ctx.accountMap, transport: quick, onlyProviderId: p.id, probeLimit: 3 });
       saveRegistry(r.registry);
       saveSettings(r.settings);
