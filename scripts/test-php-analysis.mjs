@@ -22,6 +22,8 @@ php.mkdir('/www');
 php.writeFile('/www/api-analysis.php', fs.readFileSync('public/api-analysis.php', 'utf8'));
 php.writeFile('/www/analysis-engine.php', fs.readFileSync('public/analysis-engine.php', 'utf8'));
 php.writeFile('/www/forex-bot-engine.php', fs.readFileSync('public/forex-bot-engine.php', 'utf8'));
+php.writeFile('/www/ai-providers-engine.php', fs.readFileSync('public/ai-providers-engine.php', 'utf8'));
+php.writeFile('/www/providers.json', fs.readFileSync('providers.json', 'utf8'));
 
 const handler = new PHPRequestHandler({
   php,
@@ -1125,7 +1127,7 @@ check('health page never leaks the admin password', !r.text.includes('Tradebd@20
 // Missing engine file -> clear JSON MISSING_FILE error, not an HTML fatal page
 {
   const src = fs.readFileSync('public/api-analysis.php', 'utf8')
-    .replace("foreach (['analysis-engine.php', 'forex-bot-engine.php'] as $tb_req)", "foreach (['ghost-engine.php'] as $tb_req)");
+    .replace("foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php'] as $tb_req)", "foreach (['ghost-engine.php'] as $tb_req)");
   php.writeFile('/www/api-analysis-missing.php', src);
   r = await req('/api-analysis-missing.php?route=/auth/status');
   check('missing engine -> JSON MISSING_FILE (not HTML)', r.status === 500 && !!r.json && r.json.code === 'MISSING_FILE', JSON.stringify(r.json));

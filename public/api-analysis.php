@@ -29,13 +29,14 @@ function tb_json_out($data, $code = 200) {
 if (PHP_VERSION_ID < 70400) {
     tb_json_out(['status' => 'error', 'code' => 'PHP_TOO_OLD', 'error' => 'PHP 7.4+ required (8.1+ recommended). Change it in cPanel -> Select PHP Version.'], 500);
 }
-foreach (['analysis-engine.php', 'forex-bot-engine.php'] as $tb_req) {
+foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php'] as $tb_req) {
     if (!is_file(__DIR__ . '/' . $tb_req)) {
         tb_json_out(['status' => 'error', 'code' => 'MISSING_FILE', 'error' => 'Required file missing: ' . $tb_req . '. Deploy ALL PHP files. cPanel Git: ensure .cpanel.yml copies this file, then Pull + Deploy HEAD. ZIP: extract all files.'], 500);
     }
 }
 require __DIR__ . '/analysis-engine.php';
 require __DIR__ . '/forex-bot-engine.php'; // ফরেক্স বটের নলেজ ফাংশন
+require __DIR__ . '/ai-providers-engine.php'; // ফ্রি AI প্রোভাইডার ফাংশন
 
 // If a PHP fatal error happens anywhere below, return JSON (not an HTML error
 // page) so the frontend can show the real cause instead of "could not reach".
@@ -1297,6 +1298,154 @@ if ($route === '/bot/fetch-article' && $method === 'POST') {
     $r = tb_bot_fetch_article($url);
     if (!$r['ok']) tb_json_out(['status' => 'need-paste', 'message' => 'লিংক থেকে লেখা আনা যায়নি — অনুগ্রহ করে মূল লেখা পেস্ট করুন।']);
     tb_json_out(['status' => 'success', 'text' => $r['text'], 'title' => isset($r['title']) ? $r['title'] : null]);
+}
+
+/* ================================================================== */
+/*  ফ্রি AI প্রোভাইডার + চ্যাট (ধাপ ৩) — সব অ্যাডমিন-গেটেড               */
+/* ================================================================== */
+
+if ($route === '/bot/ai/providers' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $ctx = tb_ai_gather();
+    tb_json_out(['status' => 'success', 'freeOnly' => true, 'freeOnlyLocked' => true, 'providers' => tb_ai_provider_status($ctx['providers'], $ctx['settings'], $ctx['usage'], $ctx['registry'], $ctx['keyMap'], tb_now_ms())]);
+}
+if ($route === '/bot/ai/models' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $ctx = tb_ai_gather();
+    $pname = []; foreach ($ctx['providers'] as $p) $pname[$p['id']] = $p['name'];
+    $models = [];
+    foreach ($ctx['registry']['models'] as $m) { $m['providerName'] = isset($pname[$m['providerId']]) ? $pname[$m['providerId']] : $m['providerId']; $m['disabled'] = in_array($m['id'], $ctx['settings']['disabledModels'], true); $models[] = $m; }
+    tb_json_out(['status' => 'success', 'count' => count($models), 'models' => $models, 'lastDiscoveryAt' => $ctx['settings']['lastDiscoveryAt']]);
+}
+if ($route === '/bot/ai/settings' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $s = tb_ai_load_settings();
+    tb_json_out(['status' => 'success', 'secondOpinion' => $s['secondOpinion'], 'dailyDiscovery' => $s['dailyDiscovery'], 'freeOnly' => true, 'freeOnlyLocked' => true]);
+}
+if ($route === '/bot/ai/settings' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body(); $st = tb_ai_load_settings();
+    if (isset($body['secondOpinion']) && is_bool($body['secondOpinion'])) $st['secondOpinion'] = $body['secondOpinion'];
+    if (isset($body['dailyDiscovery']) && is_bool($body['dailyDiscovery'])) $st['dailyDiscovery'] = $body['dailyDiscovery'];
+    if (!tb_ai_save_settings($st)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'secondOpinion' => $st['secondOpinion'], 'dailyDiscovery' => $st['dailyDiscovery'], 'freeOnly' => true, 'freeOnlyLocked' => true]);
+}
+if ($route === '/bot/ai/discover' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $ctx = tb_ai_gather(); $now = tb_now_ms(); $registry = $ctx['registry']; $settings = $ctx['settings'];
+    $added = 0; $removed = 0; $seen = [];
+    foreach ($ctx['providers'] as $p) {
+        if (!$p['enabled'] || count($ctx['keyMap'][$p['id']]) === 0) continue;
+        try { $found = tb_ai_discover_provider($p, $ctx['keyMap'][$p['id']][0], $ctx['accountMap'][$p['id']]); } catch (Exception $e) { continue; }
+        foreach ($found as $f) {
+            $id = $p['id'] . '::' . $f['modelId']; $seen[$id] = true;
+            $idx = -1; foreach ($registry['models'] as $i => $m) if ($m['id'] === $id) { $idx = $i; break; }
+            if ($idx < 0) {
+                $registry['models'][] = ['id' => $id, 'providerId' => $p['id'], 'modelId' => $f['modelId'], 'name' => $f['name'], 'tags' => $f['tags'], 'status' => 'testing', 'free' => $f['free'], 'lastTestAt' => 0, 'lastTestOk' => null, 'avgMs' => 0, 'failStreak' => 0, 'cooldownUntil' => 0, 'addedAt' => $now, 'removedAt' => 0];
+                $idx = count($registry['models']) - 1; $added++;
+                $settings['changeLog'][] = ['at' => $now, 'kind' => 'added', 'messageBn' => 'নতুন মডেল পাওয়া গেছে: ' . $p['name'] . ' / ' . $f['modelId'] . ' (পরীক্ষাধীন)'];
+            } else {
+                $registry['models'][$idx]['tags'] = $f['tags']; $registry['models'][$idx]['free'] = $f['free']; $registry['models'][$idx]['name'] = $f['name'];
+                if ($registry['models'][$idx]['removedAt'] > 0) { $registry['models'][$idx]['removedAt'] = 0; $registry['models'][$idx]['status'] = 'testing'; }
+            }
+            $probe = tb_ai_probe($p, $f['modelId'], $ctx['keyMap'][$p['id']][0], $ctx['accountMap'][$p['id']]);
+            $registry['models'][$idx]['lastTestAt'] = $now; $registry['models'][$idx]['lastTestOk'] = $probe['ok'];
+            if ($probe['ok']) { $registry['models'][$idx]['avgMs'] = $probe['ms']; if ($registry['models'][$idx]['status'] !== 'cooldown') $registry['models'][$idx]['status'] = 'active'; }
+            elseif ($registry['models'][$idx]['status'] === 'testing') $registry['models'][$idx]['status'] = 'inactive';
+        }
+    }
+    foreach ($registry['models'] as $i => $m) {
+        $p = null; foreach ($ctx['providers'] as $pp) if ($pp['id'] === $m['providerId']) { $p = $pp; break; }
+        if (!$p || !$p['enabled'] || count($ctx['keyMap'][$p['id']]) === 0) continue;
+        if (!isset($seen[$m['id']]) && $m['removedAt'] == 0) { $registry['models'][$i]['removedAt'] = $now; $registry['models'][$i]['status'] = 'inactive'; $removed++; $settings['changeLog'][] = ['at' => $now, 'kind' => 'removed', 'messageBn' => 'মডেল তালিকা থেকে উধাও: ' . $p['name'] . ' / ' . $m['modelId'] . ' (নিষ্ক্রিয়)']; }
+    }
+    $settings['lastDiscoveryAt'] = $now;
+    tb_ai_save_registry($registry); tb_ai_save_settings($settings);
+    tb_json_out(['status' => 'success', 'added' => $added, 'removed' => $removed, 'count' => count($registry['models']), 'lastDiscoveryAt' => $now]);
+}
+if ($route === '/bot/ai/test-all' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $ctx = tb_ai_gather(); $now = tb_now_ms(); $results = [];
+    foreach ($ctx['registry']['models'] as $i => $m) {
+        if ($m['removedAt'] > 0) continue;
+        $p = null; foreach ($ctx['providers'] as $pp) if ($pp['id'] === $m['providerId']) { $p = $pp; break; }
+        if (!$p || !$p['enabled'] || count($ctx['keyMap'][$p['id']]) === 0) continue;
+        $probe = tb_ai_probe($p, $m['modelId'], $ctx['keyMap'][$p['id']][0], $ctx['accountMap'][$p['id']]);
+        $ctx['registry']['models'][$i]['lastTestAt'] = $now; $ctx['registry']['models'][$i]['lastTestOk'] = $probe['ok'];
+        if ($probe['ok']) { $ctx['registry']['models'][$i]['avgMs'] = $probe['ms']; $ctx['registry']['models'][$i]['status'] = 'active'; $ctx['registry']['models'][$i]['failStreak'] = 0; $ctx['registry']['models'][$i]['cooldownUntil'] = 0; $ctx['settings']['lastSuccess'][$p['id']] = $now; }
+        elseif ($m['status'] === 'testing') $ctx['registry']['models'][$i]['status'] = 'inactive';
+        $results[] = ['id' => $m['id'], 'ok' => $probe['ok'], 'ms' => $probe['ms']];
+    }
+    tb_ai_save_registry($ctx['registry']); tb_ai_save_settings($ctx['settings']);
+    $passed = 0; foreach ($results as $r) if ($r['ok']) $passed++;
+    tb_json_out(['status' => 'success', 'tested' => count($results), 'passed' => $passed, 'results' => $results]);
+}
+if ($route === '/bot/ai/providers' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $id = preg_replace('/[^a-z0-9_-]/', '', strtolower(substr(trim((string) ($body['id'] ?? '')), 0, 40)));
+    $name = substr(trim((string) ($body['name'] ?? '')), 0, 80);
+    $baseUrl = rtrim(substr(trim((string) ($body['baseUrl'] ?? '')), 0, 200), '/');
+    $keyEnv = preg_replace('/[^A-Z0-9_]/', '', strtoupper(substr(trim((string) ($body['keyEnv'] ?? '')), 0, 60)));
+    $adapter = in_array(($body['adapter'] ?? 'openai'), ['openai', 'gemini', 'cloudflare', 'hf'], true) ? $body['adapter'] : 'openai';
+    if ($id === '' || $name === '' || !preg_match('#^https?://#', $baseUrl) || $keyEnv === '') tb_json_out(['status' => 'error', 'error' => 'id, name, https baseUrl ও keyEnv দিন।'], 400);
+    $ctx = tb_ai_gather();
+    foreach ($ctx['providers'] as $p) if ($p['id'] === $id) tb_json_out(['status' => 'error', 'error' => 'এই id আগে থেকেই আছে।'], 409);
+    $approved = [];
+    if (isset($body['approvedFreeModels']) && is_array($body['approvedFreeModels'])) foreach ($body['approvedFreeModels'] as $x) { $x = substr(trim((string) $x), 0, 120); if ($x !== '') $approved[] = $x; }
+    $np = ['id' => $id, 'name' => $name, 'adapter' => $adapter, 'baseUrl' => $baseUrl, 'keyEnv' => $keyEnv, 'modelsEndpoint' => substr(trim((string) ($body['modelsEndpoint'] ?? '/models')), 0, 120) ?: '/models', 'freeRule' => 'declared', 'approvedFreeModels' => $approved, 'limits' => ['perMinute' => 20, 'perDay' => 200], 'priority' => 50, 'enabled' => true, 'billingWarning' => true, 'extraHeaders' => [], 'note_bn' => 'অ্যাডমিন ফর্ম থেকে যোগ করা। শুধু অনুমোদিত ফ্রি মডেল ব্যবহার হবে।'];
+    $st = $ctx['settings']; $st['extraProviders'][] = $np;
+    $st['changeLog'][] = ['at' => tb_now_ms(), 'kind' => 'info', 'messageBn' => 'নতুন প্রোভাইডার যোগ: ' . $name . ' (' . $id . ')'];
+    if (!tb_ai_save_settings($st)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ।'], 500);
+    tb_json_out(['status' => 'success', 'provider' => $np]);
+}
+if (preg_match('#^/bot/ai/providers/([a-z0-9_-]+)/(toggle|priority)$#', $route, $am) && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $ctx = tb_ai_gather(); $pid = $am[1]; $action = $am[2];
+    $p = null; foreach ($ctx['providers'] as $pp) if ($pp['id'] === $pid) { $p = $pp; break; }
+    if (!$p) tb_json_out(['status' => 'error', 'error' => 'প্রোভাইডার নেই।'], 404);
+    $st = $ctx['settings'];
+    if (!isset($st['overrides'][$pid])) $st['overrides'][$pid] = [];
+    if ($action === 'toggle') { $st['overrides'][$pid]['enabled'] = !$p['enabled']; $val = !$p['enabled']; }
+    else { $body = tb_request_body(); $pr = max(1, min(99, (int) round((float) ($body['priority'] ?? $p['priority'])))); $st['overrides'][$pid]['priority'] = $pr; $val = $pr; }
+    if (!tb_ai_save_settings($st)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ।'], 500);
+    tb_json_out(['status' => 'success', 'id' => $pid, $action === 'toggle' ? 'enabled' : 'priority' => $val]);
+}
+if ($route === '/bot/ai/models/toggle' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body(); $id = substr(trim((string) ($body['id'] ?? '')), 0, 200);
+    $ctx = tb_ai_gather(); $idx = -1;
+    foreach ($ctx['registry']['models'] as $i => $m) if ($m['id'] === $id) { $idx = $i; break; }
+    if ($idx < 0) tb_json_out(['status' => 'error', 'error' => 'মডেল নেই।'], 404);
+    $st = $ctx['settings']; $enable = !isset($body['enabled']) || $body['enabled'] !== false;
+    if (!$enable) { if (!in_array($id, $st['disabledModels'], true)) $st['disabledModels'][] = $id; }
+    else {
+        $st['disabledModels'] = array_values(array_filter($st['disabledModels'], function ($x) use ($id) { return $x !== $id; }));
+        if ($ctx['registry']['models'][$idx]['status'] === 'inactive' && $ctx['registry']['models'][$idx]['removedAt'] == 0) $ctx['registry']['models'][$idx]['status'] = 'testing';
+        if ($ctx['registry']['models'][$idx]['status'] === 'cooldown') { $ctx['registry']['models'][$idx]['cooldownUntil'] = 0; $ctx['registry']['models'][$idx]['failStreak'] = 0; $ctx['registry']['models'][$idx]['status'] = 'active'; }
+    }
+    tb_ai_save_settings($st); tb_ai_save_registry($ctx['registry']);
+    tb_json_out(['status' => 'success', 'id' => $id, 'enabled' => $enable, 'modelStatus' => $ctx['registry']['models'][$idx]['status']]);
+}
+if ($route === '/bot/ai/history' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $s = tb_ai_load_settings();
+    tb_json_out(['status' => 'success', 'changeLog' => array_slice(array_reverse($s['changeLog']), 0, 100)]);
+}
+if ($route === '/bot/chat' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $question = substr(trim((string) ($body['question'] ?? '')), 0, 2000);
+    $pair = substr(trim((string) ($body['pair'] ?? '')), 0, 40);
+    $tf = substr(trim((string) ($body['tf'] ?? '')), 0, 10);
+    if ($question === '') tb_json_out(['status' => 'error', 'error' => 'প্রশ্ন লিখুন।'], 400);
+    $ctx = tb_ai_gather();
+    $knowledge = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    $messages = tb_ai_build_chat($knowledge, $question, $pair, $tf);
+    $result = tb_ai_run('analysis', $messages, $ctx);
+    if (!$result['ok']) tb_json_out(['status' => 'error', 'error' => $result['error'], 'tried' => $result['tried'], 'disclaimer' => TB_BOT_DISCLAIMER]);
+    $st = tb_ai_load_settings(); $st['lastSuccess'][$result['providerId']] = tb_now_ms(); tb_ai_save_settings($st);
+    tb_json_out(['status' => 'success', 'answer' => $result['text'], 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'disclaimer' => TB_BOT_DISCLAIMER]);
 }
 
 tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);

@@ -17,6 +17,9 @@ forex-bot-knowledge.json
 forex-bot-journal.json
 forex-bot-settings.json
 forex-bot-chat.json
+forex-bot-models.json
+forex-bot-ai-usage.json
+forex-bot-ai-settings.json
 
 # downloadable deploy package (regenerable)
 tradebd-cpanel-upload.zip
