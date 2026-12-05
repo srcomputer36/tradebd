@@ -276,6 +276,70 @@ export interface QualityInfo {
   reasonsBn: string[];
 }
 
+/** User-configurable discipline settings (§4 limits, §8 gold, timezone). */
+export interface SpecSettings {
+  riskPct: number;
+  maxTradesPerDay: number;
+  maxTradesPerWeek: number;
+  goldModuleEnabled: boolean;
+  strategyTz: 'broker' | 'utc';
+}
+export const DEFAULT_SPEC_SETTINGS: SpecSettings = { riskPct: 1, maxTradesPerDay: 3, maxTradesPerWeek: 10, goldModuleEnabled: false, strategyTz: 'broker' };
+
+export type SourceVerdict = 'OK' | 'MISMATCH' | 'INCOMPLETE' | 'YAHOO_TF_BLOCK';
+export interface SourceStatus {
+  sources: { name: string; priority: number; fetchedAt: number; lastCandleAt: number; bars: number }[];
+  chosen: string | null;
+  mismatch: boolean;
+  mismatchDetail: string | null;
+  yahooOnlyLowTf: boolean;
+  incomplete: boolean;
+  incompleteDetail: string | null;
+  verdict: SourceVerdict;
+  messagesBn: string[];
+  messagesEn: string[];
+}
+export interface StrategyMatch {
+  id: string; nameEn: string; nameBn: string;
+  direction: 'BUY' | 'SELL' | 'NEUTRAL';
+  status: 'MATCH' | 'PARTIAL' | 'NO';
+  matched: string[]; unmatched: string[];
+}
+export interface GoldModuleInfo {
+  enabled: boolean; active: boolean; bias4h: string | null;
+  sessionHigh: number | null; sessionLow: number | null;
+  entryWindowBn: string; executionBn: string; stopRuleBn: string; targetBn: string;
+  skipReasonBn: string | null; unverifiedClaimBn: string;
+}
+export interface SpecRisk {
+  riskPct: number; expectancyFormula: string; expectancyR: number | null;
+  positionSizingBn: string;
+  drawdownRecovery: { lossPct: number; recoverPct: number }[];
+  maxTradesPerDay: number; maxTradesPerWeek: number;
+  tradesToday: number; tradesThisWeek: number; lossStreak: number;
+  correlatedGroup: string | null; warningsBn: string[];
+}
+export interface SpecSession {
+  nameBn: string; utcNoteBn: string; liquidity: string; overlap: boolean; newsAvoidBn: string | null;
+}
+export interface SpecReport {
+  source: SourceStatus;
+  marketBias: { timeframe: string; trend: string; regime: string; htfTrend: string | null; summaryBn: string };
+  strategies: StrategyMatch[];
+  tradePlan: {
+    signal: 'BUY' | 'SELL' | 'NEUTRAL';
+    entryLow: number | null; entryHigh: number | null; stopLoss: number | null;
+    takeProfit1: number | null; takeProfit2: number | null;
+    riskReward: number | null; rrAfterCost: number | null;
+  } | null;
+  risk: SpecRisk;
+  session: SpecSession;
+  gold: GoldModuleInfo | null;
+  verdict: 'TRADE' | 'NO_TRADE';
+  verdictBn: string;
+  disclaimer: string;
+}
+
 export interface FullAnalysis {
   id: string;
   at: number;
@@ -286,6 +350,8 @@ export interface FullAnalysis {
   engine: 'gemini' | 'rules' | 'ai';
   aiPanel?: AiPanel;
   quality?: QualityInfo;
+  source?: SourceStatus;
+  spec?: SpecReport;
   snapshot: IndicatorSnapshot;
   suggestion: TradeSuggestion;
   candles: Candle[];

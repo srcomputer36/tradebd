@@ -2403,7 +2403,15 @@ function aiConsensusApply(votes, fallback, okCount) {
 }
 function buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback) {
   const p = asset.precision;
-  return `You are a disciplined, conservative technical analyst on the Tradebd educational platform. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL) on this setup. Prefer NEUTRAL when the data is mixed or risky. Do not hype.
+  return `You are a disciplined forex trading analysis assistant on the Tradebd educational platform. Your job is to cross-check price data and give rule-based analysis and trade ideas. You NEVER promise profit. Independently assess whether a trader should BUY, SELL, or wait (NEUTRAL). Prefer NEUTRAL when data is mixed, stale, mismatched across sources, or risky. Do not hype.
+
+Discipline rules you must honor:
+- Risk: judge Expectancy E = (P\xD7W) \u2212 ((1\u2212P)\xD7L) \u2212 C, not win-rate alone. Max 1\u20132% account risk per trade. Position size = risk amount \xF7 (stop-loss pips \xD7 pip value), never fixed size. A stop-loss is mandatory; never widen it. After losing streaks do NOT increase size (avoid gambler's fallacy / revenge trading). Avoid extra positions on correlated pairs (e.g. EUR/USD + GBP/USD). Discourage excessive leverage. Respect daily/weekly trade limits.
+- Sessions (UTC): London\u2194New York overlap (12\u201316 UTC) has the most liquidity; Tokyo is thin/ranging. Avoid trading around high-impact news (rates, CPI, jobs) due to slippage/wide spreads.
+- Strategies: trend (HH/HL), range, retracement, Fibonacci 0.618, RSI divergence, overnight range breakout, 50-pips-a-day, one-hour breakout, SMC/ICT (1h bias \u2192 15m zone \u2192 5m sweep/shift). Only suggest a setup whose rules actually match the data; otherwise say "no trade now".
+- Data integrity: if sources disagree on close prices or candles are missing, say "\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC". Never invent numbers absent from the data.
+- Gold (XAU/USD) only when explicitly requested; the speaker's 70\u201380% success claim is UNVERIFIED \u2014 never state it as fact.
+- Never say "guaranteed profit" or "100% signal". Never suggest a trade without a stop-loss. This is educational, not financial advice; test on a demo account first.
 
 Asset: ${asset.symbol} (${asset.category})
 Timeframe: ${TIMEFRAMES[tfKey].label}
@@ -2700,6 +2708,424 @@ function toOpportunity(an, chance) {
     reasonEn: s.reasonEn,
     dataSource: an.dataSource
   };
+}
+var SPEC_DISCLAIMER_BN = "\u098F\u099F\u09BF \u0986\u09B0\u09CD\u09A5\u09BF\u0995 \u09AA\u09B0\u09BE\u09AE\u09B0\u09CD\u09B6 \u09A8\u09AF\u09BC; \u0986\u0997\u09C7 \u09A1\u09C7\u09AE\u09CB \u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964";
+var DEFAULT_SPEC_SETTINGS = { riskPct: 1, maxTradesPerDay: 3, maxTradesPerWeek: 10, goldModuleEnabled: false, strategyTz: "broker" };
+function normalizeSpecSettings(raw) {
+  const d = DEFAULT_SPEC_SETTINGS;
+  if (!raw || typeof raw !== "object") return { ...d };
+  const num = (v, lo, hi, def) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  };
+  return {
+    riskPct: num(raw.riskPct, 0.1, 2, d.riskPct),
+    maxTradesPerDay: Math.round(num(raw.maxTradesPerDay, 1, 20, d.maxTradesPerDay)),
+    maxTradesPerWeek: Math.round(num(raw.maxTradesPerWeek, 1, 100, d.maxTradesPerWeek)),
+    goldModuleEnabled: raw.goldModuleEnabled === true || raw.goldModuleEnabled === "1",
+    strategyTz: raw.strategyTz === "utc" ? "utc" : "broker"
+  };
+}
+function specSettingsSig(s) {
+  return `${s.riskPct}|${s.maxTradesPerDay}|${s.maxTradesPerWeek}|${s.goldModuleEnabled ? 1 : 0}|${s.strategyTz}`;
+}
+function sourcePriority(name) {
+  const n = String(name || "").toLowerCase();
+  if (n === "broker" || n === "oanda") return 0;
+  if (n === "twelvedata" || n === "alphavantage" || n === "binance") return 1;
+  if (n === "yahoo") return 2;
+  if (n === "simulated" || n === "live-unreachable") return 9;
+  return 5;
+}
+var SPEC_LOW_TFS = ["5m", "15m"];
+var SOURCE_CLOSE_TOLERANCE = 1e-3;
+var SOURCE_MISSING_RATIO = 0.2;
+function crossCheckSources(feeds, tfKey, now, dq) {
+  const list = (feeds || []).filter((f) => f && Array.isArray(f.candles));
+  const sources = list.map((f) => {
+    const cs = sanitizeCandles(f.candles);
+    return { name: String(f.source || "unknown"), priority: sourcePriority(f.source), fetchedAt: Number(f.fetchedAt) || 0, lastCandleAt: cs.length ? cs[cs.length - 1].time : 0, bars: cs.length, _cs: cs };
+  });
+  const real = sources.filter((s) => s.priority < 9 && s.bars > 0);
+  const messagesBn = [];
+  const messagesEn = [];
+  let chosen = null;
+  if (real.length) {
+    const sorted = [...real].sort((a, b) => {
+      if (SPEC_LOW_TFS.includes(tfKey)) {
+        return b.lastCandleAt - a.lastCandleAt || b.fetchedAt - a.fetchedAt || a.priority - b.priority;
+      }
+      return a.priority - b.priority || b.lastCandleAt - a.lastCandleAt || b.fetchedAt - a.fetchedAt;
+    });
+    chosen = sorted[0];
+  } else if (sources.length) {
+    chosen = sources[0];
+  }
+  let mismatch = false;
+  let mismatchDetail = null;
+  if (chosen && real.length > 1) {
+    const recent = chosen._cs.slice(-50);
+    for (const other of real) {
+      if (other === chosen) continue;
+      const byTime = /* @__PURE__ */ new Map();
+      for (const c of other._cs) byTime.set(c.time, c.close);
+      let matched = 0;
+      let worst = 0;
+      for (const c of recent) {
+        const oc = byTime.get(c.time);
+        if (oc == null) continue;
+        matched++;
+        const denom = Math.max(Math.abs(c.close), Math.abs(oc), 1e-12);
+        const rel = Math.abs(c.close - oc) / denom;
+        if (rel > worst) worst = rel;
+      }
+      const missingRatio = recent.length ? (recent.length - matched) / recent.length : 1;
+      if (worst > SOURCE_CLOSE_TOLERANCE) {
+        mismatch = true;
+        mismatchDetail = `\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2: ${chosen.name} \u09AC\u09A8\u09BE\u09AE ${other.name} \u2014 close \u09AA\u09BE\u09B0\u09CD\u09A5\u0995\u09CD\u09AF ${(worst * 100).toFixed(2)}% (> ${(SOURCE_CLOSE_TOLERANCE * 100).toFixed(1)}%)\u0964`;
+        messagesEn.push(`Source mismatch: ${chosen.name} vs ${other.name} \u2014 close divergence ${(worst * 100).toFixed(2)}%.`);
+        break;
+      }
+      if (missingRatio > SOURCE_MISSING_RATIO) {
+        mismatch = true;
+        mismatchDetail = `\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2: ${other.name}-\u098F ${Math.round(missingRatio * 100)}% \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u09AE\u09BF\u09B8\u09BF\u0982 (${chosen.name}-\u098F\u09B0 \u09A4\u09C1\u09B2\u09A8\u09BE\u09AF\u09BC)\u0964`;
+        messagesEn.push(`Source mismatch: ${other.name} missing ${Math.round(missingRatio * 100)}% of candles vs ${chosen.name}.`);
+        break;
+      }
+    }
+  }
+  const yahooOnlyLowTf = SPEC_LOW_TFS.includes(tfKey) && real.length > 0 && real.every((s) => s.priority === 2);
+  if (yahooOnlyLowTf) {
+    messagesBn.push("\u0987\u09AF\u09BC\u09BE\u09B9\u09C1 \u098F\u0995\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B8\u09CB\u09B0\u09CD\u09B8 (\u09AC\u09BF\u09B2\u09AE\u09CD\u09AC\u09BF\u09A4 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7) \u2014 \u09EB/\u09E7\u09EB \u09AE\u09BF\u09A8\u09BF\u099F\u09C7 \u09B8\u09BF\u0997\u09A8\u09CD\u09AF\u09BE\u09B2 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE \u09B9\u099A\u09CD\u099B\u09C7 \u09A8\u09BE; \u09E7\u0998/\u09EA\u0998/\u09A6\u09C8\u09A8\u09BF\u0995 \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09C1\u09A8\u0964");
+    messagesEn.push("Yahoo is the only source (may be delayed) \u2014 no 5m/15m signal; use 1h/4h/1d.");
+  }
+  let incomplete = false;
+  let incompleteDetail = null;
+  if (dq && (dq.freshness === "STALE" || dq.gaps > 6)) {
+    incomplete = true;
+    incompleteDetail = "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC";
+    messagesBn.push(incompleteDetail + (dq.freshness === "STALE" ? ` (\u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 ${dq.ageMinutes} \u09AE\u09BF\u09A8\u09BF\u099F \u09AA\u09C1\u09B0\u09A8\u09CB)` : ` (${dq.gaps}\u099F\u09BF \u0997\u09CD\u09AF\u09BE\u09AA)`) + "\u0964");
+    messagesEn.push("Data incomplete \u2014 no analysis now" + (dq.freshness === "STALE" ? ` (last candle ${dq.ageMinutes}m old)` : ` (${dq.gaps} gaps)`) + ".");
+  }
+  if (mismatch && mismatchDetail) messagesBn.unshift(mismatchDetail);
+  if (!real.length) {
+    messagesBn.push("\u09A1\u09C7\u09AE\u09CB/\u09B8\u09BF\u09AE\u09C1\u09B2\u09C7\u099F\u09C7\u09A1 \u09A1\u09C7\u099F\u09BE \u2014 \u09B2\u09BE\u0987\u09AD \u09AB\u09BF\u09A1 \u09A8\u09C7\u0987\u0964");
+    messagesEn.push("Demo/simulated data \u2014 no live feed.");
+  } else if (chosen) {
+    messagesBn.push(`\u09AC\u09CD\u09AF\u09AC\u09B9\u09C3\u09A4 \u09B8\u09CB\u09B0\u09CD\u09B8: ${chosen.name}${real.length > 1 ? ` (${real.length}\u099F\u09BF \u09B8\u09CB\u09B0\u09CD\u09B8 \u09AE\u09BF\u09B2\u09BF\u09AF\u09BC\u09C7 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7)` : ""}\u0964`);
+    messagesEn.push(`Source used: ${chosen.name}${real.length > 1 ? ` (cross-checked ${real.length} sources)` : ""}.`);
+  }
+  const verdict = mismatch ? "MISMATCH" : incomplete ? "INCOMPLETE" : yahooOnlyLowTf ? "YAHOO_TF_BLOCK" : "OK";
+  return {
+    sources: sources.map((s) => ({ name: s.name, priority: s.priority, fetchedAt: s.fetchedAt, lastCandleAt: s.lastCandleAt, bars: s.bars })),
+    chosen: chosen ? chosen.name : null,
+    mismatch,
+    mismatchDetail,
+    yahooOnlyLowTf,
+    incomplete,
+    incompleteDetail,
+    verdict,
+    messagesBn,
+    messagesEn
+  };
+}
+var SPEC_NEUTRAL_MGMT_EN = "No position. Wait for a clearer setup; re-check after the next auto-scan.";
+var SPEC_NEUTRAL_MGMT_BN = "\u0995\u09CB\u09A8\u09CB \u09AA\u099C\u09BF\u09B6\u09A8 \u09A8\u09AF\u09BC\u0964 \u09AA\u09B0\u09BF\u09B7\u09CD\u0995\u09BE\u09B0 \u09B8\u09C7\u099F\u0986\u09AA\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8; \u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 \u0985\u099F\u09CB-\u09B8\u09CD\u0995\u09CD\u09AF\u09BE\u09A8\u09C7 \u0986\u09AC\u09BE\u09B0 \u09A6\u09C7\u0996\u09C1\u09A8\u0964";
+function applySourceGates(sug, status) {
+  if (status.verdict === "OK" || sug.signal === "NEUTRAL") return { suggestion: sug, blocked: false };
+  const reasonBn = status.messagesBn[0] || "\u09A1\u09C7\u099F\u09BE \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF \u2014 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964";
+  const reasonEn = status.messagesEn[0] || "Data could not be verified \u2014 no trade now.";
+  const out = {
+    ...sug,
+    signal: "NEUTRAL",
+    confidence: "low",
+    entryLow: null,
+    entryHigh: null,
+    stopLoss: null,
+    takeProfit1: null,
+    takeProfit2: null,
+    riskReward: null,
+    rr2: null,
+    reasonEn,
+    reasonBn,
+    plainEn: reasonEn,
+    plainBn: reasonBn,
+    managementEn: SPEC_NEUTRAL_MGMT_EN,
+    managementBn: SPEC_NEUTRAL_MGMT_BN,
+    factors: [{ side: "NEUTRAL", weight: 0, labelEn: reasonEn, labelBn: reasonBn }, ...sug.factors]
+  };
+  return { suggestion: out, blocked: true };
+}
+function strat(id, nameEn, nameBn, direction, matched, unmatched) {
+  const status = direction === "NEUTRAL" ? "NO" : unmatched.length === 0 ? "MATCH" : matched.length > 0 ? "PARTIAL" : "NO";
+  return { id, nameEn, nameBn, direction, status, matched, unmatched };
+}
+function matchStrategies(asset, snap, tfKey, settings, brokerOffsetHours, now) {
+  const out = [];
+  const price = snap.price;
+  const atr = snap.atr ?? 0;
+  const up = snap.trend === "UP";
+  const down = snap.trend === "DOWN";
+  const dir = up ? "BUY" : down ? "SELL" : "NEUTRAL";
+  {
+    const m = [];
+    const u = [];
+    if (up || down) m.push(up ? "\u0986\u09AA\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 (HH/HL)" : "\u09A1\u09BE\u0989\u09A8\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 (LH/LL)");
+    else u.push("\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 \u0985\u09B8\u09CD\u09AA\u09B7\u09CD\u099F");
+    if (snap.ema20 != null && snap.ema50 != null && (up && snap.ema20 > snap.ema50 || down && snap.ema20 < snap.ema50)) m.push("EMA20/50 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09C7\u09B0 \u09A6\u09BF\u0995\u09C7");
+    else u.push("EMA alignment \u09A8\u09C7\u0987");
+    if (snap.adx != null && snap.adx >= 20) m.push(`ADX ${snap.adx.toFixed(0)} \u2265 \u09E8\u09E6`);
+    else u.push("ADX < \u09E8\u09E6 (\u09A6\u09C1\u09B0\u09CD\u09AC\u09B2 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1)");
+    if (snap.rsi != null && (up && snap.rsi >= 50 || down && snap.rsi <= 50)) m.push("RSI \u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09C7\u09B0 \u09A6\u09BF\u0995\u09C7");
+    else u.push("RSI \u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4");
+    out.push(strat("trend", "Trend trading", "\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u099F\u09CD\u09B0\u09C7\u09A1\u09BF\u0982", dir, m, u));
+  }
+  {
+    const m = [];
+    const u = [];
+    const ranging = snap.regime === "RANGING";
+    if (ranging) m.push("\u09B0\u09C7\u099E\u09CD\u099C\u09BF\u0982 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F");
+    else u.push("\u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09B0\u09C7\u099E\u09CD\u099C\u09BF\u0982 \u09A8\u09AF\u09BC");
+    const sup = snap.levels.filter((l) => l.type === "SUPPORT").sort((a, b) => b.price - a.price)[0];
+    const res = snap.levels.filter((l) => l.type === "RESISTANCE").sort((a, b) => a.price - b.price)[0];
+    let d = "NEUTRAL";
+    const near = atr > 0 ? atr * 0.6 : price * 2e-3;
+    if (ranging && sup && Math.abs(price - sup.price) <= near) {
+      d = "BUY";
+      m.push("\u09A6\u09BE\u09AE \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F\u09C7\u09B0 \u0995\u09BE\u099B\u09C7");
+    } else if (ranging && res && Math.abs(price - res.price) <= near) {
+      d = "SELL";
+      m.push("\u09A6\u09BE\u09AE \u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8\u09C7\u09B0 \u0995\u09BE\u099B\u09C7");
+    } else u.push("\u09A6\u09BE\u09AE \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F/\u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8\u09C7\u09B0 \u0995\u09BE\u099B\u09C7 \u09A8\u09AF\u09BC");
+    out.push(strat("range", "Range trading", "\u09B0\u09C7\u099E\u09CD\u099C \u099F\u09CD\u09B0\u09C7\u09A1\u09BF\u0982", d, m, u));
+  }
+  {
+    const m = [];
+    const u = [];
+    if (up || down) m.push("\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09B8\u0995\u09CD\u09B0\u09BF\u09AF\u09BC");
+    else u.push("\u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 \u09A8\u09C7\u0987");
+    const nearEma = snap.ema20 != null && atr > 0 && Math.abs(price - snap.ema20) <= atr * 0.8;
+    if (nearEma) m.push("\u09A6\u09BE\u09AE EMA20 \u09AA\u09C1\u09B2\u09AC\u09CD\u09AF\u09BE\u0995 \u099C\u09CB\u09A8\u09C7");
+    else u.push("EMA \u09AA\u09C1\u09B2\u09AC\u09CD\u09AF\u09BE\u0995 \u099C\u09CB\u09A8\u09C7 \u09A8\u09AF\u09BC");
+    if (snap.fib) m.push("\u09AB\u09BF\u09AC\u09CB \u09B2\u09C7\u09AD\u09C7\u09B2 \u0989\u09AA\u09B2\u09AC\u09CD\u09A7");
+    else u.push("\u09AB\u09BF\u09AC\u09CB \u09B8\u09C1\u0987\u0982 \u09A8\u09C7\u0987");
+    out.push(strat("retracement", "Retracement", "\u09B0\u09BF\u099F\u09CD\u09B0\u09C7\u09B8\u09AE\u09C7\u09A8\u09CD\u099F", dir, m, u));
+  }
+  {
+    const m = [];
+    const u = [];
+    const lvl = snap.fib?.levels.find((l) => Math.abs(l.ratio - 0.618) < 1e-6);
+    if (snap.fib && lvl) {
+      m.push("\u09AB\u09BF\u09AC\u09CB \u09B8\u09C1\u0987\u0982 \u09B6\u09A8\u09BE\u0995\u09CD\u09A4");
+      const near = atr > 0 ? atr * 0.5 : price * 15e-4;
+      if (Math.abs(price - lvl.price) <= near) m.push("\u09A6\u09BE\u09AE \u09E6.\u09EC\u09E7\u09EE \u09B2\u09C7\u09AD\u09C7\u09B2\u09C7\u09B0 \u0995\u09BE\u099B\u09C7");
+      else u.push("\u09A6\u09BE\u09AE \u09E6.\u09EC\u09E7\u09EE \u09A5\u09C7\u0995\u09C7 \u09A6\u09C2\u09B0\u09C7");
+      const d = snap.fib.direction === "UP" ? "BUY" : "SELL";
+      out.push(strat("fib618", "Fibonacci 0.618", "\u09AB\u09BF\u09AC\u09CB\u09A8\u09BE\u099A\u09CD\u099A\u09BF \u09E6.\u09EC\u09E7\u09EE", d, m, u));
+    } else {
+      u.push("\u09AB\u09BF\u09AC\u09CB \u09B8\u09C1\u0987\u0982 \u09A8\u09C7\u0987");
+      out.push(strat("fib618", "Fibonacci 0.618", "\u09AB\u09BF\u09AC\u09CB\u09A8\u09BE\u099A\u09CD\u099A\u09BF \u09E6.\u09EC\u09E7\u09EE", "NEUTRAL", m, u));
+    }
+  }
+  {
+    const m = [];
+    const u = [];
+    if (snap.divergence) {
+      const d = snap.divergence.type === "BULLISH" ? "BUY" : "SELL";
+      m.push(snap.divergence.type === "BULLISH" ? "\u09AC\u09C1\u09B2\u09BF\u09B6 RSI \u09A1\u09BE\u0987\u09AD\u09BE\u09B0\u099C\u09C7\u09A8\u09CD\u09B8" : "\u09AC\u09BF\u09AF\u09BC\u09BE\u09B0\u09BF\u09B6 RSI \u09A1\u09BE\u0987\u09AD\u09BE\u09B0\u099C\u09C7\u09A8\u09CD\u09B8");
+      if (snap.rsi != null && (snap.rsi >= 70 || snap.rsi <= 30)) m.push("RSI \u09ED\u09E6/\u09E9\u09E6 \u099C\u09CB\u09A8\u09C7");
+      else u.push("RSI \u09ED\u09E6/\u09E9\u09E6 \u099C\u09CB\u09A8\u09C7 \u09A8\u09AF\u09BC");
+      out.push(strat("rsiDivergence", "RSI divergence", "RSI \u09A1\u09BE\u0987\u09AD\u09BE\u09B0\u099C\u09C7\u09A8\u09CD\u09B8", d, m, u));
+    } else {
+      u.push("\u09A1\u09BE\u0987\u09AD\u09BE\u09B0\u099C\u09C7\u09A8\u09CD\u09B8 \u09A8\u09C7\u0987");
+      out.push(strat("rsiDivergence", "RSI divergence", "RSI \u09A1\u09BE\u0987\u09AD\u09BE\u09B0\u099C\u09C7\u09A8\u09CD\u09B8", "NEUTRAL", m, u));
+    }
+  }
+  {
+    const m = [];
+    const u = [];
+    const tokyo = /tokyo|asian/i.test(snap.session.nameEn);
+    if (tokyo) m.push("\u099F\u09CB\u0995\u09BF\u0993 \u09B8\u09C7\u09B6\u09A8 \u09B0\u09C7\u099E\u09CD\u099C");
+    else u.push("\u099F\u09CB\u0995\u09BF\u0993 \u09B8\u09C7\u09B6\u09A8 \u09A8\u09AF\u09BC");
+    if (snap.donchian?.breakout) {
+      m.push(snap.donchian.breakout === "UP" ? "\u09B0\u09C7\u099E\u09CD\u099C\u09C7\u09B0 \u0993\u09AA\u09B0\u09C7 \u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F" : "\u09B0\u09C7\u099E\u09CD\u099C\u09C7\u09B0 \u09A8\u09BF\u099A\u09C7 \u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F");
+    } else u.push("\u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F \u09B9\u09AF\u09BC\u09A8\u09BF");
+    const d = snap.donchian?.breakout === "UP" ? "BUY" : snap.donchian?.breakout === "DOWN" ? "SELL" : "NEUTRAL";
+    out.push(strat("overnightBreakout", "Overnight range breakout", "\u0993\u09AD\u09BE\u09B0\u09A8\u09BE\u0987\u099F \u09B0\u09C7\u099E\u09CD\u099C \u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F", d, m, u));
+  }
+  {
+    const m = [];
+    const u = [];
+    const eligiblePair = asset.id === "eur-usd" || asset.id === "gbp-usd";
+    const off = settings.strategyTz === "utc" ? 0 : brokerOffsetHours;
+    const brokerHour = new Date(now + off * 36e5).getUTCHours();
+    if (eligiblePair) m.push("EUR/USD \u09AC\u09BE GBP/USD");
+    else u.push("\u09B6\u09C1\u09A7\u09C1 EUR/USD \u09AC\u09BE GBP/USD-\u098F \u09AA\u09CD\u09B0\u09AF\u09CB\u099C\u09CD\u09AF");
+    if (tfKey === "1h") m.push("\u09E7 \u0998\u09A3\u09CD\u099F\u09BE\u09B0 \u099A\u09BE\u09B0\u09CD\u099F");
+    else u.push("\u09E7 \u0998\u09A3\u09CD\u099F\u09BE\u09B0 \u099A\u09BE\u09B0\u09CD\u099F \u09A8\u09AF\u09BC");
+    if (brokerHour >= 7) m.push(`\u09AC\u09CD\u09B0\u09CB\u0995\u09BE\u09B0 \u09E6\u09ED:\u09E6\u09E6 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u09AC\u09A8\u09CD\u09A7 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7 (\u098F\u0996\u09A8 ${String(brokerHour).padStart(2, "0")}:\u09E6\u09E6)`);
+    else u.push("\u09AC\u09CD\u09B0\u09CB\u0995\u09BE\u09B0 \u09E6\u09ED:\u09E6\u09E6 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u098F\u0996\u09A8\u09CB \u09AC\u09A8\u09CD\u09A7 \u09B9\u09AF\u09BC\u09A8\u09BF");
+    const d = eligiblePair && tfKey === "1h" && brokerHour >= 7 ? dir : "NEUTRAL";
+    out.push(strat("pips50", "50-pips-a-day", "\u09EB\u09E6-\u09AA\u09BF\u09AA\u09B8-\u098F-\u09A1\u09C7", d, m, u));
+  }
+  {
+    const m = [];
+    const u = [];
+    if (snap.donchian) {
+      m.push("\u0986\u0997\u09C7\u09B0 \u09B0\u09C7\u099E\u09CD\u099C\u09C7\u09B0 High/Low \u09B6\u09A8\u09BE\u0995\u09CD\u09A4");
+      if (snap.donchian.breakout === "UP") {
+        m.push("\u0993\u09AA\u09B0\u09C7\u09B0 \u09A6\u09BF\u0995\u09C7 \u09AC\u09CD\u09B0\u09C7\u0995");
+      } else if (snap.donchian.breakout === "DOWN") {
+        m.push("\u09A8\u09BF\u099A\u09C7\u09B0 \u09A6\u09BF\u0995\u09C7 \u09AC\u09CD\u09B0\u09C7\u0995");
+      } else u.push("\u098F\u0996\u09A8\u09CB \u09AC\u09CD\u09B0\u09C7\u0995 \u09B9\u09AF\u09BC\u09A8\u09BF (\u09AA\u09C7\u09A8\u09CD\u09A1\u09BF\u0982 \u0985\u09B0\u09CD\u09A1\u09BE\u09B0)");
+    } else u.push("\u09B0\u09C7\u099E\u09CD\u099C \u09A1\u09C7\u099F\u09BE \u09A8\u09C7\u0987");
+    const d = snap.donchian?.breakout === "UP" ? "BUY" : snap.donchian?.breakout === "DOWN" ? "SELL" : "NEUTRAL";
+    out.push(strat("oneHourBreakout", "One-hour breakout", "\u0993\u09AF\u09BC\u09BE\u09A8-\u0986\u0993\u09AF\u09BC\u09BE\u09B0 \u09AC\u09CD\u09B0\u09C7\u0995\u0986\u0989\u099F", d, m, u));
+  }
+  {
+    const m = [];
+    const u = [];
+    const htfTrend = snap.htf?.trend;
+    if (htfTrend === "UP" || htfTrend === "DOWN") m.push(`HTF \u09AC\u09BE\u09AF\u09BC\u09BE\u09B8 ${htfTrend === "UP" ? "\u0995\u09CD\u09B0\u09C7\u09A4\u09BE" : "\u09AC\u09BF\u0995\u09CD\u09B0\u09C7\u09A4\u09BE"} \u09B6\u0995\u09CD\u09A4\u09BF\u09B6\u09BE\u09B2\u09C0`);
+    else u.push("HTF \u09AC\u09BE\u09AF\u09BC\u09BE\u09B8 \u0985\u09B8\u09CD\u09AA\u09B7\u09CD\u099F");
+    if (snap.regime === "TRENDING") m.push("\u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09BF\u0982");
+    else u.push("\u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09BF\u0982 \u09A8\u09AF\u09BC");
+    const lowTfFresh = SPEC_LOW_TFS.includes(tfKey) && snap.dataQuality?.freshness === "FRESH";
+    if (lowTfFresh) m.push("\u09EB/\u09E7\u09EB \u09AE\u09BF\u09A8\u09BF\u099F\u09C7\u09B0 \u09A4\u09BE\u099C\u09BE \u09A1\u09C7\u099F\u09BE \u0986\u099B\u09C7");
+    else u.push("\u09EB/\u09E7\u09EB \u09AE\u09BF\u09A8\u09BF\u099F\u09C7\u09B0 \u09AF\u09BE\u099A\u09BE\u0987\u0995\u09C3\u09A4 \u09A4\u09BE\u099C\u09BE \u09A1\u09C7\u099F\u09BE \u09A6\u09B0\u0995\u09BE\u09B0");
+    u.push("\u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u09B8\u09C1\u0987\u09AA + BOS \u09A8\u09BF\u09B6\u09CD\u099A\u09BF\u09A4 \u0995\u09B0\u09A4\u09C7 \u09AE\u09CD\u09AF\u09BE\u09A8\u09C1\u09AF\u09BC\u09BE\u09B2 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C1\u09A8");
+    const d = htfTrend === "UP" ? "BUY" : htfTrend === "DOWN" ? "SELL" : "NEUTRAL";
+    out.push(strat("smcIct", "SMC/ICT entry model", "SMC/ICT \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u09AE\u09A1\u09C7\u09B2", d, m, u));
+  }
+  return out;
+}
+function goldModuleInfo(asset, snap, candles, settings, brokerOffsetHours, now) {
+  if (asset.id !== "xau-usd") return null;
+  const unverifiedClaimBn = "\u09AC\u0995\u09CD\u09A4\u09BE\u09B0 \u09ED\u09E6\u2013\u09EE\u09E6% \u09B8\u09BE\u09AB\u09B2\u09CD\u09AF\u09C7\u09B0 \u09A6\u09BE\u09AC\u09BF \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09A8\u09BF; \u098F\u099F\u09BF \u09B8\u09A4\u09CD\u09AF \u09B9\u09BF\u09B8\u09C7\u09AC\u09C7 \u09A7\u09B0\u09C7 \u09A8\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964";
+  const base = {
+    enabled: settings.goldModuleEnabled,
+    active: false,
+    bias4h: null,
+    sessionHigh: null,
+    sessionLow: null,
+    entryWindowBn: "\u09A8\u09BF\u0989 \u0987\u09AF\u09BC\u09B0\u09CD\u0995 \u09B6\u09C1\u09B0\u09C1\u09A4\u09C7 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u09B8\u09C1\u0987\u09AA\u09C7\u09B0 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE (\u09AC\u09CD\u09B0\u09CB\u0995\u09BE\u09B0 \u09B8\u09AE\u09AF\u09BC \u09E6\u09ED:\u09E6\u09E6\u2013\u09E6\u09EE:\u09E6\u09E6)\u0964",
+    executionBn: "\u09EB \u09AE\u09BF\u09A8\u09BF\u099F\u09C7\u09B0 \u09AC\u09CD\u09B0\u09C7\u0995 \u0985\u09AB \u09B8\u09CD\u099F\u09CD\u09B0\u09BE\u0995\u099A\u09BE\u09B0 \u0985\u09A5\u09AC\u09BE \u09E7\u09EB \u09AE\u09BF\u09A8\u09BF\u099F\u09C7\u09B0 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u0995\u09CD\u09B2\u09CB\u099C\u0964",
+    stopRuleBn: "\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8: \u09E7\u09EB \u09AE\u09BF\u09A8\u09BF\u099F \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2\u09C7\u09B0 Low (\u09AC\u09BE\u0987-\u098F\u09B0 \u0995\u09CD\u09B7\u09C7\u09A4\u09CD\u09B0\u09C7)\u0964",
+    targetBn: "\u099F\u09BE\u09B0\u09CD\u0997\u09C7\u099F \u09E7:\u09E8; \u09E7:\u09E7 \u09B9\u09B2\u09C7 \u09B8\u09CD\u099F\u09AA \u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09C7\u09A8\u09C7\u0964",
+    skipReasonBn: null,
+    unverifiedClaimBn
+  };
+  if (!settings.goldModuleEnabled) return base;
+  const off = settings.strategyTz === "utc" ? 0 : brokerOffsetHours;
+  const brokerHour = new Date(now + off * 36e5).getUTCHours();
+  base.bias4h = snap.htf?.trend ?? snap.trend;
+  const london = candles.filter((c) => {
+    const h = new Date(c.time).getUTCHours();
+    return h >= 7 && h < 16;
+  });
+  if (london.length) {
+    base.sessionHigh = Math.max(...london.map((c) => c.high));
+    base.sessionLow = Math.min(...london.map((c) => c.low));
+  }
+  const inWindow = brokerHour >= 7 && brokerHour < 9;
+  const trendingDay = snap.adx != null && snap.adx >= 30;
+  if (trendingDay) base.skipReasonBn = "\u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1\u09BF\u0982 \u09A6\u09BF\u09A8 \u2014 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u09B8\u09C1\u0987\u09AA \u09A8\u09BE\u0993 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7; \u0986\u099C \u098F\u09A1\u09BC\u09BE\u09A8\u0964";
+  else if (!inWindow) base.skipReasonBn = `\u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF \u0989\u0987\u09A8\u09CD\u09A1\u09CB\u09A4\u09C7 \u09A8\u09C7\u0987 (\u09AC\u09CD\u09B0\u09CB\u0995\u09BE\u09B0 \u09B8\u09AE\u09AF\u09BC ${String(brokerHour).padStart(2, "0")}:\u09E6\u09E6; \u09E6\u09ED:\u09E6\u09E6\u2013\u09E6\u09EE:\u09E6\u09E6 \u09A6\u09B0\u0995\u09BE\u09B0)\u0964`;
+  else base.active = true;
+  return base;
+}
+var CORRELATED_GROUPS = {
+  "eur-usd": "EUR/USD \u2194 GBP/USD (USD-\u0995\u09CB\u09B0\u09BF\u09B2\u09C7\u099F\u09C7\u09A1)",
+  "gbp-usd": "EUR/USD \u2194 GBP/USD (USD-\u0995\u09CB\u09B0\u09BF\u09B2\u09C7\u099F\u09C7\u09A1)",
+  "aud-usd": "AUD/USD \u2194 NZD/USD (\u0995\u09CB\u09B0\u09BF\u09B2\u09C7\u099F\u09C7\u09A1)",
+  "nzd-usd": "AUD/USD \u2194 NZD/USD (\u0995\u09CB\u09B0\u09BF\u09B2\u09C7\u099F\u09C7\u09A1)",
+  "usd-chf": "USD/CHF \u2194 USD/JPY (USD-\u0995\u09CB\u09B0\u09BF\u09B2\u09C7\u099F\u09C7\u09A1)",
+  "usd-jpy": "USD/JPY \u2194 USD/CHF (USD-\u0995\u09CB\u09B0\u09BF\u09B2\u09C7\u099F\u09C7\u09A1)"
+};
+function buildSpecRisk(asset, settings, edge, tradesToday, tradesThisWeek, lossStreak, newsActive) {
+  const warningsBn = [];
+  if (lossStreak >= 3) warningsBn.push(`\u099F\u09BE\u09A8\u09BE ${lossStreak}\u099F\u09BF \u09B2\u09B8 \u2014 \u09B8\u09BE\u0987\u099C \u09AC\u09BE\u09A1\u09BC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE; gambler's fallacy \u0993 \u09AA\u09CD\u09B0\u09A4\u09BF\u09B6\u09CB\u09A7\u09AE\u09C2\u09B2\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u09A1\u09BC\u09BE\u09A8\u0964`);
+  if (tradesToday >= settings.maxTradesPerDay) warningsBn.push(`\u0986\u099C\u0995\u09C7\u09B0 \u099F\u09CD\u09B0\u09C7\u09A1 \u09B8\u09C0\u09AE\u09BE (${settings.maxTradesPerDay}) \u09B6\u09C7\u09B7 \u2014 \u0986\u09B0 \u09A8\u09A4\u09C1\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964`);
+  if (tradesThisWeek >= settings.maxTradesPerWeek) warningsBn.push(`\u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u09B8\u09C0\u09AE\u09BE (${settings.maxTradesPerWeek}) \u09B6\u09C7\u09B7\u0964`);
+  const group = CORRELATED_GROUPS[asset.id] ?? null;
+  if (group) warningsBn.push(`\u0995\u09CB\u09B0\u09BF\u09B2\u09C7\u099F\u09C7\u09A1 \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 (${group})-\u098F \u098F\u0995\u09B8\u09BE\u09A5\u09C7 \u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u09AA\u099C\u09BF\u09B6\u09A8 \u09A8\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964`);
+  if (newsActive) warningsBn.push("\u09AC\u09A1\u09BC \u09A8\u09BF\u0989\u099C\u09C7\u09B0 \u0986\u0997\u09C7-\u09AA\u09B0\u09C7 \u09B8\u09CD\u09B2\u09BF\u09AA\u09C7\u099C \u0993 \u099A\u0993\u09A1\u09BC\u09BE \u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u2014 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u09A1\u09BC\u09BE\u09A8\u0964");
+  if (edge && edge.expectancyR < 0) warningsBn.push("\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 expectancy \u09A8\u09C7\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u2014 \u098F\u0987 \u09B8\u09C7\u099F\u0986\u09AA \u09B2\u09BE\u09AD\u099C\u09A8\u0995 \u099B\u09BF\u09B2 \u09A8\u09BE\u0964");
+  warningsBn.push(`\u09AA\u09CD\u09B0\u09A4\u09BF \u099F\u09CD\u09B0\u09C7\u09A1\u09C7 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A ${settings.riskPct}% \u099D\u09C1\u0981\u0995\u09BF; \u0985\u09A4\u09BF\u09B0\u09BF\u0995\u09CD\u09A4 \u09B2\u09BF\u09AD\u09BE\u09B0\u09C7\u099C \u098F\u09A1\u09BC\u09BE\u09A8; \u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u0995\u0996\u09A8\u09CB \u09B8\u09B0\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964`);
+  return {
+    riskPct: settings.riskPct,
+    expectancyFormula: "E = (P \xD7 W) \u2212 ((1 \u2212 P) \xD7 L) \u2212 C",
+    expectancyR: edge ? edge.expectancyR : null,
+    positionSizingBn: "\u09AA\u099C\u09BF\u09B6\u09A8 \u09B8\u09BE\u0987\u099C = \u099D\u09C1\u0981\u0995\u09BF\u09B0 \u09AA\u09B0\u09BF\u09AE\u09BE\u09A3 \xF7 (\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u09AA\u09BF\u09AA\u09B8 \xD7 \u09AA\u09CD\u09B0\u09A4\u09BF \u09AA\u09BF\u09AA\u09C7\u09B0 \u09AE\u09BE\u09A8) \u2014 \u09AB\u09BF\u0995\u09CD\u09B8\u09A1 \u09B8\u09BE\u0987\u099C \u09A8\u09AF\u09BC\u0964",
+    drawdownRecovery: [{ lossPct: 10, recoverPct: 11.1 }, { lossPct: 30, recoverPct: 42.9 }, { lossPct: 50, recoverPct: 100 }],
+    maxTradesPerDay: settings.maxTradesPerDay,
+    maxTradesPerWeek: settings.maxTradesPerWeek,
+    tradesToday,
+    tradesThisWeek,
+    lossStreak,
+    correlatedGroup: group,
+    warningsBn
+  };
+}
+function buildSpecSession(snap, newsActive, newsTitle) {
+  return {
+    nameBn: snap.session.nameBn,
+    utcNoteBn: "\u09B8\u09C7\u09B6\u09A8 (UTC): \u099F\u09CB\u0995\u09BF\u0993 \u09E6\u09E6\u2013\u09E6\u09EF, \u09B2\u09A8\u09CD\u09A1\u09A8 \u09E6\u09ED\u2013\u09E7\u09EC, \u09A8\u09BF\u0989 \u0987\u09AF\u09BC\u09B0\u09CD\u0995 \u09E7\u09E8\u2013\u09E8\u09E7; \u09B2\u09A8\u09CD\u09A1\u09A8\u2194\u09A8\u09BF\u0989 \u0987\u09AF\u09BC\u09B0\u09CD\u0995 \u0993\u09AD\u09BE\u09B0\u09B2\u09CD\u09AF\u09BE\u09AA \u09E7\u09E8\u2013\u09E7\u09EC UTC-\u09A4\u09C7 \u09B2\u09BF\u0995\u09C1\u0987\u09A1\u09BF\u099F\u09BF \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A\u0964 \u099F\u09CB\u0995\u09BF\u0993\u09A4\u09C7 \u09AD\u09B2\u09BF\u0989\u09AE \u0995\u09AE, \u09B0\u09C7\u099E\u09CD\u099C \u09A4\u09C8\u09B0\u09BF \u09B9\u09AF\u09BC\u0964",
+    liquidity: snap.session.quality,
+    overlap: snap.session.overlap,
+    newsAvoidBn: newsActive ? `\u09AC\u09A1\u09BC \u09A8\u09BF\u0989\u099C${newsTitle ? ` (${newsTitle})` : ""} \u2014 \u0986\u0997\u09C7-\u09AA\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u09A1\u09BC\u09BE\u09A8\u0964` : null
+  };
+}
+function buildSpecReport(inp) {
+  const { asset, timeframe, suggestion, snapshot, candles, quality, source, settings, brokerOffsetHours, now } = inp;
+  const strategies = matchStrategies(asset, snapshot, timeframe, settings, brokerOffsetHours, now);
+  const risk = buildSpecRisk(asset, settings, quality?.edge ?? null, inp.tradesToday, inp.tradesThisWeek, inp.lossStreak, inp.newsActive);
+  const session = buildSpecSession(snapshot, inp.newsActive, inp.newsTitle);
+  const gold = goldModuleInfo(asset, snapshot, candles, settings, brokerOffsetHours, now);
+  const actionable = suggestion.signal !== "NEUTRAL" && !quality?.blocked && source.verdict === "OK";
+  const limitHit = inp.tradesToday >= settings.maxTradesPerDay || inp.tradesThisWeek >= settings.maxTradesPerWeek;
+  const verdict = actionable && !limitHit ? "TRADE" : "NO_TRADE";
+  let verdictBn;
+  if (verdict === "TRADE") verdictBn = "\u09B8\u09C7\u099F\u0986\u09AA \u0985\u09A8\u09C1\u09AE\u09CB\u09A6\u09BF\u09A4 \u2014 \u099D\u09C1\u0981\u0995\u09BF\u09B0 \u09A8\u09BF\u09AF\u09BC\u09AE \u09AE\u09C7\u09A8\u09C7 \u099B\u09CB\u099F \u09AA\u099C\u09BF\u09B6\u09A8\u09C7 \u09AC\u09BF\u09AC\u09C7\u099A\u09A8\u09BE \u0995\u09B0\u09C1\u09A8 (\u09B2\u09BE\u09AD\u09C7\u09B0 \u09A8\u09BF\u09B6\u09CD\u099A\u09AF\u09BC\u09A4\u09BE \u09A8\u09C7\u0987)\u0964";
+  else if (source.verdict !== "OK") verdictBn = "\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC \u2014 \u09A1\u09C7\u099F\u09BE \u09AF\u09BE\u099A\u09BE\u0987 \u09B9\u09AF\u09BC\u09A8\u09BF\u0964";
+  else if (limitHit) verdictBn = "\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u09B8\u09C0\u09AE\u09BE \u09B6\u09C7\u09B7\u0964";
+  else verdictBn = "\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC \u2014 \u09A8\u09BF\u09AF\u09BC\u09AE \u09AA\u09C1\u09B0\u09CB \u09AE\u09C7\u09B2\u09C7\u09A8\u09BF\u0964";
+  const biasSummary = `${timeframe}-\u098F \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 ${snapshot.trend}, \u09B0\u09C7\u099C\u09BF\u09AE ${snapshot.regime}${snapshot.htf ? `, HTF ${snapshot.htf.trend}` : ""}\u0964`;
+  return {
+    source,
+    marketBias: { timeframe, trend: snapshot.trend, regime: snapshot.regime, htfTrend: snapshot.htf?.trend ?? null, summaryBn: biasSummary },
+    strategies,
+    tradePlan: suggestion.signal === "NEUTRAL" ? null : {
+      signal: suggestion.signal,
+      entryLow: suggestion.entryLow,
+      entryHigh: suggestion.entryHigh,
+      stopLoss: suggestion.stopLoss,
+      takeProfit1: suggestion.takeProfit1,
+      takeProfit2: suggestion.takeProfit2,
+      riskReward: suggestion.riskReward,
+      rrAfterCost: quality?.cost?.rrAfterCost ?? null
+    },
+    risk,
+    session,
+    gold,
+    verdict,
+    verdictBn,
+    disclaimer: SPEC_DISCLAIMER_BN
+  };
+}
+function countTrades(history2, now) {
+  const dayStart = Math.floor(now / 864e5) * 864e5;
+  const d = new Date(now);
+  const dow = (d.getUTCDay() + 6) % 7;
+  const weekStart = dayStart - dow * 864e5;
+  let today = 0;
+  let week = 0;
+  for (const h of history2) {
+    if (h.signal === "NEUTRAL" || !Number.isFinite(h.at)) continue;
+    if (h.at >= dayStart) today++;
+    if (h.at >= weekStart) week++;
+  }
+  return { today, week };
 }
 var analysisCache = /* @__PURE__ */ new Map();
 var inflight = /* @__PURE__ */ new Map();
@@ -3080,7 +3506,7 @@ async function buildMtfMatrix(asset, tfKey, currentCandles) {
     })
   );
 }
-async function runAnalysis(asset, tfKey, mode) {
+async function runAnalysis(asset, tfKey, mode, specSettings = DEFAULT_SPEC_SETTINGS) {
   const [{ candles: allCandles, dataSource, note }, htf, events, fng] = await Promise.all([
     fetchCandles(asset, tfKey),
     readHigherTimeframe(asset, tfKey),
@@ -3104,6 +3530,36 @@ async function runAnalysis(asset, tfKey, mode) {
   }
   const edge = getEdge(asset, tfKey, allCandles, dataSource);
   const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
+  const feeds = [{ source: note || dataSource, fetchedAt: Date.now(), candles: allCandles }];
+  const CROSS_CHECK_IDS = ["eur-usd", "gbp-usd", "usd-jpy", "xau-usd"];
+  if (note === "twelvedata" && asset.category === "forex" && CROSS_CHECK_IDS.includes(asset.id)) {
+    try {
+      const yc = await fetchYahooCandles(asset, tfKey);
+      if (yc && yc.length) feeds.push({ source: "yahoo", fetchedAt: Date.now(), candles: yc });
+    } catch {
+    }
+  }
+  const sourceStatus = crossCheckSources(feeds, tfKey, Date.now(), dataQuality);
+  const { suggestion: srcGated } = applySourceGates(gated, sourceStatus);
+  const bInfo = brokerInfo(asset, tfKey, snapshot.price, { ...DEFAULT_BROKER_SETTINGS, broker: mode });
+  const tradeCounts = countTrades(history, Date.now());
+  const spec = buildSpecReport({
+    asset,
+    timeframe: tfKey,
+    suggestion: srcGated,
+    snapshot,
+    candles: allCandles,
+    quality,
+    source: sourceStatus,
+    settings: specSettings,
+    brokerOffsetHours: bInfo.serverOffsetHours,
+    now: Date.now(),
+    tradesToday: tradeCounts.today,
+    tradesThisWeek: tradeCounts.week,
+    lossStreak: currentLossStreak(),
+    newsActive: ctx.fundamental.newsBlackout.active,
+    newsTitle: ctx.fundamental.newsBlackout.title
+  });
   const mtf = await buildMtfMatrix(asset, tfKey, allCandles);
   const nextCandleAt = allCandles[allCandles.length - 1].time + tfMs;
   const chartCandles = allCandles.slice(-CHART_CANDLES);
@@ -3123,8 +3579,10 @@ async function runAnalysis(asset, tfKey, mode) {
     dataNote: note,
     engine,
     snapshot,
-    suggestion: gated,
+    suggestion: srcGated,
     quality,
+    source: sourceStatus,
+    spec,
     candles: chartCandles,
     series: {
       ema20,
@@ -3146,13 +3604,13 @@ async function runAnalysis(asset, tfKey, mode) {
     nextCandleAt,
     fundamental: ctx.fundamental,
     sentiment: ctx.sentiment,
-    broker: { info: brokerInfo(asset, tfKey, snapshot.price, { ...DEFAULT_BROKER_SETTINGS, broker: mode }), session: ctx.broker }
+    broker: { info: bInfo, session: ctx.broker }
   };
   pushHistory(analysis);
   return analysis;
 }
-async function getAnalysis(asset, tfKey, force, mode) {
-  const key = `${asset.id}|${tfKey}|${mode}`;
+async function getAnalysis(asset, tfKey, force, mode, specSettings = DEFAULT_SPEC_SETTINGS) {
+  const key = `${asset.id}|${tfKey}|${mode}|${specSettingsSig(specSettings)}`;
   const hit = analysisCache.get(key);
   const now = Date.now();
   if (hit && (!force || now - hit.at < FORCE_MIN_AGE_MS) && now - hit.at < CACHE_TTL_MS) {
@@ -3162,7 +3620,7 @@ async function getAnalysis(asset, tfKey, force, mode) {
   if (existing) {
     return { analysis: await existing, cached: true };
   }
-  const promise = runAnalysis(asset, tfKey, mode).then((analysis) => {
+  const promise = runAnalysis(asset, tfKey, mode, specSettings).then((analysis) => {
     analysisCache.set(key, { analysis, at: Date.now() });
     return analysis;
   }).finally(() => {
@@ -3295,8 +3753,15 @@ function registerMarketAnalysisRoutes(app2, getBlogPassword) {
     if (!tf) return;
     const force = req.query.force === "1";
     const mode = req.query.broker === "mt5" ? "mt5" : "exness";
+    const specSettings = normalizeSpecSettings({
+      riskPct: req.query.riskPct,
+      maxTradesPerDay: req.query.maxDay,
+      maxTradesPerWeek: req.query.maxWeek,
+      goldModuleEnabled: req.query.gold,
+      strategyTz: req.query.tz
+    });
     try {
-      const { analysis, cached } = await getAnalysis(asset, tf, force, mode);
+      const { analysis, cached } = await getAnalysis(asset, tf, force, mode, specSettings);
       res.json({ status: "success", cached, analysis });
     } catch (err) {
       console.error("Market analysis failed:", err);

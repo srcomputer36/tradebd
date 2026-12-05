@@ -83,6 +83,9 @@ check('dataQuality present + fresh simulated feed', !!an && an.snapshot.dataQual
 check('fundamental + sentiment pillars present', !!an && an.fundamental && an.fundamental.newsBlackout && typeof an.fundamental.newsBlackout.active === 'boolean' && 'currencyStrength' in an.fundamental && an.sentiment && 'fearGreed' in an.sentiment && 'risk' in an.sentiment, JSON.stringify({ f: an?.fundamental, s: an?.sentiment }));
 check('setup checklist + plain summary', !!an && Array.isArray(an.suggestion.checks) && an.suggestion.checks.length === 6 && an.suggestion.checks.every(c => typeof c.ok === 'boolean' && typeof c.labelBn === 'string') && typeof an.suggestion.plainBn === 'string' && an.suggestion.plainBn.length > 10 && typeof an.suggestion.plainEn === 'string');
 check('AI panel present (rules-only when no keys)', !!an && an.aiPanel && an.aiPanel.consensus === 'NONE' && Array.isArray(an.aiPanel.votes) && an.aiPanel.votes.length === 0 && ['rules', 'gemini', 'ai'].includes(an.engine), JSON.stringify(an?.aiPanel));
+check('spec report present (§9): verdict + 9 strategies + risk + session + disclaimer', !!an && an.spec && ['TRADE', 'NO_TRADE'].includes(an.spec.verdict) && Array.isArray(an.spec.strategies) && an.spec.strategies.length === 9 && an.spec.risk && an.spec.session && an.spec.disclaimer === 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।', JSON.stringify(an?.spec?.verdict));
+check('source integrity report present (§2)', !!an && an.source && ['OK', 'MISMATCH', 'INCOMPLETE', 'YAHOO_TF_BLOCK'].includes(an.source.verdict) && Array.isArray(an.source.messagesBn) && Array.isArray(an.source.sources), JSON.stringify(an?.source?.verdict));
+check('demo data -> spec verdict NO_TRADE (no actionable trade on simulated)', !!an && an.dataSource === 'simulated' && an.spec.verdict === 'NO_TRADE', JSON.stringify({ ds: an?.dataSource, v: an?.spec?.verdict }));
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
 check('analyze cached on 2nd call', r.status === 200 && r.json.cached === true);
@@ -912,6 +915,76 @@ $out['ch_lowrr_ok'] = tb_is_high_chance($anLowRR, tb_chance_score($anLowRR));
 $anBlockEdge = $mkAn('BUY', 'high', 85, false, 2.5, 40, -0.3, 'BLOCK');
 $out['ch_blockedge_ok'] = tb_is_high_chance($anBlockEdge, tb_chance_score($anBlockEdge));
 
+// 23) Spec compliance: source integrity (§2), strategies (§7), risk (§4), gold (§8), report (§9)
+$mkFeed = function ($source, $candles, $fetchedAt) { return ['source' => $source, 'candles' => $candles, 'fetchedAt' => $fetchedAt]; };
+$mkFlat = function ($base, $n, $tfMs, $start) { $cs = []; for ($i = 0; $i < $n; $i++) { $cs[] = ['time' => $start + $i * $tfMs, 'open' => $base, 'high' => $base + 0.001, 'low' => $base - 0.001, 'close' => $base, 'volume' => 100]; } return $cs; };
+$nowS = 1700000000000; $tfMsS = 3600000; $startS = $nowS - 60 * $tfMsS;
+$cA = $mkFlat(1.1000, 60, $tfMsS, $startS);
+$cB = $mkFlat(1.1000, 60, $tfMsS, $startS);
+$out['sp_broker'] = tb_source_priority('broker');
+$out['sp_td'] = tb_source_priority('twelvedata');
+$out['sp_yahoo'] = tb_source_priority('yahoo');
+$out['sp_sim'] = tb_source_priority('simulated');
+$ccOk = tb_cross_check_sources([$mkFeed('yahoo', $cA, $nowS), $mkFeed('twelvedata', $cB, $nowS)], '1h', $nowS, null);
+$out['cc_ok_verdict'] = $ccOk['verdict'];
+$out['cc_ok_chosen'] = $ccOk['chosen'];
+$out['cc_ok_mismatch'] = $ccOk['mismatch'];
+$cC = $mkFlat(1.1110, 60, $tfMsS, $startS); // ~1% divergence
+$ccBad = tb_cross_check_sources([$mkFeed('twelvedata', $cA, $nowS), $mkFeed('yahoo', $cC, $nowS)], '1h', $nowS, null);
+$out['cc_mismatch_verdict'] = $ccBad['verdict'];
+$out['cc_mismatch_flag'] = $ccBad['mismatch'];
+$ccY = tb_cross_check_sources([$mkFeed('yahoo', $cA, $nowS)], '5m', $nowS, null);
+$out['cc_yahoo_verdict'] = $ccY['verdict'];
+$out['cc_yahoo_low'] = $ccY['yahooOnlyLowTf'];
+$ccY1 = tb_cross_check_sources([$mkFeed('yahoo', $cA, $nowS)], '1h', $nowS, null);
+$out['cc_yahoo_1h'] = $ccY1['verdict'];
+$dqStale = ['freshness' => 'STALE', 'gaps' => 0, 'ageMinutes' => 200];
+$ccStale = tb_cross_check_sources([$mkFeed('twelvedata', $cA, $nowS)], '1h', $nowS, $dqStale);
+$out['cc_stale_verdict'] = $ccStale['verdict'];
+$sgSrc = tb_apply_source_gates($fbQ, $ccBad);
+$out['sg_signal'] = $sgSrc['suggestion']['signal'];
+$out['sg_blocked'] = $sgSrc['blocked'];
+$out['sg_levels_null'] = $sgSrc['suggestion']['stopLoss'] === null;
+$sgOk = tb_apply_source_gates($fbQ, $ccOk);
+$out['sg_ok_signal'] = $sgOk['suggestion']['signal'];
+// full snapshot from a synthetic uptrend for strategy/report tests
+$specSeries = [];
+for ($k = 0; $k < 220; $k++) { $base = 1.1000 + $k * 0.0004; $specSeries[] = ['time' => 1700000000000 + $k * 3600000, 'open' => $base, 'high' => $base + 0.0010, 'low' => $base - 0.0010, 'close' => $base + 0.0002, 'volume' => 100]; }
+$specNow = 1700000000000 + 220 * 3600000;
+$specDq = tb_assess_data_quality($specSeries, 3600000, 'forex', $specNow);
+$specSnap = tb_build_snapshot($specSeries, 5, null, $specDq);
+$strats = tb_match_strategies($asset, $specSnap, '1h', tb_spec_default_settings(), 0, $specNow);
+$out['strat_count'] = count($strats);
+$out['strat_ids'] = implode(',', array_map(function ($s) { return $s['id']; }, $strats));
+$goldOff = tb_gold_module_info($assetXau, $specSnap, $specSeries, tb_spec_default_settings(), 0, $specNow);
+$out['gold_off_enabled'] = $goldOff['enabled'];
+$out['gold_off_active'] = $goldOff['active'];
+$goldSettings = tb_spec_default_settings(); $goldSettings['goldModuleEnabled'] = true;
+$goldOn = tb_gold_module_info($assetXau, $specSnap, $specSeries, $goldSettings, 0, $specNow);
+$out['gold_on_enabled'] = $goldOn['enabled'];
+$out['gold_unverified'] = strpos($goldOn['unverifiedClaimBn'], 'যাচাই করা হয়নি') !== false;
+$out['gold_non_gold_null'] = tb_gold_module_info($asset, $specSnap, $specSeries, $goldSettings, 0, $specNow) === null;
+$risk = tb_build_spec_risk($asset, tb_spec_default_settings(), ['expectancyR' => -0.2], 3, 10, 4, true);
+$out['risk_warnings'] = count($risk['warningsBn']);
+$out['risk_dd'] = count($risk['drawdownRecovery']);
+$out['risk_formula'] = $risk['expectancyFormula'];
+$out['risk_dd50'] = $risk['drawdownRecovery'][2]['recoverPct'];
+$histCT = [['at' => $nowS - 1000, 'signal' => 'BUY'], ['at' => $nowS - 2000, 'signal' => 'NEUTRAL'], ['at' => $nowS - 90000000, 'signal' => 'SELL']];
+$ct = tb_count_trades($histCT, $nowS);
+$out['ct_today'] = $ct['today'];
+$repInp = ['asset' => $asset, 'timeframe' => '1h', 'suggestion' => $fbQ, 'snapshot' => $specSnap, 'candles' => $specSeries, 'quality' => null, 'source' => $ccOk, 'settings' => tb_spec_default_settings(), 'brokerOffsetHours' => 0, 'now' => $specNow, 'tradesToday' => 0, 'tradesThisWeek' => 0, 'lossStreak' => 0, 'newsActive' => false, 'newsTitle' => null];
+$rep = tb_build_spec_report($repInp);
+$out['rep_verdict'] = $rep['verdict'];
+$out['rep_disclaimer'] = $rep['disclaimer'];
+$out['rep_strats'] = count($rep['strategies']);
+$out['rep_has_source'] = isset($rep['source']['verdict']);
+$out['rep_plan_signal'] = $rep['tradePlan'] !== null ? $rep['tradePlan']['signal'] : null;
+$norm = tb_normalize_spec_settings(['riskPct' => 5, 'maxTradesPerDay' => 99, 'goldModuleEnabled' => '1', 'strategyTz' => 'utc']);
+$out['norm_risk_clamped'] = $norm['riskPct'];
+$out['norm_day_clamped'] = $norm['maxTradesPerDay'];
+$out['norm_gold'] = $norm['goldModuleEnabled'];
+$out['norm_tz'] = $norm['strategyTz'];
+
 echo json_encode($out);
 `;
   const unitRes = await php.run({ code: unitCode });
@@ -982,6 +1055,18 @@ echo json_encode($out);
   check('quality: positive edge PASS keeps signal; insufficient sample does not block', u.q_pass_signal === 'BUY' && u.q_pass_conf === 'high' && u.q_pass_rr >= 1.5 && u.q_insuff_signal === 'BUY' && u.q_insuff_gate === 'INSUFFICIENT', JSON.stringify({ pass: u.q_pass_signal, rr: u.q_pass_rr, insuff: u.q_insuff_gate }));
   check('chance: strong setup scores 84 and qualifies as high-chance', u.ch_high === 84 && u.ch_high_ok === true, JSON.stringify({ chance: u.ch_high, ok: u.ch_high_ok }));
   check('chance: NEUTRAL / blocked score 0; low RR / BLOCK edge excluded', u.ch_neutral === 0 && u.ch_blocked === 0 && u.ch_lowrr_ok === false && u.ch_blockedge_ok === false, JSON.stringify({ neu: u.ch_neutral, blk: u.ch_blocked, lowrr: u.ch_lowrr_ok, blockedge: u.ch_blockedge_ok }));
+  check('spec source priority: broker 0 / TD 1 / yahoo 2 / simulated 9', u.sp_broker === 0 && u.sp_td === 1 && u.sp_yahoo === 2 && u.sp_sim === 9, JSON.stringify({ b: u.sp_broker, td: u.sp_td, y: u.sp_yahoo, s: u.sp_sim }));
+  check('spec cross-check: identical sources OK, higher priority chosen', u.cc_ok_verdict === 'OK' && u.cc_ok_chosen === 'twelvedata' && u.cc_ok_mismatch === false, JSON.stringify({ v: u.cc_ok_verdict, c: u.cc_ok_chosen }));
+  check('spec cross-check: ~1% close divergence -> MISMATCH', u.cc_mismatch_verdict === 'MISMATCH' && u.cc_mismatch_flag === true, JSON.stringify({ v: u.cc_mismatch_verdict, f: u.cc_mismatch_flag }));
+  check('spec Yahoo-only: 5m blocked (YAHOO_TF_BLOCK), 1h OK', u.cc_yahoo_verdict === 'YAHOO_TF_BLOCK' && u.cc_yahoo_low === true && u.cc_yahoo_1h === 'OK', JSON.stringify({ low: u.cc_yahoo_verdict, h1: u.cc_yahoo_1h }));
+  check('spec stale data -> INCOMPLETE', u.cc_stale_verdict === 'INCOMPLETE', u.cc_stale_verdict);
+  check('spec source gates: mismatch forces NEUTRAL + levels cleared; OK keeps BUY', u.sg_signal === 'NEUTRAL' && u.sg_blocked === true && u.sg_levels_null === true && u.sg_ok_signal === 'BUY', JSON.stringify({ s: u.sg_signal, ok: u.sg_ok_signal }));
+  check('spec strategy library: all 9 strategies reported', u.strat_count === 9 && u.strat_ids === 'trend,range,retracement,fib618,rsiDivergence,overnightBreakout,pips50,oneHourBreakout,smcIct', `${u.strat_count}: ${u.strat_ids}`);
+  check('spec gold module: off by default, on when enabled, non-gold null, claim unverified', u.gold_off_enabled === false && u.gold_off_active === false && u.gold_on_enabled === true && u.gold_non_gold_null === true && u.gold_unverified === true, JSON.stringify({ off: u.gold_off_enabled, on: u.gold_on_enabled, nn: u.gold_non_gold_null }));
+  check('spec risk: warnings + drawdown recovery (50%->100%) + expectancy formula', u.risk_warnings >= 5 && u.risk_dd === 3 && u.risk_dd50 === 100 && u.risk_formula === 'E = (P × W) − ((1 − P) × L) − C', JSON.stringify({ w: u.risk_warnings, dd: u.risk_dd, f: u.risk_formula }));
+  check('spec count trades: only actionable today counted', u.ct_today === 1, String(u.ct_today));
+  check('spec report: verdict + 9 strategies + source + plan + mandatory disclaimer', u.rep_verdict === 'TRADE' && u.rep_strats === 9 && u.rep_has_source === true && u.rep_plan_signal === 'BUY' && u.rep_disclaimer === 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।', JSON.stringify({ v: u.rep_verdict, d: u.rep_disclaimer }));
+  check('spec settings normalize: risk clamped 2, day clamped 20, gold bool, tz utc', u.norm_risk_clamped === 2 && u.norm_day_clamped === 20 && u.norm_gold === true && u.norm_tz === 'utc', JSON.stringify({ r: u.norm_risk_clamped, d: u.norm_day_clamped, g: u.norm_gold, tz: u.norm_tz }));
 } catch (e) {
   check('accuracy engine unit tests ran', false, e.message);
 }
