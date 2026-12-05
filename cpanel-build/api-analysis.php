@@ -29,7 +29,7 @@ function tb_json_out($data, $code = 200) {
 if (PHP_VERSION_ID < 70400) {
     tb_json_out(['status' => 'error', 'code' => 'PHP_TOO_OLD', 'error' => 'PHP 7.4+ required (8.1+ recommended). Change it in cPanel -> Select PHP Version.'], 500);
 }
-foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php'] as $tb_req) {
+foreach (['analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php', 'forex-suggest-engine.php'] as $tb_req) {
     if (!is_file(__DIR__ . '/' . $tb_req)) {
         tb_json_out(['status' => 'error', 'code' => 'MISSING_FILE', 'error' => 'Required file missing: ' . $tb_req . '. Deploy ALL PHP files. cPanel Git: ensure .cpanel.yml copies this file, then Pull + Deploy HEAD. ZIP: extract all files.'], 500);
     }
@@ -38,6 +38,7 @@ require __DIR__ . '/analysis-engine.php';
 require __DIR__ . '/forex-bot-engine.php'; // ফরেক্স বটের নলেজ ফাংশন
 require __DIR__ . '/ai-providers-engine.php'; // ফ্রি AI প্রোভাইডার ফাংশন
 require __DIR__ . '/forex-data-engine.php'; // ফরেক্স বট মার্কেট ডেটা (ধাপ ৫)
+require __DIR__ . '/forex-suggest-engine.php'; // ফরেক্স বট সাজেশন (§৮)
 
 // If a PHP fatal error happens anywhere below, return JSON (not an HTML error
 // page) so the frontend can show the real cause instead of "could not reach".
@@ -1236,6 +1237,26 @@ if ($route === '/bot/knowledge' && $method === 'GET') {
     tb_json_out(['status' => 'success', 'count' => count($entries), 'types' => tb_bot_knowledge_types(), 'entries' => $entries]);
 }
 
+/* BOT.6: নলেজ এক্সপোর্ট (ব্যাকআপ)। */
+if ($route === '/bot/knowledge/export' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $entries = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    tb_json_out(['status' => 'success', 'export' => tb_bot_build_export($entries, tb_now_ms())]);
+}
+
+/* BOT.6: নলেজ ইম্পোর্ট (merge/replace)। */
+if ($route === '/bot/knowledge/import' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $incoming = isset($body['entries']) ? $body['entries'] : null;
+    if (!is_array($incoming)) tb_json_out(['status' => 'error', 'error' => 'entries অ্যারে দিন (এক্সপোর্ট ফাইল থেকে)।'], 400);
+    $mode = (isset($body['mode']) && $body['mode'] === 'replace') ? 'replace' : 'merge';
+    $existing = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
+    $report = tb_bot_merge_import($existing, array_slice($incoming, 0, 2000), $mode, tb_now_ms());
+    if (!tb_bot_save_knowledge($TB_BOT_KNOWLEDGE_FILE, $report['entries'])) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ হয়েছে।'], 500);
+    tb_json_out(['status' => 'success', 'mode' => $mode, 'imported' => $report['imported'], 'skipped' => $report['skipped'], 'duplicates' => $report['duplicates'], 'count' => count($report['entries'])]);
+}
+
 // নতুন নলেজ যোগ।
 if ($route === '/bot/knowledge' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
@@ -1491,6 +1512,25 @@ if ($route === '/bot/data/refresh' && $method === 'POST') {
         tb_json_out(['status' => 'success', 'cleared' => true, 'pair' => $ctx['pair'], 'tf' => $ctx['tf'], 'ok' => $ctx['ok'], 'verdict' => $ctx['verdict'], 'chosen' => $ctx['chosen'], 'messagesBn' => $ctx['status']['messagesBn']]);
     }
     tb_json_out(['status' => 'success', 'cleared' => true]);
+}
+
+/* ---------- §৮: সাজেশন (রুল-ম্যাচ স্কোর — win% নয়) ---------- */
+if ($route === '/bot/suggest/defaults' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    tb_json_out(['status' => 'success', 'defaults' => tb_suggest_defaults(), 'footerBn' => TB_SUGGEST_FOOTER_BN, 'noteBn' => 'স্কোর = নিয়ম মেলার অনুপাত (win% নয়)। লট/RR প্রোগ্রাম হিসাব করে। থ্রেশহোল্ড ডিফল্ট ৮০%।']);
+}
+
+if ($route === '/bot/suggest' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $body = tb_request_body();
+    $tf = strtolower(trim((string) ($body['tf'] ?? '1h')));
+    $tfs = tb_timeframes();
+    if (!isset($tfs[$tf])) tb_json_out(['status' => 'error', 'error' => 'সঠিক টাইমফ্রেম দিন (5m/15m/1h/4h/1d)।'], 400);
+    $settings = tb_suggest_normalize(isset($body['settings']) ? $body['settings'] : []);
+    $pairs = isset($body['pairs']) && is_array($body['pairs']) ? array_slice($body['pairs'], 0, 40) : null;
+    $osb = isset($body['openSameBase']) && is_array($body['openSameBase']) ? $body['openSameBase'] : [];
+    $result = tb_suggest_scan($tf, $settings, $pairs, $osb, (int) ($body['tradesToday'] ?? 0), (int) ($body['tradesWeek'] ?? 0), (int) ($body['lossStreak'] ?? 0), $TB_CACHE_FILE, $TB_HISTORY_FILE, $TB_LEARNING_FILE);
+    tb_json_out(['status' => 'success', 'cards' => $result['cards'], 'rejected' => $result['rejected'], 'scanned' => $result['scanned'], 'tf' => $result['tf'], 'settings' => $settings, 'disclaimer' => TB_SUGGEST_FOOTER_BN]);
 }
 
 tb_json_out(['status' => 'error', 'error' => 'Not found'], 404);

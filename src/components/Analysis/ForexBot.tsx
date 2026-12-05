@@ -46,8 +46,46 @@ export const ForexBot: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth
   const [editingId, setEditingId] = useState<string | null>(null);
   const [viewEntry, setViewEntry] = useState<KnowledgeEntry | null>(null);
   const [botTab, setBotTab] = useState<'knowledge' | 'ai' | 'data' | 'chat'>('knowledge');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const fileRef = React.useRef<HTMLInputElement>(null);
 
   const t = (bn: string, en: string) => (isBn ? bn : en);
+
+  // BOT.6: নলেজ ব্যাকআপ এক্সপোর্ট (JSON ডাউনলোড)।
+  const exportKnowledge = useCallback(async () => {
+    setBackupBusy(true); setError(null);
+    try {
+      const res = await auth.authFetch('/api/analysis/bot/knowledge/export');
+      const json = await res.json();
+      if (res.ok && json.status === 'success') {
+        const blob = new Blob([JSON.stringify(json.export, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `tradebd-knowledge-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click(); URL.revokeObjectURL(url);
+        setMessage(t('ব্যাকআপ ডাউনলোড হয়েছে।', 'Backup downloaded.'));
+      } else setError(json.error || t('এক্সপোর্ট ব্যর্থ।', 'Export failed.'));
+    } catch (e: any) { if (e?.message !== 'AUTH_REQUIRED') setError(t('সার্ভারে সংযোগ করা যায়নি।', 'Could not reach server.')); }
+    finally { setBackupBusy(false); }
+  }, [auth.authFetch, isBn]);
+
+  // BOT.6: নলেজ ব্যাকআপ ইম্পোর্ট (merge — ডুপ্লিকেট বাদ)।
+  const importKnowledge = useCallback(async (file: File) => {
+    setBackupBusy(true); setError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const entries = Array.isArray(parsed) ? parsed : parsed.entries;
+      if (!Array.isArray(entries)) throw new Error('bad');
+      const res = await auth.authFetch('/api/analysis/bot/knowledge/import', { method: 'POST', body: JSON.stringify({ entries, mode: 'merge' }) });
+      const json = await res.json();
+      if (res.ok && json.status === 'success') {
+        setMessage(t(`ইম্পোর্ট: ${json.imported}টি যোগ, ${json.duplicates}টি ডুপ্লিকেট বাদ, ${json.skipped}টি অবৈধ বাদ।`, `Import: ${json.imported} added, ${json.duplicates} duplicates skipped, ${json.skipped} invalid skipped.`));
+        await load();
+      } else setError(json.error || t('ইম্পোর্ট ব্যর্থ।', 'Import failed.'));
+    } catch (e: any) { if (e?.message !== 'AUTH_REQUIRED') setError(t('ফাইলটি বৈধ নলেজ JSON নয়।', 'The file is not valid knowledge JSON.')); }
+    finally { setBackupBusy(false); if (fileRef.current) fileRef.current.value = ''; }
+  }, [auth.authFetch, isBn]);
 
   // নলেজ তালিকা সার্ভার থেকে আনে।
   const load = useCallback(async () => {
@@ -166,6 +204,16 @@ export const ForexBot: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth
       {botTab === 'knowledge' && (<>
       {error && <div className="rounded-lg bg-rose-500/10 border border-rose-500/40 px-3 py-2 text-[11px] text-rose-300 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />{error}</div>}
       {message && <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 px-3 py-2 text-[11px] text-emerald-300">{message}</div>}
+
+      {/* BOT.6: ব্যাকআপ — এক্সপোর্ট/ইম্পোর্ট */}
+      <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-[10px] text-slate-400 flex items-center gap-1.5"><Database className="w-3.5 h-3.5 text-[#06b6d4]" />{t('নলেজ ব্যাকআপ', 'Knowledge backup')}</span>
+        <div className="flex gap-1.5">
+          <button type="button" onClick={exportKnowledge} disabled={backupBusy} className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#083344] border border-[#155e75] text-[#06b6d4] text-[10px] font-bold disabled:opacity-50">{backupBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : null}{t('এক্সপোর্ট', 'Export')}</button>
+          <button type="button" onClick={() => fileRef.current?.click()} disabled={backupBusy} className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f172a] border border-[#1e293b] text-slate-300 text-[10px] font-bold disabled:opacity-50">{t('ইম্পোর্ট', 'Import')}</button>
+          <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) importKnowledge(f); }} />
+        </div>
+      </div>
 
       {/* নলেজ যোগ/সম্পাদনা ফর্ম */}
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-3 flex flex-col gap-2.5">

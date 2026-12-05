@@ -178,6 +178,32 @@ async function fetchArticleText(url: string): Promise<{ ok: boolean; text?: stri
 /*  রুট নিবন্ধন। সব রুট অ্যাডমিন-গেটেড; পরিবর্তনে CSRF লাগে।            */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/*  BOT.6: নলেজ এক্সপোর্ট/ইম্পোর্ট ব্যাকআপ                               */
+/* ------------------------------------------------------------------ */
+
+export interface KnowledgeExport { version: number; exportedAt: number; count: number; entries: BotKnowledge[]; }
+
+export function buildKnowledgeExport(entries: BotKnowledge[], now: number): KnowledgeExport {
+  return { version: 1, exportedAt: now, count: entries.length, entries };
+}
+
+export interface ImportReport { entries: BotKnowledge[]; imported: number; skipped: number; duplicates: number; }
+
+/** ইম্পোর্ট: merge (বিদ্যমানের সাথে যোগ) বা replace (প্রতিস্থাপন)। ডুপ্লিকেট/অবৈধ বাদ। */
+export function mergeKnowledgeImport(existing: BotKnowledge[], incoming: any[], mode: 'merge' | 'replace', now: number): ImportReport {
+  const base = mode === 'replace' ? [] : [...existing];
+  let imported = 0, skipped = 0, duplicates = 0;
+  for (const raw of Array.isArray(incoming) ? incoming : []) {
+    const v = validateEntry(raw);
+    if (!v.ok || !v.value) { skipped++; continue; }
+    if (isDuplicate(base, v.value.title, v.value.body)) { duplicates++; continue; }
+    base.push({ id: newId(), ...v.value, createdAt: now, updatedAt: now, batchId: null });
+    imported++;
+  }
+  return { entries: base, imported, skipped, duplicates };
+}
+
 export function registerForexBotRoutes(app: Express): void {
   const BASE = '/api/analysis/bot';
 
@@ -239,6 +265,24 @@ export function registerForexBotRoutes(app: Express): void {
     entries[idx].updatedAt = Date.now();
     if (!saveKnowledge(entries)) return res.status(500).json({ status: 'error', error: 'সংরক্ষণ ব্যর্থ হয়েছে।' });
     res.json({ status: 'success', entry: entries[idx] });
+  });
+
+  // BOT.6: নলেজ এক্সপোর্ট (ব্যাকআপ JSON ডাউনলোড)।
+  app.get(`${BASE}/knowledge/export`, requireAnalysisAdmin, (_req: Request, res: Response) => {
+    const entries = loadKnowledge();
+    res.json({ status: 'success', export: buildKnowledgeExport(entries, Date.now()) });
+  });
+
+  // BOT.6: নলেজ ইম্পোর্ট (merge/replace)। ডুপ্লিকেট/অবৈধ বাদ, রিপোর্টসহ।
+  app.post(`${BASE}/knowledge/import`, requireAnalysisAdmin, (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const incoming = req.body?.entries;
+    if (!Array.isArray(incoming)) return res.status(400).json({ status: 'error', error: 'entries অ্যারে দিন (এক্সপোর্ট ফাইল থেকে)।' });
+    const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+    const existing = loadKnowledge();
+    const report = mergeKnowledgeImport(existing, incoming.slice(0, 2000), mode, Date.now());
+    if (!saveKnowledge(report.entries)) return res.status(500).json({ status: 'error', error: 'সংরক্ষণ ব্যর্থ হয়েছে।' });
+    res.json({ status: 'success', mode, imported: report.imported, skipped: report.skipped, duplicates: report.duplicates, count: report.entries.length });
   });
 
   // আর্টিকেল লিংক থেকে লেখা আনার চেষ্টা। ব্যর্থ হলে need-paste জানায়।
