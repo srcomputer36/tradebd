@@ -564,13 +564,14 @@ export async function runAI(opts: {
       continue;
     }
     let succeeded = false;
+    let work = model; // একাধিক key-র ব্যর্থতা এই entry-তে জমা হয় (failStreak হারায় না)
     for (let ki = 0; ki < Math.max(1, keys.length); ki++) {
       const key = keys[ki % Math.max(1, keys.length)] || '';
       const start = Date.now();
       try {
         const text = await callAdapter(provider, key, model.modelId, safeMessages, opts.transport, account);
         const ms = Date.now() - start;
-        const updated = circuitUpdate({ ...model, avgMs: model.avgMs ? Math.round((model.avgMs + ms) / 2) : ms }, false, now);
+        const updated = circuitUpdate({ ...work, avgMs: work.avgMs ? Math.round((work.avgMs + ms) / 2) : ms }, false, now);
         opts.onModelUpdate?.(updated);
         usage = bumpUsage(usage, provider.id, model.id, now);
         opts.onUsage?.(usage);
@@ -579,8 +580,8 @@ export async function runAI(opts: {
         break;
       } catch (e: any) {
         tried.push({ providerId: provider.id, modelId: model.modelId, error: String(e?.message || 'ERROR') });
-        const updated = circuitUpdate(model, true, now);
-        opts.onModelUpdate?.(updated);
+        work = circuitUpdate(work, true, now);
+        opts.onModelUpdate?.(work);
         // key ঘুরিয়ে আবার চেষ্টা (একাধিক key থাকলে)
       }
     }
@@ -588,14 +589,23 @@ export async function runAI(opts: {
       // দ্বিতীয় মতামত (ঐচ্ছিক): ভিন্ন প্রোভাইডারের একটি মডেল দিয়ে তুলনা
       let second: RunAiResult['secondOpinion'] = null;
       if (opts.settings.secondOpinion) {
-        const other = ranked.find(x => x.provider.id !== provider.id);
+        // দ্বিতীয় মতামতও ফ্রি-লিমিটের অধীন: লিমিট-পেরোনো প্রোভাইডার বাদ, usage গণনা হয়।
+        const other = ranked.find(x => x.provider.id !== provider.id && !overLimit(x.provider, usage, now));
         if (other && isFreeModel(other.provider, other.model.modelId, opts.discoveredFree[other.provider.id] || [])) {
+          const okeys = opts.keyMap[other.provider.id] || [];
+          const t2start = Date.now();
           try {
-            const okeys = opts.keyMap[other.provider.id] || [];
             const t2 = await callAdapter(other.provider, okeys[0] || '', other.model.modelId, safeMessages, opts.transport, opts.accountMap[other.provider.id] || '');
+            const ms2 = Date.now() - t2start;
+            opts.onModelUpdate?.(circuitUpdate({ ...other.model, avgMs: other.model.avgMs ? Math.round((other.model.avgMs + ms2) / 2) : ms2 }, false, now));
+            usage = bumpUsage(usage, other.provider.id, other.model.id, now);
+            opts.onUsage?.(usage);
             const d1 = extractDirection(firstSuccess.text), d2 = extractDirection(t2);
             second = { agree: d1 !== null && d1 === d2, providerId: other.provider.id, modelId: other.model.modelId };
-          } catch { second = { agree: false, providerId: other.provider.id, modelId: other.model.modelId }; }
+          } catch {
+            opts.onModelUpdate?.(circuitUpdate(other.model, true, now));
+            second = { agree: false, providerId: other.provider.id, modelId: other.model.modelId };
+          }
         }
       }
       return { ok: true, text: firstSuccess.text, providerId: firstSuccess.providerId, modelId: firstSuccess.modelId, secondOpinion: second, tried };
@@ -719,6 +729,7 @@ const BASE_SYSTEM_BN = [
   'ডেটা/নিয়ম অসম্পূর্ণ হলে স্পষ্ট বলুন "এখন ট্রেড নয়"। সংখ্যা বানাবেন না।',
   'উত্তর দিন ঠিক ৫ অংশে: ১) ডেটার অবস্থা ২) মার্কেট বায়াস ৩) কোন স্ট্র্যাটেজি নিয়ম মিলেছে/মেলেনি ৪) এন্ট্রি/SL/টার্গেট/RR (শুধু ব্যাখ্যা, হিসাব প্রোগ্রাম করবে) ৫) ঝুঁকির সতর্কতা।',
   'লট সাইজ/রিস্ক:রিওয়ার্ড/মূল্যের হিসাব আপনি করবেন না — শুধু নিয়ম মেলানোর ব্যাখ্যা দিন।',
+  'ইন্ডিকেটর ব্লক থাকলে ট্রেন্ড (EMA), মোমেন্টাম (RSI) ও সাপোর্ট/রেজিস্ট্যান্স একদিকে মিলছে কি না দেখুন — তিনটি একদিকে না মিললে দিক-নির্দেশনা দেবেন না, "এখন ট্রেড নয়" বলুন। শুধু প্রদত্ত ইন্ডিকেটর সংখ্যা ব্যবহার করুন।',
   `উত্তরের শেষে ঠিক এই লাইনটি দিন: "${BOT_DISCLAIMER}"`,
 ].join('\n');
 

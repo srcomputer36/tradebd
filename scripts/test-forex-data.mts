@@ -15,7 +15,7 @@ import fs from 'fs';
 import { buildKnowledgeExport, mergeKnowledgeImport } from '../server-forex-bot';
 import {
   parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, parseBotTiingo, parseBotPolygon, sanitizeBotCandles, aggregateBot,
-  botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary,
+  botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary, botIndicators,
   getMarketContext, clearDataCache, fetchBotFeed, dataKeys, dataKeySources, DEFAULT_PAIRS, BOT_TF,
   interpretDataSourceTest, testDataSource, tiingoTicker, polygonTicker, TIINGO_FREQ, POLYGON_TF, pipSizeOf,
   type BotCandle, type BotFeed, type Transport,
@@ -242,6 +242,20 @@ const ctxForced = await getMarketContext('EUR/USD', '1h', { knowledge: [], keyMa
 ck('force=true bypasses cache', ctxForced.cached === false);
 // buildSummary parity on the working context
 ck('buildSummary parity', eq(buildSummary('EUR/USD', '1h', DEFAULT_PAIRS[0], ctxGood.status, ctxGood.quality, ctxGood.candles), await phpFn('tb_data_build_summary', ['EUR/USD', '1h', DEFAULT_PAIRS[0], ctxGood.status, ctxGood.quality, ctxGood.candles])));
+
+console.log('--- botIndicators (grounded summary) Node↔PHP parity ---');
+const trendCandles = (n: number, dir: number): BotCandle[] => { const out: BotCandle[] = []; let p = 1.10; for (let i = 0; i < n; i++) { const o = p; const c = +(p + dir * 0.0010).toFixed(5); out.push({ time: BASE + i * 3600000, open: o, high: Math.max(o, c) + 0.0003, low: Math.min(o, c) - 0.0003, close: c, volume: 100 }); p = c; } return out; };
+const upC = trendCandles(250, 1), downC = trendCandles(250, -1), shortC = genCandles(10, 3600000, 1.08);
+ck('botIndicators parity (80 real bars)', eq(botIndicators(ctxGood.candles, 0.0001, 5), await phpFn('tb_data_bot_indicators', [ctxGood.candles, 0.0001, 5])));
+ck('botIndicators parity (uptrend 250)', eq(botIndicators(upC, 0.0001, 5), await phpFn('tb_data_bot_indicators', [upC, 0.0001, 5])));
+ck('botIndicators parity (downtrend 250)', eq(botIndicators(downC, 0.0001, 5), await phpFn('tb_data_bot_indicators', [downC, 0.0001, 5])));
+ck('botIndicators parity (short 10)', eq(botIndicators(shortC, 0.0001, 5), await phpFn('tb_data_bot_indicators', [shortC, 0.0001, 5])));
+ck('uptrend detected', botIndicators(upC, 0.0001, 5).trend === 'UPTREND', JSON.stringify(botIndicators(upC, 0.0001, 5)));
+ck('downtrend detected', botIndicators(downC, 0.0001, 5).trend === 'DOWNTREND');
+ck('short series: emas null + RANGE', botIndicators(shortC, 0.0001, 5).ema20 === null && botIndicators(shortC, 0.0001, 5).trend === 'RANGE');
+ck('steady uptrend RSI=100', botIndicators(upC, 0.0001, 5).rsi14 === 100);
+ck('summary has indicator + S/R lines', ctxGood.summaryBn.includes('ইন্ডিকেটর (প্রোগ্রাম-হিসাবকৃত)') && ctxGood.summaryBn.includes('সাপোর্ট/রেজিস্ট্যান্স'));
+ck('JPY pip ATR parity', eq(botIndicators(upC, 0.01, 3), await phpFn('tb_data_bot_indicators', [upC, 0.01, 3])));
 
 console.log('--- PHP routes (admin gate, config, quote, refresh) ---');
 const handler = new PHPRequestHandler({ php, documentRoot: '/www', absoluteUrl: 'http://localhost', cookieStore: false, rewriteRules: [{ match: /^\/api\/analysis(\/.*)?$/, replacement: '/api-analysis.php' }] });

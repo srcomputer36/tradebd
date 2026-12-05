@@ -439,6 +439,64 @@ function tb_data_pick_chosen($feeds, $tf) {
     return $real[0];
 }
 
+/* প্রোগ্রাম-হিসাবকৃত ইন্ডিকেটর (Node botIndicators-র হুবহু মিরর)।
+   rounding = floor(x·10^d + 0.5)/10^d — JS/PHP বিট-অভিন্ন ফলাফল। */
+function tb_data_ind_round($v, $d) { $f = pow(10, $d); return floor($v * $f + 0.5) / $f; }
+function tb_data_bot_indicators($candles, $pip, $digits) {
+    $closes = [];
+    foreach ($candles as $c) $closes[] = (float) $c['close'];
+    $n = count($closes);
+    $ema = function ($period) use ($closes, $n, $digits) {
+        if ($n < $period) return null;
+        $k = 2 / ($period + 1);
+        $e = 0.0; for ($i = 0; $i < $period; $i++) $e += $closes[$i]; $e /= $period;
+        for ($i = $period; $i < $n; $i++) $e = $closes[$i] * $k + $e * (1 - $k);
+        return tb_data_ind_round($e, $digits);
+    };
+    $ema20 = $ema(20); $ema50 = $ema(50); $ema200 = $ema(200);
+    $rsi14 = null;
+    if ($n >= 15) {
+        $gain = 0.0; $loss = 0.0;
+        for ($i = 1; $i <= 14; $i++) { $d = $closes[$i] - $closes[$i - 1]; if ($d >= 0) $gain += $d; else $loss -= $d; }
+        $ag = $gain / 14; $al = $loss / 14;
+        for ($i = 15; $i < $n; $i++) { $d = $closes[$i] - $closes[$i - 1]; $ag = ($ag * 13 + max($d, 0)) / 14; $al = ($al * 13 + max(-$d, 0)) / 14; }
+        $rsi14 = tb_data_ind_round($al == 0 ? 100 : 100 - 100 / (1 + $ag / $al), 1);
+    }
+    $atrPips = null;
+    if ($n >= 15 && $pip > 0) {
+        $trs = [];
+        for ($i = 1; $i < $n; $i++) { $h = $candles[$i]['high']; $l = $candles[$i]['low']; $pc = $candles[$i - 1]['close']; $trs[] = max($h - $l, abs($h - $pc), abs($l - $pc)); }
+        $a = 0.0; for ($i = 0; $i < 14; $i++) $a += $trs[$i]; $a /= 14;
+        $tn = count($trs); for ($i = 14; $i < $tn; $i++) $a = ($a * 13 + $trs[$i]) / 14;
+        $atrPips = tb_data_ind_round($a / $pip, 1);
+    }
+    $recent = array_slice($candles, -20);
+    $swingHigh = null; $swingLow = null;
+    if (count($recent)) {
+        $hi = $recent[0]['high']; $lo = $recent[0]['low'];
+        foreach ($recent as $c) { if ($c['high'] > $hi) $hi = $c['high']; if ($c['low'] < $lo) $lo = $c['low']; }
+        $swingHigh = tb_data_ind_round($hi, $digits); $swingLow = tb_data_ind_round($lo, $digits);
+    }
+    $trend = 'RANGE';
+    $last = $n ? $closes[$n - 1] : 0;
+    if ($ema20 !== null && $ema50 !== null && $ema200 !== null) {
+        if ($ema20 > $ema50 && $ema50 > $ema200 && $last > $ema20) $trend = 'UPTREND';
+        elseif ($ema20 < $ema50 && $ema50 < $ema200 && $last < $ema20) $trend = 'DOWNTREND';
+    }
+    return ['ema20' => $ema20, 'ema50' => $ema50, 'ema200' => $ema200, 'rsi14' => $rsi14, 'atrPips' => $atrPips, 'swingHigh' => $swingHigh, 'swingLow' => $swingLow, 'trend' => $trend];
+}
+function tb_data_indicator_lines($pair, $pairCfg, $candles, $digits) {
+    $pip = ($pairCfg && isset($pairCfg['pip'])) ? $pairCfg['pip'] : tb_data_pip_size($pair);
+    $ind = tb_data_bot_indicators($candles, $pip, $digits);
+    $fmt = function ($n) use ($digits) { return sprintf('%.' . $digits . 'f', $n); };
+    $one = function ($n) { return sprintf('%.1f', $n); };
+    $orDash = function ($v, $f) { return $v === null ? '—' : $f($v); };
+    $trendBn = $ind['trend'] === 'UPTREND' ? 'ঊর্ধ্বমুখী' : ($ind['trend'] === 'DOWNTREND' ? 'নিম্নমুখী' : 'রেঞ্জ/মিশ্র');
+    $l1 = 'ইন্ডিকেটর (প্রোগ্রাম-হিসাবকৃত): EMA20=' . $orDash($ind['ema20'], $fmt) . ' EMA50=' . $orDash($ind['ema50'], $fmt) . ' EMA200=' . $orDash($ind['ema200'], $fmt) . ' | RSI14=' . $orDash($ind['rsi14'], $one) . ' | ATR14=' . $orDash($ind['atrPips'], $one) . ' পিপ | ট্রেন্ড: ' . $trendBn;
+    $l2 = 'সাপোর্ট/রেজিস্ট্যান্স (২০ ক্যান্ডেল): সাপোর্ট=' . $orDash($ind['swingLow'], $fmt) . ' রেজিস্ট্যান্স=' . $orDash($ind['swingHigh'], $fmt);
+    return $l1 . "\n" . $l2;
+}
+
 function tb_data_build_summary($pair, $tf, $pairCfg, $status, $quality, $candles) {
     $head = 'পেয়ার: ' . $pair . ' | টাইমফ্রেম: ' . $tf;
     if ($status['verdict'] !== 'OK' || !count($candles)) {
@@ -456,7 +514,7 @@ function tb_data_build_summary($pair, $tf, $pairCfg, $status, $quality, $candles
         $lines[] = $dt . ' UTC | O:' . $fmt($c['open']) . ' H:' . $fmt($c['high']) . ' L:' . $fmt($c['low']) . ' C:' . $fmt($c['close']);
     }
     $q = $quality ? 'ফ্রেশনেস: ' . $quality['freshness'] . ' (সর্বশেষ ক্যান্ডেল ' . $quality['ageMinutes'] . ' মিনিট আগে)' . ($quality['marketClosed'] ? ' [মার্কেট সাপ্তাহিক বন্ধ]' : '') : '';
-    $parts = [$head, 'ব্যবহৃত সোর্স: ' . $status['chosen'] . (count($status['sources']) > 1 ? ' (' . count($status['sources']) . 'টি সোর্স মিলিয়ে যাচাই)' : '') . '।', $q, 'সর্বশেষ close: ' . $fmt($last['close']) . ' | ক্যান্ডেল সংখ্যা: ' . count($candles), 'সাম্প্রতিক ক্যান্ডেল (আসল ডেটা, UTC):'];
+    $parts = [$head, 'ব্যবহৃত সোর্স: ' . $status['chosen'] . (count($status['sources']) > 1 ? ' (' . count($status['sources']) . 'টি সোর্স মিলিয়ে যাচাই)' : '') . '।', $q, 'সর্বশেষ close: ' . $fmt($last['close']) . ' | ক্যান্ডেল সংখ্যা: ' . count($candles), tb_data_indicator_lines($pair, $pairCfg, $candles, $digits), 'সাম্প্রতিক ক্যান্ডেল (আসল ডেটা, UTC):'];
     $parts = array_merge($parts, $lines);
     $parts[] = 'নির্দেশ: উপরের আসল সংখ্যা ছাড়া অন্য কোনো দাম বানাবেন না। লট/RR/মূল্যের হিসাব প্রোগ্রাম করবে, আপনি শুধু ব্যাখ্যা দিন।';
     return implode("\n", array_filter($parts, function ($x) { return $x !== ''; }));

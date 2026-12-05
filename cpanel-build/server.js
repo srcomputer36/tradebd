@@ -1208,13 +1208,14 @@ async function runAI(opts) {
       continue;
     }
     let succeeded = false;
+    let work = model;
     for (let ki = 0; ki < Math.max(1, keys.length); ki++) {
       const key = keys[ki % Math.max(1, keys.length)] || "";
       const start2 = Date.now();
       try {
         const text = await callAdapter(provider, key, model.modelId, safeMessages, opts.transport, account);
         const ms = Date.now() - start2;
-        const updated = circuitUpdate({ ...model, avgMs: model.avgMs ? Math.round((model.avgMs + ms) / 2) : ms }, false, now);
+        const updated = circuitUpdate({ ...work, avgMs: work.avgMs ? Math.round((work.avgMs + ms) / 2) : ms }, false, now);
         opts.onModelUpdate?.(updated);
         usage = bumpUsage(usage, provider.id, model.id, now);
         opts.onUsage?.(usage);
@@ -1223,21 +1224,27 @@ async function runAI(opts) {
         break;
       } catch (e) {
         tried.push({ providerId: provider.id, modelId: model.modelId, error: String(e?.message || "ERROR") });
-        const updated = circuitUpdate(model, true, now);
-        opts.onModelUpdate?.(updated);
+        work = circuitUpdate(work, true, now);
+        opts.onModelUpdate?.(work);
       }
     }
     if (succeeded && firstSuccess) {
       let second = null;
       if (opts.settings.secondOpinion) {
-        const other = ranked.find((x) => x.provider.id !== provider.id);
+        const other = ranked.find((x) => x.provider.id !== provider.id && !overLimit(x.provider, usage, now));
         if (other && isFreeModel(other.provider, other.model.modelId, opts.discoveredFree[other.provider.id] || [])) {
+          const okeys = opts.keyMap[other.provider.id] || [];
+          const t2start = Date.now();
           try {
-            const okeys = opts.keyMap[other.provider.id] || [];
             const t2 = await callAdapter(other.provider, okeys[0] || "", other.model.modelId, safeMessages, opts.transport, opts.accountMap[other.provider.id] || "");
+            const ms2 = Date.now() - t2start;
+            opts.onModelUpdate?.(circuitUpdate({ ...other.model, avgMs: other.model.avgMs ? Math.round((other.model.avgMs + ms2) / 2) : ms2 }, false, now));
+            usage = bumpUsage(usage, other.provider.id, other.model.id, now);
+            opts.onUsage?.(usage);
             const d1 = extractDirection(firstSuccess.text), d2 = extractDirection(t2);
             second = { agree: d1 !== null && d1 === d2, providerId: other.provider.id, modelId: other.model.modelId };
           } catch {
+            opts.onModelUpdate?.(circuitUpdate(other.model, true, now));
             second = { agree: false, providerId: other.provider.id, modelId: other.model.modelId };
           }
         }
@@ -1367,6 +1374,7 @@ var BASE_SYSTEM_BN = [
   '\u09A1\u09C7\u099F\u09BE/\u09A8\u09BF\u09AF\u09BC\u09AE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3 \u09B9\u09B2\u09C7 \u09B8\u09CD\u09AA\u09B7\u09CD\u099F \u09AC\u09B2\u09C1\u09A8 "\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC"\u0964 \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u09AC\u09BE\u09A8\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964',
   "\u0989\u09A4\u09CD\u09A4\u09B0 \u09A6\u09BF\u09A8 \u09A0\u09BF\u0995 \u09EB \u0985\u0982\u09B6\u09C7: \u09E7) \u09A1\u09C7\u099F\u09BE\u09B0 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u09E8) \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09AC\u09BE\u09AF\u09BC\u09BE\u09B8 \u09E9) \u0995\u09CB\u09A8 \u09B8\u09CD\u099F\u09CD\u09B0\u09CD\u09AF\u09BE\u099F\u09C7\u099C\u09BF \u09A8\u09BF\u09AF\u09BC\u09AE \u09AE\u09BF\u09B2\u09C7\u099B\u09C7/\u09AE\u09C7\u09B2\u09C7\u09A8\u09BF \u09EA) \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF/SL/\u099F\u09BE\u09B0\u09CD\u0997\u09C7\u099F/RR (\u09B6\u09C1\u09A7\u09C1 \u09AC\u09CD\u09AF\u09BE\u0996\u09CD\u09AF\u09BE, \u09B9\u09BF\u09B8\u09BE\u09AC \u09AA\u09CD\u09B0\u09CB\u0997\u09CD\u09B0\u09BE\u09AE \u0995\u09B0\u09AC\u09C7) \u09EB) \u099D\u09C1\u0981\u0995\u09BF\u09B0 \u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE\u0964",
   "\u09B2\u099F \u09B8\u09BE\u0987\u099C/\u09B0\u09BF\u09B8\u09CD\u0995:\u09B0\u09BF\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1/\u09AE\u09C2\u09B2\u09CD\u09AF\u09C7\u09B0 \u09B9\u09BF\u09B8\u09BE\u09AC \u0986\u09AA\u09A8\u09BF \u0995\u09B0\u09AC\u09C7\u09A8 \u09A8\u09BE \u2014 \u09B6\u09C1\u09A7\u09C1 \u09A8\u09BF\u09AF\u09BC\u09AE \u09AE\u09C7\u09B2\u09BE\u09A8\u09CB\u09B0 \u09AC\u09CD\u09AF\u09BE\u0996\u09CD\u09AF\u09BE \u09A6\u09BF\u09A8\u0964",
+  '\u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 \u09AC\u09CD\u09B2\u0995 \u09A5\u09BE\u0995\u09B2\u09C7 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 (EMA), \u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE (RSI) \u0993 \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F/\u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u098F\u0995\u09A6\u09BF\u0995\u09C7 \u09AE\u09BF\u09B2\u099B\u09C7 \u0995\u09BF \u09A8\u09BE \u09A6\u09C7\u0996\u09C1\u09A8 \u2014 \u09A4\u09BF\u09A8\u099F\u09BF \u098F\u0995\u09A6\u09BF\u0995\u09C7 \u09A8\u09BE \u09AE\u09BF\u09B2\u09B2\u09C7 \u09A6\u09BF\u0995-\u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6\u09A8\u09BE \u09A6\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE, "\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC" \u09AC\u09B2\u09C1\u09A8\u0964 \u09B6\u09C1\u09A7\u09C1 \u09AA\u09CD\u09B0\u09A6\u09A4\u09CD\u09A4 \u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09C1\u09A8\u0964',
   `\u0989\u09A4\u09CD\u09A4\u09B0\u09C7\u09B0 \u09B6\u09C7\u09B7\u09C7 \u09A0\u09BF\u0995 \u098F\u0987 \u09B2\u09BE\u0987\u09A8\u099F\u09BF \u09A6\u09BF\u09A8: "${BOT_DISCLAIMER}"`
 ].join("\n");
 function selectRelevantKnowledge(entries, question, maxChars) {
@@ -5501,6 +5509,63 @@ function pickChosenFeed(feeds, tf) {
   });
   return sorted[0];
 }
+var indRound = (v, d) => {
+  const f = Math.pow(10, d);
+  return Math.floor(v * f + 0.5) / f;
+};
+function botIndicators(candles, pip, digits) {
+  const closes = candles.map((c) => c.close);
+  const n = closes.length;
+  const ema = (period) => {
+    if (n < period) return null;
+    const k = 2 / (period + 1);
+    let e = 0;
+    for (let i = 0; i < period; i++) e += closes[i];
+    e /= period;
+    for (let i = period; i < n; i++) e = closes[i] * k + e * (1 - k);
+    return indRound(e, digits);
+  };
+  const ema20 = ema(20), ema50 = ema(50), ema200 = ema(200);
+  let rsi14 = null;
+  if (n >= 15) {
+    let gain = 0, loss = 0;
+    for (let i = 1; i <= 14; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d >= 0) gain += d;
+      else loss -= d;
+    }
+    let ag = gain / 14, al = loss / 14;
+    for (let i = 15; i < n; i++) {
+      const d = closes[i] - closes[i - 1];
+      ag = (ag * 13 + Math.max(d, 0)) / 14;
+      al = (al * 13 + Math.max(-d, 0)) / 14;
+    }
+    rsi14 = indRound(al === 0 ? 100 : 100 - 100 / (1 + ag / al), 1);
+  }
+  let atrPips = null;
+  if (n >= 15 && pip > 0) {
+    const trs = [];
+    for (let i = 1; i < n; i++) {
+      const h = candles[i].high, l = candles[i].low, pc = candles[i - 1].close;
+      trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
+    }
+    let a = 0;
+    for (let i = 0; i < 14; i++) a += trs[i];
+    a /= 14;
+    for (let i = 14; i < trs.length; i++) a = (a * 13 + trs[i]) / 14;
+    atrPips = indRound(a / pip, 1);
+  }
+  const recent = candles.slice(-20);
+  const swingHigh = recent.length ? indRound(Math.max(...recent.map((c) => c.high)), digits) : null;
+  const swingLow = recent.length ? indRound(Math.min(...recent.map((c) => c.low)), digits) : null;
+  let trend = "RANGE";
+  const last2 = n ? closes[n - 1] : 0;
+  if (ema20 != null && ema50 != null && ema200 != null) {
+    if (ema20 > ema50 && ema50 > ema200 && last2 > ema20) trend = "UPTREND";
+    else if (ema20 < ema50 && ema50 < ema200 && last2 < ema20) trend = "DOWNTREND";
+  }
+  return { ema20, ema50, ema200, rsi14, atrPips, swingHigh, swingLow, trend };
+}
 function buildSummary(pair, tf, pairCfg, status, quality, candles) {
   const head = `\u09AA\u09C7\u09AF\u09BC\u09BE\u09B0: ${pair} | \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE: ${tf}`;
   if (status.verdict !== "OK" || !candles.length) {
@@ -5520,10 +5585,21 @@ function buildSummary(pair, tf, pairCfg, status, quality, candles) {
     `\u09AC\u09CD\u09AF\u09AC\u09B9\u09C3\u09A4 \u09B8\u09CB\u09B0\u09CD\u09B8: ${status.chosen}${status.sources.length > 1 ? ` (${status.sources.length}\u099F\u09BF \u09B8\u09CB\u09B0\u09CD\u09B8 \u09AE\u09BF\u09B2\u09BF\u09AF\u09BC\u09C7 \u09AF\u09BE\u099A\u09BE\u0987)` : ""}\u0964`,
     q,
     `\u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 close: ${fmt(last2.close)} | \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u09B8\u0982\u0996\u09CD\u09AF\u09BE: ${candles.length}`,
+    indicatorLines(pair, pairCfg, candles, digits),
     "\u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 (\u0986\u09B8\u09B2 \u09A1\u09C7\u099F\u09BE, UTC):",
     ...lines,
     "\u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6: \u0989\u09AA\u09B0\u09C7\u09B0 \u0986\u09B8\u09B2 \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u099B\u09BE\u09DC\u09BE \u0985\u09A8\u09CD\u09AF \u0995\u09CB\u09A8\u09CB \u09A6\u09BE\u09AE \u09AC\u09BE\u09A8\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u09B2\u099F/RR/\u09AE\u09C2\u09B2\u09CD\u09AF\u09C7\u09B0 \u09B9\u09BF\u09B8\u09BE\u09AC \u09AA\u09CD\u09B0\u09CB\u0997\u09CD\u09B0\u09BE\u09AE \u0995\u09B0\u09AC\u09C7, \u0986\u09AA\u09A8\u09BF \u09B6\u09C1\u09A7\u09C1 \u09AC\u09CD\u09AF\u09BE\u0996\u09CD\u09AF\u09BE \u09A6\u09BF\u09A8\u0964"
   ].filter(Boolean).join("\n");
+}
+function indicatorLines(pair, pairCfg, candles, digits) {
+  const ind = botIndicators(candles, pairCfg?.pip ?? pipSizeOf(pair), digits);
+  const fmt = (n) => n.toFixed(digits);
+  const orDash = (v, f) => v == null ? "\u2014" : f(v);
+  const one = (n) => n.toFixed(1);
+  const trendBn = ind.trend === "UPTREND" ? "\u098A\u09B0\u09CD\u09A7\u09CD\u09AC\u09AE\u09C1\u0996\u09C0" : ind.trend === "DOWNTREND" ? "\u09A8\u09BF\u09AE\u09CD\u09A8\u09AE\u09C1\u0996\u09C0" : "\u09B0\u09C7\u099E\u09CD\u099C/\u09AE\u09BF\u09B6\u09CD\u09B0";
+  const l1 = `\u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 (\u09AA\u09CD\u09B0\u09CB\u0997\u09CD\u09B0\u09BE\u09AE-\u09B9\u09BF\u09B8\u09BE\u09AC\u0995\u09C3\u09A4): EMA20=${orDash(ind.ema20, fmt)} EMA50=${orDash(ind.ema50, fmt)} EMA200=${orDash(ind.ema200, fmt)} | RSI14=${orDash(ind.rsi14, one)} | ATR14=${orDash(ind.atrPips, one)} \u09AA\u09BF\u09AA | \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1: ${trendBn}`;
+  const l2 = `\u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F/\u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 (\u09E8\u09E6 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2): \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F=${orDash(ind.swingLow, fmt)} \u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8=${orDash(ind.swingHigh, fmt)}`;
+  return l1 + "\n" + l2;
 }
 function dataKeys() {
   const store = loadKeyStore();

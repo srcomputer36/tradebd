@@ -160,6 +160,22 @@ const mockSecondDis: Transport = async (url) => ({ ok: true, status: 200, json: 
 r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: emptyUsage, settings: { ...settings, secondOpinion: true }, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockSecondDis, now: nowFixed });
 ck('second opinion: different direction -> disagree', r2.ok && r2.secondOpinion?.agree === false, JSON.stringify(r2.secondOpinion));
 
+// secondOpinion counts usage for BOTH providers (free-quota fix)
+const usageSO: UsageStore = { version: 1, providers: {}, models: {} };
+await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: usageSO, settings: { ...settings, secondOpinion: true }, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockSecond, now: nowFixed });
+ck('second opinion bumps usage for both providers', (usageSO.providers.provA?.dayCount || 0) >= 1 && (usageSO.providers.provB?.dayCount || 0) >= 1, JSON.stringify(usageSO.providers));
+// secondOpinion skips a provider already at its free limit
+const dkSO = new Date(nowFixed).toISOString().slice(0, 10);
+const usageFull: UsageStore = { version: 1, providers: { provB: { dayKey: dkSO, dayCount: provB.limits.perDay, minKey: Math.floor(nowFixed / 60000), minCount: 0 } }, models: {} };
+r2 = await runAI({ task: 'analysis', messages: msgs, registry: reg2, providers: [provA, provB], usage: usageFull, settings: { ...settings, secondOpinion: true }, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockSecond, now: nowFixed });
+ck('second opinion skips over-limit provider', r2.ok && r2.secondOpinion === null, JSON.stringify(r2.secondOpinion));
+// multi-key failures accumulate failStreak toward cooldown (not reset per key)
+const regMK: RegistryStore = { version: 1, updatedAt: 0, models: [mk('mm', 'provK', ['big'], 100)] };
+const mkUpdates: ModelEntry[] = [];
+const mockAllFailK: Transport = async () => ({ ok: false, status: 401, json: null, text: 'bad' });
+await runAI({ task: 'analysis', messages: msgs, registry: regMK, providers: [provK], usage: emptyUsage, settings, keyMap: { provK: ['b1', 'b2', 'b3'] }, accountMap: {}, discoveredFree: { provK: ['mm'] }, transport: mockAllFailK, now: nowFixed, onModelUpdate: (m) => { mkUpdates.push(m); } });
+ck('multi-key failures accumulate failStreak to cooldown', mkUpdates.length === 3 && mkUpdates[2].failStreak === 3 && mkUpdates[2].status === 'cooldown', JSON.stringify(mkUpdates.map(m => ({ f: m.failStreak, s: m.status }))));
+
 // no active model -> clear Bengali notice
 r2 = await runAI({ task: 'analysis', messages: msgs, registry: { version: 1, updatedAt: 0, models: [] }, providers: [provA], usage: emptyUsage, settings, keyMap: keyMap2, accountMap: {}, discoveredFree: discFree, transport: mockFailover, now: nowFixed });
 ck('no model -> Bengali notice', !r2.ok && /কোনো সক্রিয় ফ্রি AI মডেল নেই/.test(r2.error || ''), JSON.stringify(r2.error));
@@ -537,6 +553,31 @@ const bRes = JSON.parse((await phpB.run({ code: battleCode })).text);
 ck('PHP battle picks 2 different providers', bRes.pairCount === 2 && bRes.sides[0].providerId !== bRes.sides[1].providerId, JSON.stringify(bRes));
 ck('PHP battle side A answers FROM_A (onlyModelId, no cross-failover)', bRes.sides[0].ok && bRes.sides[0].answer === 'FROM_A', JSON.stringify(bRes.sides[0]));
 ck('PHP battle side B answers FROM_B', bRes.sides[1].ok && bRes.sides[1].answer === 'FROM_B', JSON.stringify(bRes.sides[1]));
+
+console.log('--- PHP tb_ai_run secondOpinion + circuit parity ---');
+const rtSO = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 5 } });
+const phpSO = new PHP(rtSO); phpSO.mkdir('/www');
+for (const f of ['analysis-engine.php', 'ai-providers-engine.php']) phpSO.writeFile('/www/' + f, fs.readFileSync('public/' + f, 'utf8'));
+const soCtx = { ...battleCtx, settings: { ...battleCtx.settings, secondOpinion: true } };
+const soCode = `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);
+  if(!function_exists('tb_ai_http')){ function tb_ai_http($u,$m,$h,$b,$t=null){ return ['ok'=>true,'status'=>200,'json'=>['choices'=>[['message'=>['content'=>'BUY']]]],'text'=>'']; } }
+  require_once '/www/analysis-engine.php'; require_once '/www/ai-providers-engine.php';
+  $ctx=json_decode('${JSON.stringify(soCtx).replace(/'/g, "\\'")}',true);
+  $r=tb_ai_run('analysis',[['role'=>'user','content'=>'hi']],$ctx);
+  echo json_encode(['ok'=>$r['ok'],'second'=>$r['secondOpinion'],'avgA'=>$r['registry']['models'][0]['avgMs'],'usageA'=>$r['usage']['providers']['provA']['dayCount'],'usageB'=>$r['usage']['providers']['provB']['dayCount']],JSON_UNESCAPED_UNICODE);`;
+const soRes = JSON.parse((await phpSO.run({ code: soCode })).text);
+ck('PHP secondOpinion agree parity', soRes.ok && soRes.second && soRes.second.agree === true, JSON.stringify(soRes));
+ck('PHP secondOpinion bumps both usage', soRes.usageA >= 1 && soRes.usageB >= 1, JSON.stringify(soRes));
+ck('PHP circuit avgMs updated', soRes.avgA > 0, JSON.stringify(soRes));
+const failCtx = { ...battleCtx, settings: { ...battleCtx.settings, secondOpinion: false }, keyMap: { provA: ['b1', 'b2', 'b3'], provB: ['kB'] }, registry: { version: 1, updatedAt: 0, models: [mk('m1', 'provA', ['reasoning', 'big'], 100)] }, discoveredFree: { provA: ['m1'], provB: ['m2'] } };
+const failCode = `<?php if(!defined('TB_ANALYSIS_API'))define('TB_ANALYSIS_API',true);
+  if(!function_exists('tb_ai_http')){ function tb_ai_http($u,$m,$h,$b,$t=null){ return ['ok'=>false,'status'=>401,'json'=>null,'text'=>'bad']; } }
+  require_once '/www/analysis-engine.php'; require_once '/www/ai-providers-engine.php';
+  $ctx=json_decode('${JSON.stringify(failCtx).replace(/'/g, "\\'")}',true);
+  $r=tb_ai_run('analysis',[['role'=>'user','content'=>'hi']],$ctx);
+  echo json_encode(['ok'=>$r['ok'],'failStreak'=>$r['registry']['models'][0]['failStreak'],'status'=>$r['registry']['models'][0]['status']],JSON_UNESCAPED_UNICODE);`;
+const failRes = JSON.parse((await phpSO.run({ code: failCode })).text);
+ck('PHP multi-key failStreak -> cooldown parity', failRes.ok === false && failRes.failStreak === 3 && failRes.status === 'cooldown', JSON.stringify(failRes));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
