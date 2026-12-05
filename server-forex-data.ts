@@ -433,6 +433,66 @@ export async function fetchBotFeed(source: string, pair: BotPair, tf: string, ke
 /*  ক্যাশ + অর্কেস্ট্রেশন                                              */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/*  Key ডায়াগনস্টিক — একটি সোর্সের key আসলে কাজ করছে কি না            */
+/* ------------------------------------------------------------------ */
+export interface DataSourceTestResult {
+  source: string; ok: boolean; keyPresent: boolean; bars: number;
+  lastClose: number | null; apiMessage: string | null; detailBn: string;
+}
+
+// বিশুদ্ধ ব্যাখ্যা (নেটওয়ার্ক ছাড়া) — Node↔PHP প্যারিটি এখানে পরীক্ষা হয়।
+// ok/status/json = আসল HTTP উত্তর; key ভুল/কোটা/নেটওয়ার্ক কোনটি তা আলাদা করে।
+export function interpretDataSourceTest(source: string, key: string, ok: boolean, status: number, json: any): DataSourceTestResult {
+  const src = String(source || '').toLowerCase();
+  const keyPresent = src === 'yahoo' ? true : !!key;
+  const base: DataSourceTestResult = { source: src, ok: false, keyPresent, bars: 0, lastClose: null, apiMessage: null, detailBn: '' };
+  if (!['yahoo', 'twelvedata', 'alphavantage'].includes(src)) return { ...base, detailBn: 'অজানা সোর্স।' };
+  if (src !== 'yahoo' && !key) return { ...base, detailBn: 'key নেই — আগে key যুক্ত করুন।' };
+  // API-এর নিজস্ব ত্রুটি বার্তা বের করি (key ভুল / কোটা শেষ ইত্যাদি)।
+  let apiMessage: string | null = null;
+  if (src === 'twelvedata' && json && (json.status === 'error' || json.code)) apiMessage = String(json.message || json.code || '');
+  if (src === 'alphavantage' && json) apiMessage = json['Error Message'] || json['Note'] || json['Information'] || null;
+  if (src === 'yahoo' && json && json.chart && json.chart.error) apiMessage = String(json.chart.error.description || json.chart.error.code || '');
+  const map = BOT_TF['1h'];
+  const parsed = src === 'yahoo' ? parseBotYahoo(json, undefined)
+    : src === 'twelvedata' ? parseBotTwelveData(json)
+    : parseBotAlphaVantage(json, undefined);
+  if (parsed && parsed.length) {
+    const last = parsed[parsed.length - 1].close;
+    return { ...base, ok: true, bars: parsed.length, lastClose: last, detailBn: `কাজ করছে — ${parsed.length}টি ক্যান্ডেল, সর্বশেষ দাম ${last}।` };
+  }
+  if (apiMessage) return { ...base, apiMessage, detailBn: `API ত্রুটি: ${apiMessage}` };
+  if (!ok) return { ...base, detailBn: `সার্ভার সাড়া দেনি (HTTP ${status}) — key ভুল বা কোটা শেষ হতে পারে।` };
+  return { ...base, detailBn: 'ডেটা পাওয়া যায়নি — key ভুল/কোটা শেষ হতে পারে।' };
+}
+
+// একটি সোর্সের key দিয়ে আসল EUR/USD 1h ডেটা এনে পরীক্ষা করে (শুধু ডায়াগনস্টিক)।
+export async function testDataSource(source: string, key: string, transport: Transport, now: number): Promise<DataSourceTestResult> {
+  const src = String(source || '').toLowerCase();
+  const pair = DEFAULT_PAIRS.find(p => p.symbol === 'EUR/USD')!;
+  const map = BOT_TF['1h'];
+  if (!['yahoo', 'twelvedata', 'alphavantage'].includes(src)) return interpretDataSourceTest(src, key, false, 0, null);
+  if (src !== 'yahoo' && !key) return interpretDataSourceTest(src, key, false, 0, null);
+  let url = ''; let headers: Record<string, string> = {}; let timeoutMs = 10000;
+  if (src === 'yahoo') {
+    url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair.yahoo || '')}?interval=${map.yahoo.interval}&range=${map.yahoo.range}&includePrePost=false`;
+    headers = { 'User-Agent': MARKET_UA, Accept: 'application/json' }; timeoutMs = 8000;
+  } else if (src === 'twelvedata') {
+    url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(pair.twelvedata!)}&interval=${map.td}&outputsize=${TARGET_BARS}&apikey=${encodeURIComponent(key)}`;
+  } else {
+    const [from, to] = (pair.alphavantage || '').split('/');
+    url = `https://www.alphavantage.co/query?function=${map.avFn}&from_symbol=${from}&to_symbol=${to}&outputsize=full&apikey=${encodeURIComponent(key)}`;
+    if (map.av) url += `&interval=${map.av}`; timeoutMs = 12000;
+  }
+  try {
+    const r = await transport(url, { method: 'GET', headers, timeoutMs });
+    return interpretDataSourceTest(src, key, r.ok, r.status, r.json);
+  } catch {
+    return { source: src, ok: false, keyPresent: src === 'yahoo' ? true : !!key, bars: 0, lastClose: null, apiMessage: null, detailBn: 'নেটওয়ার্ক ত্রুটি — সার্ভারে পৌঁছানো যায়নি।' };
+  }
+}
+
 const dataCache = new Map<string, { ctx: BotMarketContext; at: number }>();
 export function clearDataCache(): void { dataCache.clear(); }
 
@@ -628,5 +688,15 @@ export function registerForexDataRoutes(app: Express): void {
       return res.json({ status: 'success', cleared: true, pair: ctx.pair, tf: ctx.tf, ok: ctx.ok, verdict: ctx.verdict, chosen: ctx.chosen, messagesBn: ctx.status.messagesBn });
     }
     res.json({ status: 'success', cleared: true });
+  });
+
+  // একটি সোর্সের key কাজ করছে কি না — আসল ডেটা এনে ডায়াগনস্টিক (key কখনো ফেরত না)।
+  app.get(`${BASE}/data/test`, requireAnalysisAdmin, async (req: Request, res: Response) => {
+    const source = String(req.query.source || '').trim().toLowerCase();
+    if (!['yahoo', 'twelvedata', 'alphavantage'].includes(source)) return res.status(400).json({ status: 'error', error: 'সোর্স বাছাই করুন (yahoo / twelvedata / alphavantage)।' });
+    const keys = dataKeys();
+    const key = (keys as any)[source] || '';
+    const result = await testDataSource(source, key, fetchTransport, Date.now());
+    res.json({ status: 'success', ...result });
   });
 }

@@ -17,6 +17,7 @@ import {
   parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, sanitizeBotCandles, aggregateBot,
   botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary,
   getMarketContext, clearDataCache, fetchBotFeed, dataKeys, dataKeySources, DEFAULT_PAIRS, BOT_TF,
+  interpretDataSourceTest, testDataSource,
   type BotCandle, type BotFeed, type Transport,
 } from '../server-forex-data';
 
@@ -265,6 +266,52 @@ r = await req('/api/analysis/bot/data/config', { token });
 ck('data/config shows panel keySource', r.status === 200 && r.json.keySource?.twelvedata === 'panel');
 r = await req('/api/analysis/bot/data/keys/remove', { method: 'POST', token, csrf, body: { source: 'twelvedata' } });
 ck('data/keys/remove clears panel key', r.status === 200 && r.json.keyPresent === false);
+
+/* ==================== key ডায়াগনস্টিক (কোন key কাজ করছে না) ==================== */
+console.log('--- data-source key test: interpret parity ---');
+const interpCases: Array<[string, string, boolean, number, any]> = [
+  ['twelvedata', 'k', true, 200, tdJson(cs80)],
+  ['twelvedata', 'k', false, 401, { status: 'error', code: 401, message: 'apikey incorrect' }],
+  ['alphavantage', 'k', true, 200, { Note: 'quota exceeded for the day' }],
+  ['alphavantage', 'k', true, 200, { 'Error Message': 'Invalid API call' }],
+  ['alphavantage', 'k', true, 200, avJson(cs80, '60min')],
+  ['yahoo', '', true, 200, yahooJson(cs80)],
+  ['yahoo', '', false, 404, { chart: { error: { code: 'Not Found', description: 'No data found' } } }],
+  ['evil', 'k', true, 200, {}],
+  ['twelvedata', '', true, 200, {}],
+  ['twelvedata', 'k', false, 500, null],
+];
+for (const [src, key, ok, status, json] of interpCases) {
+  const nodeR = interpretDataSourceTest(src, key, ok, status, json);
+  const phpR = await phpFn('tb_data_test_interpret', [src, key, ok, status, json]);
+  ck('interpret parity: ' + src + '/' + status + '/' + (json && json.Note ? 'quota' : json && json.message ? 'err' : 'data'), eq(nodeR, phpR));
+}
+ck('interpret TD success ok', interpretDataSourceTest('twelvedata', 'k', true, 200, tdJson(cs80)).ok === true);
+ck('interpret TD bad-key msg', interpretDataSourceTest('twelvedata', 'k', false, 401, { status: 'error', code: 401, message: 'apikey incorrect' }).apiMessage === 'apikey incorrect');
+ck('interpret AV quota msg', String(interpretDataSourceTest('alphavantage', 'k', true, 200, { Note: 'quota exceeded' }).apiMessage).includes('quota'));
+ck('interpret no-key', interpretDataSourceTest('twelvedata', '', true, 200, {}).keyPresent === false);
+// Node testDataSource with mock transport (নেটওয়ার্ক ছাড়া)
+const mockOk: Transport = async () => ({ ok: true, status: 200, json: tdJson(cs80), text: '' });
+const mockErr: Transport = async () => ({ ok: false, status: 401, json: { status: 'error', code: 401, message: 'bad key' }, text: '' });
+ck('testDataSource mock ok', (await testDataSource('twelvedata', 'k', mockOk, BASE)).ok === true);
+ck('testDataSource mock err', (await testDataSource('twelvedata', 'k', mockErr, BASE)).apiMessage === 'bad key');
+ck('testDataSource no-key short-circuit', (await testDataSource('twelvedata', '', mockOk, BASE)).keyPresent === false);
+// PHP রুট: data/test
+r = await req('/api/analysis/bot/data/test?source=twelvedata');
+ck('data/test gated 401', r.status === 401);
+r = await req('/api/analysis/bot/data/test?source=evil', { token });
+ck('data/test bad source → 400', r.status === 400);
+r = await req('/api/analysis/bot/data/test?source=twelvedata', { token });
+ck('data/test no-key → keyPresent false', r.status === 200 && r.json.keyPresent === false && r.json.ok === false);
+// PHP রুট: ai/providers/:id/test
+r = await req('/api/analysis/bot/ai/providers/openrouter/test', { method: 'POST' });
+ck('ai provider test gated 401', r.status === 401);
+r = await req('/api/analysis/bot/ai/providers/openrouter/test', { method: 'POST', token });
+ck('ai provider test no CSRF → 403', r.status === 403);
+r = await req('/api/analysis/bot/ai/providers/openrouter/test', { method: 'POST', token, csrf });
+ck('ai provider test no-key → keyPresent false', r.status === 200 && r.json.keyPresent === false && r.json.ok === false);
+r = await req('/api/analysis/bot/ai/providers/nope/test', { method: 'POST', token, csrf });
+ck('ai provider test unknown → 404', r.status === 404);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

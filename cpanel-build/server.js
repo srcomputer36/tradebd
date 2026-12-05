@@ -5019,6 +5019,54 @@ async function fetchBotFeed(source, pair, tf, key, transport, now) {
   }
   return null;
 }
+function interpretDataSourceTest(source, key, ok, status, json) {
+  const src = String(source || "").toLowerCase();
+  const keyPresent = src === "yahoo" ? true : !!key;
+  const base = { source: src, ok: false, keyPresent, bars: 0, lastClose: null, apiMessage: null, detailBn: "" };
+  if (!["yahoo", "twelvedata", "alphavantage"].includes(src)) return { ...base, detailBn: "\u0985\u099C\u09BE\u09A8\u09BE \u09B8\u09CB\u09B0\u09CD\u09B8\u0964" };
+  if (src !== "yahoo" && !key) return { ...base, detailBn: "key \u09A8\u09C7\u0987 \u2014 \u0986\u0997\u09C7 key \u09AF\u09C1\u0995\u09CD\u09A4 \u0995\u09B0\u09C1\u09A8\u0964" };
+  let apiMessage = null;
+  if (src === "twelvedata" && json && (json.status === "error" || json.code)) apiMessage = String(json.message || json.code || "");
+  if (src === "alphavantage" && json) apiMessage = json["Error Message"] || json["Note"] || json["Information"] || null;
+  if (src === "yahoo" && json && json.chart && json.chart.error) apiMessage = String(json.chart.error.description || json.chart.error.code || "");
+  const map = BOT_TF["1h"];
+  const parsed = src === "yahoo" ? parseBotYahoo(json, void 0) : src === "twelvedata" ? parseBotTwelveData(json) : parseBotAlphaVantage(json, void 0);
+  if (parsed && parsed.length) {
+    const last2 = parsed[parsed.length - 1].close;
+    return { ...base, ok: true, bars: parsed.length, lastClose: last2, detailBn: `\u0995\u09BE\u099C \u0995\u09B0\u099B\u09C7 \u2014 ${parsed.length}\u099F\u09BF \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2, \u09B8\u09B0\u09CD\u09AC\u09B6\u09C7\u09B7 \u09A6\u09BE\u09AE ${last2}\u0964` };
+  }
+  if (apiMessage) return { ...base, apiMessage, detailBn: `API \u09A4\u09CD\u09B0\u09C1\u099F\u09BF: ${apiMessage}` };
+  if (!ok) return { ...base, detailBn: `\u09B8\u09BE\u09B0\u09CD\u09AD\u09BE\u09B0 \u09B8\u09BE\u09DC\u09BE \u09A6\u09C7\u09A8\u09BF (HTTP ${status}) \u2014 key \u09AD\u09C1\u09B2 \u09AC\u09BE \u0995\u09CB\u099F\u09BE \u09B6\u09C7\u09B7 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7\u0964` };
+  return { ...base, detailBn: "\u09A1\u09C7\u099F\u09BE \u09AA\u09BE\u0993\u09DF\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF \u2014 key \u09AD\u09C1\u09B2/\u0995\u09CB\u099F\u09BE \u09B6\u09C7\u09B7 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7\u0964" };
+}
+async function testDataSource(source, key, transport, now) {
+  const src = String(source || "").toLowerCase();
+  const pair = DEFAULT_PAIRS.find((p) => p.symbol === "EUR/USD");
+  const map = BOT_TF["1h"];
+  if (!["yahoo", "twelvedata", "alphavantage"].includes(src)) return interpretDataSourceTest(src, key, false, 0, null);
+  if (src !== "yahoo" && !key) return interpretDataSourceTest(src, key, false, 0, null);
+  let url = "";
+  let headers = {};
+  let timeoutMs = 1e4;
+  if (src === "yahoo") {
+    url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair.yahoo || "")}?interval=${map.yahoo.interval}&range=${map.yahoo.range}&includePrePost=false`;
+    headers = { "User-Agent": MARKET_UA2, Accept: "application/json" };
+    timeoutMs = 8e3;
+  } else if (src === "twelvedata") {
+    url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(pair.twelvedata)}&interval=${map.td}&outputsize=${TARGET_BARS}&apikey=${encodeURIComponent(key)}`;
+  } else {
+    const [from, to] = (pair.alphavantage || "").split("/");
+    url = `https://www.alphavantage.co/query?function=${map.avFn}&from_symbol=${from}&to_symbol=${to}&outputsize=full&apikey=${encodeURIComponent(key)}`;
+    if (map.av) url += `&interval=${map.av}`;
+    timeoutMs = 12e3;
+  }
+  try {
+    const r = await transport(url, { method: "GET", headers, timeoutMs });
+    return interpretDataSourceTest(src, key, r.ok, r.status, r.json);
+  } catch {
+    return { source: src, ok: false, keyPresent: src === "yahoo" ? true : !!key, bars: 0, lastClose: null, apiMessage: null, detailBn: "\u09A8\u09C7\u099F\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u0995 \u09A4\u09CD\u09B0\u09C1\u099F\u09BF \u2014 \u09B8\u09BE\u09B0\u09CD\u09AD\u09BE\u09B0\u09C7 \u09AA\u09CC\u0981\u099B\u09BE\u09A8\u09CB \u09AF\u09BE\u09DF\u09A8\u09BF\u0964" };
+  }
+}
 var dataCache = /* @__PURE__ */ new Map();
 function clearDataCache() {
   dataCache.clear();
@@ -5193,6 +5241,14 @@ function registerForexDataRoutes(app2) {
     }
     res.json({ status: "success", cleared: true });
   });
+  app2.get(`${BASE2}/data/test`, requireAnalysisAdmin, async (req, res) => {
+    const source = String(req.query.source || "").trim().toLowerCase();
+    if (!["yahoo", "twelvedata", "alphavantage"].includes(source)) return res.status(400).json({ status: "error", error: "\u09B8\u09CB\u09B0\u09CD\u09B8 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C1\u09A8 (yahoo / twelvedata / alphavantage)\u0964" });
+    const keys = dataKeys();
+    const key = keys[source] || "";
+    const result = await testDataSource(source, key, fetchTransport, Date.now());
+    res.json({ status: "success", ...result });
+  });
 }
 
 // server-ai-routes.ts
@@ -5328,6 +5384,28 @@ function registerForexAiRoutes(app2) {
     s.overrides[p.id] = { ...s.overrides[p.id] || {}, priority: pr };
     if (!saveSettings(s)) return res.status(500).json({ status: "error", error: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u09AC\u09CD\u09AF\u09B0\u09CD\u09A5\u0964" });
     res.json({ status: "success", id: p.id, priority: pr });
+  });
+  app2.post(`${BASE}/ai/providers/:id/test`, requireAnalysisAdmin, async (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const ctx = gatherContext();
+    const p = ctx.providers.find((x) => x.id === req.params.id);
+    if (!p) return res.status(404).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09A8\u09C7\u0987\u0964" });
+    const keys = ctx.keyMap[p.id] || [];
+    if (!keys.length) return res.json({ status: "success", id: p.id, ok: false, keyPresent: false, modelsFound: 0, active: 0, detailBn: "key \u09A8\u09C7\u0987 \u2014 \u0986\u0997\u09C7 key \u09AF\u09C1\u0995\u09CD\u09A4 \u0995\u09B0\u09C1\u09A8\u0964" });
+    try {
+      const quick = (url, o) => fetchTransport(url, { ...o, timeoutMs: 12e3 });
+      const r = await runDiscovery({ providers: ctx.providers, settings: ctx.settings, registry: ctx.registry, keyMap: ctx.keyMap, accountMap: ctx.accountMap, transport: quick, onlyProviderId: p.id, probeLimit: 3 });
+      saveRegistry(r.registry);
+      saveSettings(r.settings);
+      const mine = r.registry.models.filter((m) => m.providerId === p.id && m.removedAt === 0);
+      const modelsFound = mine.length;
+      const active = mine.filter((m) => m.status === "active").length;
+      const ok = modelsFound > 0;
+      const detailBn = ok ? `\u0995\u09BE\u099C \u0995\u09B0\u099B\u09C7 \u2014 ${modelsFound}\u099F\u09BF \u09AE\u09A1\u09C7\u09B2 \u09AA\u09BE\u0993\u09DF\u09BE \u0997\u09C7\u099B\u09C7, ${active}\u099F\u09BF \u09B8\u0995\u09CD\u09B0\u09BF\u09DF\u0964` : "key \u09A6\u09BF\u09DF\u09C7 \u09AE\u09A1\u09C7\u09B2 \u09AA\u09BE\u0993\u09DF\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF \u2014 key \u09AD\u09C1\u09B2 \u09AC\u09BE \u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u0985\u09A8\u09C1\u09AA\u09B2\u09AC\u09CD\u09A7 \u09B9\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7\u0964";
+      res.json({ status: "success", id: p.id, ok, keyPresent: true, modelsFound, active, detailBn });
+    } catch {
+      res.json({ status: "success", id: p.id, ok: false, keyPresent: true, modelsFound: 0, active: 0, detailBn: "\u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09BE \u09AF\u09BE\u09DF\u09A8\u09BF \u2014 \u09A8\u09C7\u099F\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u0995/\u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09A4\u09CD\u09B0\u09C1\u099F\u09BF\u0964" });
+    }
   });
   app2.post(`${BASE}/ai/providers`, requireAnalysisAdmin, (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;

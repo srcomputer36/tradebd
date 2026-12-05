@@ -162,6 +162,29 @@ export function registerForexAiRoutes(app: Express): void {
     res.json({ status: 'success', id: p.id, priority: pr });
   });
 
+  /* ---------- একটি প্রোভাইডারের key কাজ করছে কি না পরীক্ষা ---------- */
+  app.post(`${BASE}/ai/providers/:id/test`, requireAnalysisAdmin, async (req: Request, res: Response) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const ctx = gatherContext();
+    const p = ctx.providers.find(x => x.id === req.params.id);
+    if (!p) return res.status(404).json({ status: 'error', error: 'প্রোভাইডার নেই।' });
+    const keys = ctx.keyMap[p.id] || [];
+    if (!keys.length) return res.json({ status: 'success', id: p.id, ok: false, keyPresent: false, modelsFound: 0, active: 0, detailBn: 'key নেই — আগে key যুক্ত করুন।' });
+    try {
+      const quick = (url: string, o: any) => fetchTransport(url, { ...o, timeoutMs: 12000 });
+      const r = await runDiscovery({ providers: ctx.providers, settings: ctx.settings, registry: ctx.registry, keyMap: ctx.keyMap, accountMap: ctx.accountMap, transport: quick, onlyProviderId: p.id, probeLimit: 3 });
+      saveRegistry(r.registry); saveSettings(r.settings);
+      const mine = r.registry.models.filter(m => m.providerId === p.id && m.removedAt === 0);
+      const modelsFound = mine.length;
+      const active = mine.filter(m => m.status === 'active').length;
+      const ok = modelsFound > 0;
+      const detailBn = ok ? `কাজ করছে — ${modelsFound}টি মডেল পাওয়া গেছে, ${active}টি সক্রিয়।` : 'key দিয়ে মডেল পাওয়া যায়নি — key ভুল বা প্রোভাইডার অনুপলব্ধ হতে পারে।';
+      res.json({ status: 'success', id: p.id, ok, keyPresent: true, modelsFound, active, detailBn });
+    } catch {
+      res.json({ status: 'success', id: p.id, ok: false, keyPresent: true, modelsFound: 0, active: 0, detailBn: 'পরীক্ষা করা যায়নি — নেটওয়ার্ক/প্রোভাইডার ত্রুটি।' });
+    }
+  });
+
   /* ---------- নতুন প্রোভাইডার যোগ (কোড না ছুঁয়ে) ---------- */
   app.post(`${BASE}/ai/providers`, requireAnalysisAdmin, (req: Request, res: Response) => {
     if (!requireAnalysisCsrf(req, res)) return;

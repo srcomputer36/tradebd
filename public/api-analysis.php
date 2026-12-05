@@ -1427,6 +1427,27 @@ if (preg_match('#^/bot/ai/providers/([a-z0-9_-]+)/(toggle|priority)$#', $route, 
     if (!tb_ai_save_settings($st)) tb_json_out(['status' => 'error', 'error' => 'সংরক্ষণ ব্যর্থ।'], 500);
     tb_json_out(['status' => 'success', 'id' => $pid, $action === 'toggle' ? 'enabled' : 'priority' => $val]);
 }
+if (preg_match('#^/bot/ai/providers/([a-z0-9_-]+)/test$#', $route, $tm) && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
+    $ctx = tb_ai_gather(); $pid = $tm[1];
+    $p = null; foreach ($ctx['providers'] as $pp) if ($pp['id'] === $pid) { $p = $pp; break; }
+    if (!$p) tb_json_out(['status' => 'error', 'error' => 'প্রোভাইডার নেই।'], 404);
+    if (count($ctx['keyMap'][$pid]) === 0) tb_json_out(['status' => 'success', 'id' => $pid, 'ok' => false, 'keyPresent' => false, 'modelsFound' => 0, 'active' => 0, 'detailBn' => 'key নেই — আগে key যুক্ত করুন।']);
+    @set_time_limit(120);
+    $modelsFound = 0; $active = 0; $ok = false;
+    try {
+        $r = tb_ai_run_discovery($ctx, $pid, 3);
+        tb_ai_save_registry($r['registry']); tb_ai_save_settings($r['settings']);
+        foreach ($r['registry']['models'] as $m) {
+            if ($m['providerId'] === $pid && $m['removedAt'] == 0) { $modelsFound++; if ($m['status'] === 'active') $active++; }
+        }
+        $ok = $modelsFound > 0;
+        $detailBn = $ok ? 'কাজ করছে — ' . $modelsFound . 'টি মডেল পাওয়া গেছে, ' . $active . 'টি সক্রিয়।' : 'key দিয়ে মডেল পাওয়া যায়নি — key ভুল বা প্রোভাইডার অনুপলব্ধ হতে পারে।';
+    } catch (Exception $e) {
+        $detailBn = 'পরীক্ষা করা যায়নি — নেটওয়ার্ক/প্রোভাইডার ত্রুটি।';
+    }
+    tb_json_out(['status' => 'success', 'id' => $pid, 'ok' => $ok, 'keyPresent' => true, 'modelsFound' => $modelsFound, 'active' => $active, 'detailBn' => $detailBn]);
+}
 if ($route === '/bot/ai/models/toggle' && $method === 'POST') {
     list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE); tb_require_csrf($s);
     $body = tb_request_body(); $id = substr(trim((string) ($body['id'] ?? '')), 0, 200);
@@ -1526,6 +1547,16 @@ if ($route === '/bot/data/refresh' && $method === 'POST') {
         tb_json_out(['status' => 'success', 'cleared' => true, 'pair' => $ctx['pair'], 'tf' => $ctx['tf'], 'ok' => $ctx['ok'], 'verdict' => $ctx['verdict'], 'chosen' => $ctx['chosen'], 'messagesBn' => $ctx['status']['messagesBn']]);
     }
     tb_json_out(['status' => 'success', 'cleared' => true]);
+}
+
+if ($route === '/bot/data/test' && $method === 'GET') {
+    tb_require_admin($TB_SESSIONS_FILE);
+    $source = strtolower(trim((string) ($_GET['source'] ?? '')));
+    if (!in_array($source, ['yahoo', 'twelvedata', 'alphavantage'], true)) tb_json_out(['status' => 'error', 'error' => 'সোর্স বাছাই করুন (yahoo / twelvedata / alphavantage)।'], 400);
+    $keys = tb_data_keys();
+    $key = isset($keys[$source]) ? $keys[$source] : '';
+    $result = tb_data_test_source($source, $key, tb_now_ms());
+    tb_json_out(array_merge(['status' => 'success'], $result));
 }
 
 /* ---------- §৮: সাজেশন (রুল-ম্যাচ স্কোর — win% নয়) ---------- */
