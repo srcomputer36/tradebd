@@ -37,10 +37,11 @@ function tb_suggest_normalize($raw) {
 }
 
 function tb_suggest_lot($balance, $riskPct, $slPips, $pipValue) {
-    if (!($slPips > 0) || !($pipValue > 0) || !($balance > 0)) return null;
-    $riskAmount = $balance * ($riskPct / 100);
-    $lot = $riskAmount / ($slPips * $pipValue);
-    return max(0.01, floor($lot * 100) / 100); // লট-স্টেপে নিচে round — ঝুঁকি-বাজেটের উপরে যায় না
+    if (!is_finite((float)$balance) || !is_finite((float)$riskPct) || !is_finite((float)$slPips) || !is_finite((float)$pipValue) || !($slPips > 0) || !($pipValue > 0) || !($balance > 0) || !($riskPct > 0)) return null;
+    $lot = ($balance * ($riskPct / 100)) / ($slPips * $pipValue);
+    if (!is_finite($lot) || !is_finite($lot * 100)) return null;
+    $floored = floor($lot * 100) / 100;
+    return $floored >= 0.01 ? $floored : null; // never force a minimum above risk budget
 }
 
 /** স্প্রেড অনুমান (পিপ) + সর্বোচ্চ সীমা; রোলওভার উইন্ডোতে স্প্রেড ~৩× ধরা হয়।
@@ -78,6 +79,7 @@ function tb_suggest_blocks($inp) {
     if (isset($inp['spreadPips']) && $inp['spreadPips'] !== null && isset($inp['maxSpreadPips']) && $inp['maxSpreadPips'] !== null && $inp['spreadPips'] > $inp['maxSpreadPips']) $out[] = 'স্প্রেড বেশি (' . $inp['spreadPips'] . ' পিপ)';
     if ($inp['score'] < $inp['threshold']) $out[] = 'রুল-ম্যাচ স্কোর ' . $inp['score'] . '% < থ্রেশহোল্ড ' . $inp['threshold'] . '%';
     if (empty($inp['hasSL'])) $out[] = 'স্টপ-লস নেই — ট্রেড নয়';
+    if (array_key_exists('hasSafeLot', $inp) && !$inp['hasSafeLot']) $out[] = 'ঝুঁকি-বাজেটে ন্যূনতম লট সম্ভব নয় — ট্রেড নয়';
     if ($inp['openSameBase'] >= $inp['maxOpenSameBase']) $out[] = 'একই বেস কারেন্সিতে ইতিমধ্যে ' . $inp['openSameBase'] . 'টি ওপেন';
     if ($inp['tradesToday'] >= $inp['maxTradesPerDay']) $out[] = 'দৈনিক ট্রেড ক্যাপ পূর্ণ';
     if ($inp['tradesWeek'] >= $inp['maxTradesPerWeek']) $out[] = 'সাপ্তাহিক ট্রেড ক্যাপ পূর্ণ';
@@ -93,7 +95,7 @@ function tb_suggest_card($inp) {
     $expiryBn = 'পরবর্তী ' . $inp['tf'] . ' ক্যান্ডেল ক্লোজের পরে আবার যাচাই করুন; পুরনো সেটআপে ঢুকবেন না।';
     $warningBn = $blocked
         ? 'এখন ট্রেড নয়: ' . implode('; ', $inp['blockReasons']) . '।'
-        : 'ঝুঁকি সীমিত রাখুন; লসের পরে লট বাড়াবেন না। এটি লাভের নিশ্চয়তা নয়।';
+        : 'লট অনুমান: পিপ ভ্যালু ও ব্রোকারের চুক্তি যাচাই করুন। লসের পরে লট বাড়াবেন না। এটি লাভের নিশ্চয়তা নয়।';
     return [
         'pair' => $inp['pair'], 'direction' => $inp['direction'], 'tf' => $inp['tf'], 'score' => $inp['score'],
         'entry' => $inp['entry'], 'slPrice' => $inp['slPrice'], 'slPips' => $inp['slPips'], 'tp1' => $inp['tp1'], 'tp2' => $inp['tp2'], 'rr' => $inp['rr'],
@@ -106,12 +108,12 @@ function tb_suggest_pick($cards, $threshold, $maxCards) {
     $eligible = [];
     foreach ($cards as $i => $c) if (!$c['blocked'] && $c['score'] >= $threshold) $eligible[] = $i;
     usort($eligible, function ($a, $b) use ($cards) {
-        return ($cards[$b]['score'] - $cards[$a]['score']) ?: (($cards[$b]['rr'] ?? 0) - ($cards[$a]['rr'] ?? 0));
+        return ($cards[$b]['score'] <=> $cards[$a]['score']) ?: (($cards[$b]['rr'] ?? 0) <=> ($cards[$a]['rr'] ?? 0)) ?: ($a <=> $b);
     });
     $topIdx = array_slice($eligible, 0, $maxCards);
     $topSet = array_flip($topIdx);
-    $top = []; $rejected = [];
-    foreach ($cards as $i => $c) { if (isset($topSet[$i])) $top[] = $c; else $rejected[] = $c; }
+    $top = []; foreach ($topIdx as $i) $top[] = $cards[$i];
+    $rejected = []; foreach ($cards as $i => $c) if (!isset($topSet[$i])) $rejected[] = $c;
     return ['cards' => $top, 'rejected' => $rejected];
 }
 
@@ -153,7 +155,9 @@ function tb_suggest_scan($tf, $settings, $pairs, $openSameBase, $tradesToday, $t
             $sym = $asset['symbol'];
             $pip = tb_data_pip_size($sym);
             $slPips = ($entry !== null && $sl !== null) ? tb_suggest_pips($entry, $sl, $pip) : null;
-            $lot = ($entry !== null && $slPips !== null) ? tb_suggest_lot($settings['balance'], $settings['riskPct'], $slPips, $settings['pipValue']) : null;
+            // Use unrounded distance for sizing; rounded display pips can understate risk.
+            $rawSlPips = ($entry !== null && $sl !== null && $pip > 0) ? abs($entry - $sl) / $pip : null;
+            $lot = $rawSlPips !== null ? tb_suggest_lot($settings['balance'], $settings['riskPct'], $rawSlPips, $settings['pipValue']) : null;
             $rr = $sug['riskReward'] !== null ? $sug['riskReward'] : (($entry !== null && $sl !== null && $sug['takeProfit1'] !== null) ? tb_suggest_rr($entry, $sl, $sug['takeProfit1']) : null);
             $dataOk = ($an['source']['verdict'] === 'OK') && ($an['dataSource'] === 'live');
             $newsActive = !empty($an['fundamental']['newsBlackout']['active']);
@@ -162,7 +166,7 @@ function tb_suggest_scan($tf, $settings, $pairs, $openSameBase, $tradesToday, $t
             $osb = 0;
             foreach (tb_suggest_base_currencies($sym) as $c) { $v = isset($openSameBase[$c]) ? (int) $openSameBase[$c] : 0; if ($v > $osb) $osb = $v; }
             $blockReasons = tb_suggest_blocks([
-                'dataOk' => $dataOk, 'newsActive' => $newsActive, 'score' => $score, 'threshold' => $settings['threshold'], 'hasSL' => $sl !== null,
+                'dataOk' => $dataOk, 'newsActive' => $newsActive, 'score' => $score, 'threshold' => $settings['threshold'], 'hasSL' => $sl !== null, 'hasSafeLot' => $lot !== null,
                 'spreadPips' => $entry !== null ? $spread['spreadPips'] : null, 'maxSpreadPips' => $spread['maxSpreadPips'],
                 'openSameBase' => $osb, 'maxOpenSameBase' => $settings['maxOpenSameBase'],
                 'tradesToday' => $tradesToday, 'maxTradesPerDay' => $settings['maxTradesPerDay'],

@@ -67,7 +67,7 @@ export const SuggestCardView: React.FC<{ card: SuggestCard; isBn: boolean }> = (
       </div>
 
       <div className="flex flex-wrap gap-1.5 text-[9px]">
-        <span className="px-1.5 py-0.5 rounded bg-[#083344] border border-[#155e75] text-[#06b6d4] font-bold">{t('লট', 'Lot')}: {card.lot != null ? card.lot : '—'}</span>
+        <span className="px-1.5 py-0.5 rounded bg-[#083344] border border-[#155e75] text-[#06b6d4] font-bold">{t('লট (আনুমানিক)', 'Lot (estimate)')}: {card.lot != null ? card.lot : '—'}</span>
         <span className="px-1.5 py-0.5 rounded bg-[#083344] border border-[#155e75] text-[#06b6d4] font-bold">{t('ঝুঁকি', 'Risk')}: {card.riskAmount != null ? card.riskAmount : '—'}</span>
       </div>
 

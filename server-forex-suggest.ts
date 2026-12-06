@@ -94,13 +94,14 @@ export function normalizeSuggestSettings(raw: any): SuggestSettings {
   };
 }
 
-/** লট = (ব্যালেন্স × ঝুঁকি%) ÷ (SL pips × pip value)। সর্বনিম্ন ০.০১।
+/** লট = (ব্যালেন্স × ঝুঁকি%) ÷ (SL pips × pip value)। বাজেটের বাইরে হলে null।
  *  লট-স্টেপে নিচে round (floor) — কখনো ঝুঁকি-বাজেটের উপরে যায় না। */
 export function calcLot(balance: number, riskPct: number, slPips: number, pipValue: number): number | null {
-  if (!(slPips > 0) || !(pipValue > 0) || !(balance > 0)) return null;
-  const riskAmount = balance * (riskPct / 100);
-  const lot = riskAmount / (slPips * pipValue);
-  return Math.max(0.01, Math.floor(lot * 100) / 100);
+  if (![balance, riskPct, slPips, pipValue].every(Number.isFinite) || !(slPips > 0) || !(pipValue > 0) || !(balance > 0) || !(riskPct > 0)) return null;
+  const lot = (balance * (riskPct / 100)) / (slPips * pipValue);
+  if (!Number.isFinite(lot) || !Number.isFinite(lot * 100)) return null;
+  const floored = Math.floor(lot * 100) / 100;
+  return floored >= 0.01 ? floored : null;
 }
 
 /** স্প্রেড অনুমান (পিপ) + সর্বোচ্চ সীমা; রোলওভার উইন্ডোতে স্প্রেড ~৩× ধরা হয়।
@@ -138,7 +139,7 @@ export function ruleMatchScore(matchedCount: number, totalCount: number): number
 
 export interface BlockInput {
   dataOk: boolean; newsActive: boolean; score: number; threshold: number;
-  hasSL: boolean; spreadPips?: number | null; maxSpreadPips?: number | null;
+  hasSL: boolean; hasSafeLot?: boolean; spreadPips?: number | null; maxSpreadPips?: number | null;
   openSameBase: number; maxOpenSameBase: number;
   tradesToday: number; maxTradesPerDay: number;
   tradesWeek: number; maxTradesPerWeek: number;
@@ -153,6 +154,7 @@ export function suggestBlocks(inp: BlockInput): string[] {
   if (inp.spreadPips != null && inp.maxSpreadPips != null && inp.spreadPips > inp.maxSpreadPips) out.push(`স্প্রেড বেশি (${inp.spreadPips} পিপ)`);
   if (inp.score < inp.threshold) out.push(`রুল-ম্যাচ স্কোর ${inp.score}% < থ্রেশহোল্ড ${inp.threshold}%`);
   if (!inp.hasSL) out.push('স্টপ-লস নেই — ট্রেড নয়');
+  if (inp.hasSafeLot === false) out.push('ঝুঁকি-বাজেটে ন্যূনতম লট সম্ভব নয় — ট্রেড নয়');
   if (inp.openSameBase >= inp.maxOpenSameBase) out.push(`একই বেস কারেন্সিতে ইতিমধ্যে ${inp.openSameBase}টি ওপেন`);
   if (inp.tradesToday >= inp.maxTradesPerDay) out.push('দৈনিক ট্রেড ক্যাপ পূর্ণ');
   if (inp.tradesWeek >= inp.maxTradesPerWeek) out.push('সাপ্তাহিক ট্রেড ক্যাপ পূর্ণ');
@@ -179,7 +181,7 @@ export function buildSuggestCard(inp: CardInput): SuggestCard {
   const expiryBn = `পরবর্তী ${inp.tf} ক্যান্ডেল ক্লোজের পরে আবার যাচাই করুন; পুরনো সেটআপে ঢুকবেন না।`;
   const warningBn = blocked
     ? `এখন ট্রেড নয়: ${inp.blockReasons.join('; ')}।`
-    : 'ঝুঁকি সীমিত রাখুন; লসের পরে লট বাড়াবেন না। এটি লাভের নিশ্চয়তা নয়।';
+    : 'লট অনুমান: পিপ ভ্যালু ও ব্রোকারের চুক্তি যাচাই করুন। লসের পরে লট বাড়াবেন না। এটি লাভের নিশ্চয়তা নয়।';
   return {
     pair: inp.pair, direction: inp.direction, tf: inp.tf, score: inp.score,
     entry: inp.entry, slPrice: inp.slPrice, slPips: inp.slPips, tp1: inp.tp1, tp2: inp.tp2, rr: inp.rr,
@@ -245,7 +247,8 @@ export async function scanSuggestions(opts: SuggestScanOptions): Promise<{ cards
       const sl = sug.stopLoss;
       const pip = pipSizeOf(asset.symbol);
       const slPips = entry != null && sl != null ? pipsBetween(entry, sl, pip) : null;
-      const lot = entry != null && slPips != null ? calcLot(settings.balance, settings.riskPct, slPips, settings.pipValue) : null;
+      const rawSlPips = entry != null && sl != null && pip > 0 ? Math.abs(entry - sl) / pip : null;
+      const lot = rawSlPips != null ? calcLot(settings.balance, settings.riskPct, rawSlPips, settings.pipValue) : null;
       const rr = sug.riskReward ?? (entry != null && sl != null && sug.takeProfit1 != null ? calcRR(entry, sl, sug.takeProfit1) : null);
       const dataOk = analysis.source.verdict === 'OK' && analysis.dataSource === 'live';
       const newsActive = analysis.fundamental?.newsBlackout?.active === true;
@@ -253,7 +256,7 @@ export async function scanSuggestions(opts: SuggestScanOptions): Promise<{ cards
       const spread = spreadAssessment(asset, entry ?? asset.basePrice, sessState);
       const openSameBase = Math.max(...baseCurrencies(asset.symbol).map(c => opts.openSameBase?.[c] ?? 0), 0);
       const blockReasons = suggestBlocks({
-        dataOk, newsActive, score, threshold: settings.threshold, hasSL: sl != null,
+        dataOk, newsActive, score, threshold: settings.threshold, hasSL: sl != null, hasSafeLot: lot != null,
         spreadPips: entry != null ? spread.spreadPips : null, maxSpreadPips: spread.maxSpreadPips,
         openSameBase, maxOpenSameBase: settings.maxOpenSameBase,
         tradesToday: opts.tradesToday ?? 0, maxTradesPerDay: settings.maxTradesPerDay,

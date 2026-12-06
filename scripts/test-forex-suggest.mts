@@ -41,11 +41,13 @@ ck('bad style → intraday', normalizeSuggestSettings({ style: 'yolo' }).style =
 console.log('--- lot / RR / pips / score math parity ---');
 ck('calcLot parity', eq(calcLot(1000, 1, 20, 10), await phpFn('tb_suggest_lot', [1000, 1, 20, 10])));
 ck('lot formula (1000×1%)÷(20×10)=0.05', calcLot(1000, 1, 20, 10) === 0.05);
-ck('lot min 0.01', calcLot(10, 0.1, 500, 10) === 0.01);
+ck('lot below broker minimum is not forced above budget', calcLot(10, 0.1, 500, 10) === null && await phpFn('tb_suggest_lot', [10, 0.1, 500, 10]) === null);
 ck('lot null when no SL', calcLot(1000, 1, 0, 10) === null);
 ck('lot floors — never above risk budget (0.1666→0.16)', calcLot(1000, 1, 6, 10) === 0.16);
 ck('lot floor parity', eq(calcLot(1000, 1, 6, 10), await phpFn('tb_suggest_lot', [1000, 1, 6, 10])));
 ck('floored lot risk ≤ budget', calcLot(1000, 1, 6, 10)! * 6 * 10 <= 10);
+ck('zero or negative risk never yields a lot', calcLot(1000, 0, 20, 10) === null && calcLot(1000, -1, 20, 10) === null && await phpFn('tb_suggest_lot', [1000, 0, 20, 10]) === null);
+ck('unrounded stop distance prevents sizing above budget', calcLot(1000, 1, 10.04, 10) === 0.09 && calcLot(1000, 1, 10.04, 10) === await phpFn('tb_suggest_lot', [1000, 1, 10.04, 10]));
 
 console.log('--- spread assessment parity (§৮ spread block now live) ---');
 const eurA = findAssetBySymbol('EUR/USD')!; const goldA = findAssetBySymbol('XAU/USD')!;
@@ -76,6 +78,8 @@ ck('data block', suggestBlocks({ ...baseBlock, dataOk: false }).some(x => x.incl
 ck('news block', suggestBlocks({ ...baseBlock, newsActive: true }).some(x => x.includes('খবর')));
 ck('score<threshold block', suggestBlocks({ ...baseBlock, score: 50 }).some(x => x.includes('থ্রেশহোল্ড')));
 ck('no-SL block', suggestBlocks({ ...baseBlock, hasSL: false }).some(x => x.includes('স্টপ-লস নেই')));
+const noLot = { ...baseBlock, hasSafeLot: false };
+ck('undersized risk budget blocks card in Node and PHP', suggestBlocks(noLot).some(x => x.includes('ন্যূনতম লট')) && eq(suggestBlocks(noLot), await phpFn('tb_suggest_blocks', [noLot])));
 ck('same-base block', suggestBlocks({ ...baseBlock, openSameBase: 2 }).some(x => x.includes('একই বেস')));
 ck('daily cap block', suggestBlocks({ ...baseBlock, tradesToday: 3 }).some(x => x.includes('দৈনিক')));
 ck('weekly cap block', suggestBlocks({ ...baseBlock, tradesWeek: 10 }).some(x => x.includes('সাপ্তাহিক')));
@@ -101,6 +105,9 @@ ck('pickTopCards parity', eq(picked, await phpFn('tb_suggest_pick', [cards, 80, 
 ck('top 3 by score, eligible only', picked.cards.length === 3 && picked.cards[0].pair === 'EUR/USD' && picked.cards[1].pair === 'GBP/USD' && picked.cards[2].pair === 'USD/JPY');
 ck('below-threshold + blocked rejected', picked.rejected.some(c => c.pair === 'AUD/USD') && picked.rejected.some(c => c.pair === 'USD/CAD'));
 ck('never more than 3', pickTopCards(cards, 50, 3).cards.length <= 3);
+const unsorted = [mk('low', 81), mk('tie-low-rr', 92, false, 1.5), mk('best', 96), mk('tie-high-rr', 92, false, 1.8)];
+const sortedResult = pickTopCards(unsorted, 80, 3);
+ck('PHP ranks unsorted cards and fractional RR ties correctly', eq(sortedResult, await phpFn('tb_suggest_pick', [unsorted, 80, 3])) && sortedResult.cards.map(c => c.pair).join(',') === 'best,tie-high-rr,tie-low-rr');
 
 console.log('--- PHP routes ---');
 const handler = new PHPRequestHandler({ php, documentRoot: '/www', absoluteUrl: 'http://localhost', cookieStore: false, rewriteRules: [{ match: /^\/api\/analysis(\/.*)?$/, replacement: '/api-analysis.php' }] });
