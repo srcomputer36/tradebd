@@ -1,0 +1,15 @@
+# cPanel: candle observation and backtest v2
+
+Independent PHP implementation inspired by the general ideas of sweep/confirmation and auditable backtests. No Quant Pilot source code was copied; its repository did not expose an explicit license during review. This release targets the PHP cPanel backend; the optional legacy Node backend retains its previous backtest behavior and does not implement the candle observation.
+
+## Closed-candle observation
+
+For valid live data with an OK source verdict, acceptable quality, an open market and 21 consecutive closed candles, compare the latest closed candle with the preceding 20 highs/lows (5m, 15m, 1h, 4h and 1d). A wick beyond the range that closes back inside is flagged; a matching directional body at least 1.2 times the previous average is labeled a confirmed **candle rejection**, not a confirmed trade. Two-sided breaches are ambiguous. Unclosed candles and irregular intervals are excluded. This is a candle proxy, not measured order-book liquidity; it does not change the deterministic signal, AI input, confidence, risk gate or execute orders. Simulated, stale, source-rejected and closed-market data cannot produce this observation.
+
+## PHP backtest v2
+
+Historical rule-only replay uses a 200-bar warmup, five-bar sampling and a 40-bar forward horizon. The snapshot uses only candles available by that point; session is determined from the historical bar close, not the current server time. Only one pending order or position is evaluated at a time. A limit entry must fill; on the entry bar, stop wins and target is not assumed, because OHLC does not reveal ordering. Later simultaneous SL/TP is SL-first. A gap through the stop is priced at the worse opening price, while windows with missing intervals are not scored. A filled position still open at the horizon is marked to that bar's close. Each filled outcome deducts a rough static spread estimate (not the broker's historical spread); commission, slippage, funding/swap and market impact are not modeled. Gap-skipped windows are reported and make the edge assessment insufficient regardless of the number of other trades. The existing minimum sample of 30 still applies. Unfilled/horizon/gap counts, estimated cost and max drawdown are exposed. These are model assumptions, not fills or performance guarantees.
+
+News, AI votes, higher timeframe and evolving personal learning are not replayed, so this is not a full historical reproduction of the live decision. Gaps can still hide risk; no inferred edge proves the future. Incomplete edge alone does not block a ranked setup. The `v2|` cache key prevents previous six-hour backtest/edge entries from being mistaken for v2 results; the general analysis cache can persist for its ordinary 60-second TTL after upgrade.
+
+PHP-WASM fixture tests verify stop/target ordering, unfilled entries, gap stops, costs, long/short, horizon exits, gap exclusion, closed-candle observations and demo gating. They do not test actual hosting, live feeds, broker costs or future profitability. Back up all cPanel runtime data and preserve custom `.htaccess` settings before deploying the PHP-only package.

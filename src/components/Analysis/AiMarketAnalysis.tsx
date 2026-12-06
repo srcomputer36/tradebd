@@ -1879,6 +1879,22 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                 </div>
               )}
 
+              {detail?.liquidityObservation && (
+                <div className="rounded-lg border border-cyan-900/60 bg-cyan-950/10 p-2.5 text-[10px] text-slate-300">
+                  <div className="font-bold text-cyan-200">{isBn ? 'সুইপ পর্যবেক্ষণ (পরীক্ষামূলক)' : 'Sweep observation (experimental)'}</div>
+                  <p className="mt-1">
+                    {detail.liquidityObservation.status === 'HIGH_REJECTION' ? (isBn ? 'আগের ২০ ক্যান্ডেলের উচ্চতা ছুঁয়ে নিচে বন্ধ; শক্তিশালী বিপরীত বডি।' : 'Wick above the prior 20-bar high, close back below with a strong bearish body.') :
+                     detail.liquidityObservation.status === 'LOW_REJECTION' ? (isBn ? 'আগের ২০ ক্যান্ডেলের নিম্নতা ছুঁয়ে ওপরে বন্ধ; শক্তিশালী বিপরীত বডি।' : 'Wick below the prior 20-bar low, close back above with a strong bullish body.') :
+                     detail.liquidityObservation.status === 'AMBIGUOUS' ? (isBn ? 'একই ক্যান্ডেলে দুই পাশ ভেঙেছে—দিক অস্পষ্ট।' : 'Both sides breached in one candle; direction is ambiguous.') :
+                     detail.liquidityObservation.status === 'NONE' ? (isBn ? 'সর্বশেষ বন্ধ ক্যান্ডেলে রেঞ্জ-রিজেকশন নেই।' : 'No range rejection on the latest closed candle.') : (isBn ? 'রেঞ্জ ভেঙে ফিরেছে, তবে বডি নিশ্চিত নয়।' : 'Range breached and rejected, but body confirmation is absent.')}
+                  </p>
+                  <p className="text-slate-400 mt-1">{isBn ? 'আগের উচ্চ/নিম্ন' : 'Prior high/low'}: {detail.liquidityObservation.priorHigh} / {detail.liquidityObservation.priorLow} · {isBn ? 'বডি অনুপাত' : 'Body ratio'}: {detail.liquidityObservation.bodyRatio ?? '—'} · {new Date(detail.liquidityObservation.candleAt).toISOString().replace('T', ' ').replace('.000Z', ' UTC')}</p>
+                  <p className="text-slate-500 mt-1">{isBn ? 'এটি শুধু ক্যান্ডেল-ভিত্তিক পর্যবেক্ষণ, আসল অর্ডার-ফ্লো নয়; সিগন্যাল বা অটো ট্রেড বদলায় না।' : 'Candle-based proxy, not actual order flow; does not change the signal or execute trades.'}</p>
+                </div>
+              )}
+
+              {detail && 'liquidityObservation' in detail && !detail.liquidityObservation && <p className="text-[10px] text-slate-500">{isBn ? 'সুইপ পর্যবেক্ষণ অনুপলব্ধ: গ্রহণযোগ্য লাইভ ডেটা, বন্ধ ক্যান্ডেল বা ধারাবাহিক পর্যাপ্ত ইতিহাস নেই।' : 'Sweep observation unavailable: acceptable live data, closed candles or sufficient continuous history is missing.'}</p>}
+
               {/* P0 quality gate: DEMO protection + cost-adjusted RR + historical edge */}
               {detail?.quality && (
                 <div className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-[#0d0d0d] p-2">
@@ -1897,7 +1913,7 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                       <span>{isBn ? 'কস্ট-পরবর্তী RR' : 'RR after cost'}: <b className={detail.quality.cost.rrAfterCost >= 1.5 ? 'text-emerald-300' : 'text-rose-300'}>{detail.quality.cost.rrAfterCost.toFixed(2)}</b></span>
                     )}
                     {detail.quality.edge && (
-                      <span>{isBn ? 'ঐতিহাসিক এজ' : 'Hist. edge'}: <b className={detail.quality.edge.expectancyR > 0 ? 'text-emerald-300' : 'text-rose-300'}>{detail.quality.edge.expectancyR > 0 ? '+' : ''}{detail.quality.edge.expectancyR.toFixed(2)}R</b> ({detail.quality.edge.trades} {isBn ? 'ট্রেড' : 'trades'}, {detail.quality.edge.gate})</span>
+                      <span>{isBn ? 'ঐতিহাসিক এজ' : 'Hist. edge'}: {detail.quality.edge.gate === 'INSUFFICIENT' ? <b className="text-amber-300">{isBn ? 'অপর্যাপ্ত তথ্য' : 'insufficient evidence'}</b> : <b className={detail.quality.edge.expectancyR > 0 ? 'text-emerald-300' : 'text-rose-300'}>{detail.quality.edge.expectancyR > 0 ? '+' : ''}{detail.quality.edge.expectancyR.toFixed(2)}R</b>} ({detail.quality.edge.trades} {isBn ? 'ট্রেড' : 'trades'}, {detail.quality.edge.gate})</span>
                     )}
                   </div>
                   {detail.quality.reasonsBn.length > 0 && (
@@ -2455,7 +2471,7 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                 {backtest.dataSource === 'simulated' ? (isBn ? 'ডেমো ডেটা' : 'DEMO data') : (isBn ? 'লাইভ ডেটা' : 'LIVE data')}
               </span>
             </div>
-            {backtest.trades < 30 ? (
+            {backtest.trades < 30 || (backtest.methodVersion === 2 && (backtest.gapSkipped ?? 0) > 0) ? (
               <p className="text-[10px] text-slate-500">{isBn ? backtest.noteBn : backtest.noteEn}</p>
             ) : (
               <>
@@ -2477,13 +2493,17 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                     <div className="text-[8px] text-slate-500">{isBn ? 'ট্রেড' : 'Trades'}</div>
                   </div>
                 </div>
+                <p className="text-[10px] mt-2 text-slate-400">{isBn ? 'সর্বোচ্চ রিপ্লে ড্রডাউন' : 'Maximum replay drawdown'}: {backtest.maxDrawdownR.toFixed(2)}R</p>
                 <p className={`text-[10px] mt-2 ${backtest.expectancyR > 0.15 ? 'text-emerald-300' : backtest.expectancyR < -0.15 ? 'text-rose-300' : 'text-amber-300'}`}>
                   {isBn ? backtest.noteBn : backtest.noteEn}
                 </p>
               </>
             )}
-            <p className="text-[8px] text-slate-600 mt-1.5">
-              {isBn ? 'ঐতিহাসিক রিপ্লে, ভবিষ্যতের নিশ্চয়তা নয়। অসমাপ্ত ট্রেড বাদ, ট্রেড ওভারল্যাপ হতে পারে; এক্সপেক্টেন্সিতে খরচ ধরা নেই। ৩০টির কম নমুনায় এজ অপর্যাপ্ত। SL-ফার্স্ট, TP1 গ্রেডিং।' : 'Historical replay, not a guarantee. Unresolved trades are excluded, trades may overlap, and expectancy excludes costs. Fewer than 30 trades is insufficient edge. SL-first, TP1 grading.'}
+            {backtest.methodVersion === 2 && <p className="text-[9px] text-slate-400 mt-2">{isBn ? `ফিল হয়নি: ${backtest.unfilled ?? 0} · নির্ধারিত সময়ে বন্ধ: ${backtest.expired ?? 0} · ডেটা গ্যাপে বাদ: ${backtest.gapSkipped ?? 0} · আনুমানিক স্প্রেড খরচ: ${backtest.estimatedCostR ?? 0}R` : `Unfilled: ${backtest.unfilled ?? 0} · horizon exits: ${backtest.expired ?? 0} · skipped for gaps: ${backtest.gapSkipped ?? 0} · estimated spread cost: ${backtest.estimatedCostR ?? 0}R`}</p>}
+            <p className="text-[9px] text-slate-500 mt-1.5">
+              {backtest.methodVersion === 2
+                ? (isBn ? 'ঐতিহাসিক রিপ্লে, ভবিষ্যতের নিশ্চয়তা নয়। একবারে একটি সেটআপ; অনুমিত স্প্রেড বাদ, কমিশন/স্লিপেজ বাদ নেই। সময়সীমায় অবশিষ্ট পজিশন close দামে বন্ধ ধরা হয়; একই ক্যান্ডেলে SL আগে, TP পরে। AI ও খবরের প্রভাব পরীক্ষায় নেই। ৩০টির কম ট্রেড বা ডেটা গ্যাপে এজ অপর্যাপ্ত।' : 'Historical replay, not a guarantee. One setup at a time; estimated spread deducted, commission/slippage excluded. Open positions close at the horizon close; SL first and TP after the entry candle. AI and news are not replayed. Fewer than 30 trades or skipped gaps means insufficient evidence.')
+                : (isBn ? 'ঐতিহাসিক রিপ্লে—অসমাপ্ত ট্রেড বাদ, ওভারল্যাপ হতে পারে ও খরচ ধরা নেই। ৩০টির কম ট্রেডে এজ অপর্যাপ্ত।' : 'Historical replay excludes unresolved trades and costs; overlap is possible. Fewer than 30 trades is insufficient evidence.')}
             </p>
           </div>
         )}

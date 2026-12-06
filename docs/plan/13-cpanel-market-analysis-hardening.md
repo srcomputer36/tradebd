@@ -9,7 +9,7 @@ The deployed implementation is PHP + static browser assets; no Node runtime or s
 - Cache keys cover the actual prompt and selected provider/model identities; entries expire in 10 minutes and are bounded to 100. Changing market data that changes the prompt or model selection invalidates the vote cache.
 - AI model selection obeys the existing provider enable/disable and free-model policy; OpenRouter requires an active discovered free model. An explicit unapproved model override is rejected. Free-model designation is not a billing guarantee: set provider-side spending limits.
 - Numeric consistency checks validate displayed values with decimal rounding, including Bengali digits and negative signs. This is not a factual or semantic verification system: correct numbers can still be used in the wrong context, and explanations can still be wrong. News and macro releases are not provided to the panel prompt; do not treat it as a news check.
-- Opportunity scores are heuristic rankings, not probabilities. Backtest evidence requires at least 30 resolved trades to judge the edge; unresolved trades are excluded, overlapping positions are possible, and expectancy excludes transaction costs. Insufficient edge alone does not block a ranking.
+- Opportunity scores are heuristic rankings, not probabilities. The PHP backtest was revised in plan 15; consult that document for the current method and limitations. Insufficient edge alone does not block a ranking.
 
 ## Remaining operational limits
 

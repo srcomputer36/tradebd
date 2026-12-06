@@ -912,7 +912,7 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     }
 
     // P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate.
-    $edgeKey = $asset['id'] . '|' . $tfKey;
+    $edgeKey = 'v2|' . $asset['id'] . '|' . $tfKey;
     if (isset($cache['edges'][$edgeKey]) && tb_now_ms() - $cache['edges'][$edgeKey]['at'] < 21600000) {
         $edge = $cache['edges'][$edgeKey]['edge'];
     } else {
@@ -991,6 +991,9 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
             'minusDI' => $tail($adxRes['minusDI']),
         ],
         'aiPanel' => $aiPanel,
+        // Experimental closed-candle observation only; it does not alter a signal.
+        'liquidityObservation' => in_array($tfKey, ['5m', '15m', '1h', '4h', '1d'], true) && tb_ai_panel_data_eligible($dataSource, $sourceStatus['verdict'], $dataQuality)
+            ? tb_liquidity_observation($allCandles, $tfMs, $asset['precision'], tb_now_ms()) : null,
         'quality' => $quality,
         'source' => $sourceStatus,
         'spec' => $spec,
@@ -1224,7 +1227,7 @@ if ($route === '/backtest' && $method === 'GET') {
     $asset = $resolveAsset();
     $tfKey = $resolveTf();
     $bars = min(1000, max(260, (int) (isset($_GET['bars']) ? $_GET['bars'] : 500)));
-    $key = $asset['id'] . '|' . $tfKey . '|' . $bars;
+    $key = 'v2|' . $asset['id'] . '|' . $tfKey . '|' . $bars;
     $cache = &tb_cache($TB_CACHE_FILE);
     if (isset($cache['backtest'][$key]) && tb_now_ms() - $cache['backtest'][$key]['at'] < 21600000) {
         tb_json_out(['status' => 'success', 'cached' => true, 'backtest' => $cache['backtest'][$key]['result']]);

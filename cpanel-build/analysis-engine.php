@@ -2154,60 +2154,102 @@ function tb_run_ai_panel($asset, $tfKey, $snap, $candles, $fallback, $httpPostJs
 }
 
 
+/** Observational wick-rejection proxy, not an order-flow/liquidity measurement.
+ * Only the most recent fully closed candle is evaluated against the 20 bars
+ * preceding it; it never changes the rule suggestion or places an order. */
+function tb_liquidity_observation($candles, $tfMs, $precision, $now) {
+    if ($tfMs <= 0) return null;
+    $closed = [];
+    foreach ($candles as $c) if (isset($c['time'], $c['high'], $c['low'], $c['open'], $c['close']) && $c['time'] + $tfMs <= $now) $closed[] = $c;
+    if (count($closed) < 21) return null;
+    $last = $closed[count($closed) - 1]; $prior = array_slice($closed, -21, 20);
+    // Do not invent levels across missing/inconsistent candle intervals.
+    $seq = array_merge($prior, [$last]);
+    for ($i = 1; $i < count($seq); $i++) if ($seq[$i]['time'] - $seq[$i - 1]['time'] !== $tfMs) return null;
+    $high = max(array_column($prior, 'high')); $low = min(array_column($prior, 'low'));
+    $avgBody = 0.0; foreach ($prior as $c) $avgBody += abs($c['close'] - $c['open']); $avgBody /= 20;
+    $ratio = $avgBody > 0 ? abs($last['close'] - $last['open']) / $avgBody : null;
+    $above = $last['high'] > $high && $last['close'] < $high;
+    $below = $last['low'] < $low && $last['close'] > $low;
+    $status = 'NONE';
+    if ($above && $below) $status = 'AMBIGUOUS';
+    elseif ($above) $status = ($last['close'] < $last['open'] && $ratio !== null && $ratio >= 1.2) ? 'HIGH_REJECTION' : 'UNCONFIRMED_HIGH';
+    elseif ($below) $status = ($last['close'] > $last['open'] && $ratio !== null && $ratio >= 1.2) ? 'LOW_REJECTION' : 'UNCONFIRMED_LOW';
+    return ['status' => $status, 'candleAt' => $last['time'], 'lookback' => 20, 'priorHigh' => tb_round($high, $precision), 'priorLow' => tb_round($low, $precision), 'bodyRatio' => $ratio === null ? null : tb_num($ratio, 2)];
+}
+
 /* ---------------- Walk-forward backtest (empirical edge) ---------------- */
 
+/** Replay one limit setup; conservative same-bar ordering and fixed horizon.
+ * A filled position still open at the horizon is marked to that candle's close. */
+function tb_backtest_replay($candles, $start, $horizon, $side, $entry, $stop, $target, $spread, $tfMs = 0) {
+    $end = min(count($candles) - 1, $start + $horizon);
+    $risk = abs($entry - $stop);
+    $valid = $side === 'BUY' ? ($stop < $entry && $entry < $target) : ($side === 'SELL' && $target < $entry && $entry < $stop);
+    if (!$valid || $risk <= 0 || $start < 0 || $end <= $start || !is_finite($spread) || $spread < 0) return ['status' => 'invalid', 'exitIndex' => $start];
+    $filledAt = null; $exit = null; $reason = null; $exitIndex = $end;
+    for ($j = $start + 1; $j <= $end; $j++) {
+        $c = $candles[$j];
+        // Missing intervals make fill/SL/TP order unknowable; do not score it.
+        if ($tfMs > 0 && (!isset($candles[$j - 1]['time'], $c['time']) || $c['time'] - $candles[$j - 1]['time'] > 1.5 * $tfMs || $c['time'] <= $candles[$j - 1]['time']))
+            return ['status' => 'data_gap', 'exitIndex' => $j];
+        if ($filledAt === null) {
+            if ($side === 'BUY' ? $c['low'] <= $entry : $c['high'] >= $entry) $filledAt = $j;
+            else continue;
+        }
+        // Assume the stop is hit first when candle order is unknowable. A gap
+        // through the stop exits at the worse opening price, not at the stop.
+        if ($side === 'BUY' && $c['low'] <= $stop) { $exit = min($stop, $c['open']); $reason = 'stop'; $exitIndex = $j; break; }
+        if ($side === 'SELL' && $c['high'] >= $stop) { $exit = max($stop, $c['open']); $reason = 'stop'; $exitIndex = $j; break; }
+        // A target in the entry candle may have happened before the fill.
+        if ($j > $filledAt && ($side === 'BUY' ? $c['high'] >= $target : $c['low'] <= $target)) { $exit = $target; $reason = 'target'; $exitIndex = $j; break; }
+    }
+    if ($filledAt === null) return ['status' => 'unfilled', 'exitIndex' => $end];
+    if ($exit === null) { $exit = $candles[$end]['close']; $reason = 'horizon'; }
+    $gross = ($side === 'BUY' ? $exit - $entry : $entry - $exit) / $risk;
+    return ['status' => 'filled', 'reason' => $reason, 'fillIndex' => $filledAt, 'exitIndex' => $exitIndex,
+        'grossR' => $gross, 'costR' => $spread / $risk, 'netR' => $gross - $spread / $risk];
+}
+
 function tb_run_backtest($asset, $tfKey, $candles, $dataSource) {
-    $startIdx = 200; $step = 5; $horizon = 40;
-    $empty = tb_learning_empty();
-    $trades = 0; $wins = 0; $losses = 0; $sumR = 0.0; $grossWin = 0.0; $grossLoss = 0.0; $peak = 0.0; $maxDD = 0.0;
+    $startIdx = 200; $step = 5; $horizon = 40; $empty = tb_learning_empty(); $tfs = tb_timeframes(); $tfMs = isset($tfs[$tfKey]['ms']) ? $tfs[$tfKey]['ms'] : 0;
+    $trades = 0; $wins = 0; $losses = 0; $unfilled = 0; $expired = 0; $gapSkipped = 0; $sumR = 0.0; $costTotal = 0.0;
+    $grossWin = 0.0; $grossLoss = 0.0; $peak = 0.0; $maxDD = 0.0; $nextEligible = 0;
     $bySide = ['BUY' => ['trades' => 0, 'wins' => 0, 'sumR' => 0.0], 'SELL' => ['trades' => 0, 'wins' => 0, 'sumR' => 0.0]];
     $n = count($candles);
     for ($i = $startIdx; $i < $n - $horizon; $i += $step) {
+        if ($i < $nextEligible) continue; // one pending order/position at a time
         $win = array_slice($candles, 0, $i + 1);
         $snap = tb_build_snapshot($win, $asset['precision'], null, null);
+        $snap['session'] = tb_current_session($candles[$i]['time'] + $tfMs);
         $sug = tb_rule_suggestion($asset, $snap, $win, null, $tfKey, $empty, 0);
         if ($sug['signal'] === 'NEUTRAL' || $sug['stopLoss'] === null || $sug['takeProfit1'] === null || $sug['entryLow'] === null || $sug['entryHigh'] === null) continue;
         $entry = ($sug['entryLow'] + $sug['entryHigh']) / 2;
-        $rr = $sug['riskReward'] !== null ? $sug['riskReward'] : 2;
-        $outcomeR = null;
-        $filled = false;
-        for ($j = $i + 1; $j <= min($i + $horizon, $n - 1); $j++) {
-            $c = $candles[$j];
-            if (!$filled) {
-                // Limit entry at the zone mid: BUY fills when price dips to it,
-                // SELL when price rallies to it. Unfilled setups are not trades.
-                if ($sug['signal'] === 'BUY' ? $c['low'] <= $entry : $c['high'] >= $entry) $filled = true;
-                else continue;
-            }
-            if ($sug['signal'] === 'BUY') {
-                if ($c['low'] <= $sug['stopLoss']) { $outcomeR = -1; break; }
-                if ($c['high'] >= $sug['takeProfit1']) { $outcomeR = $rr; break; }
-            } else {
-                if ($c['high'] >= $sug['stopLoss']) { $outcomeR = -1; break; }
-                if ($c['low'] <= $sug['takeProfit1']) { $outcomeR = $rr; break; }
-            }
-        }
-        if ($outcomeR === null) continue;
-        $trades++; $sumR += $outcomeR;
-        $bySide[$sug['signal']]['trades']++; $bySide[$sug['signal']]['sumR'] += $outcomeR;
-        if ($outcomeR > 0) { $wins++; $grossWin += $outcomeR; $bySide[$sug['signal']]['wins']++; } else { $losses++; $grossLoss += abs($outcomeR); }
+        $r = tb_backtest_replay($candles, $i, $horizon, $sug['signal'], $entry, $sug['stopLoss'], $sug['takeProfit1'], tb_estimate_spread_price($asset, $entry), $tfMs);
+        if ($r['status'] === 'invalid') continue;
+        $nextEligible = $r['exitIndex'] + 1;
+        if ($r['status'] === 'unfilled') { $unfilled++; continue; }
+        if ($r['status'] === 'data_gap') { $gapSkipped++; continue; }
+        if ($r['reason'] === 'horizon') $expired++;
+        $net = $r['netR']; $trades++; $sumR += $net; $costTotal += $r['costR'];
+        $bySide[$sug['signal']]['trades']++; $bySide[$sug['signal']]['sumR'] += $net;
+        if ($net > 0) { $wins++; $grossWin += $net; $bySide[$sug['signal']]['wins']++; } else { $losses++; $grossLoss += abs($net); }
         $peak = max($peak, $sumR); $maxDD = max($maxDD, $peak - $sumR);
     }
     $winRate = $trades > 0 ? $wins / $trades : 0;
     $expectancyR = $trades > 0 ? $sumR / $trades : 0;
     $profitFactor = $grossLoss > 0 ? $grossWin / $grossLoss : null;
-    $verdictEn = $trades < 30 ? 'Not enough historical trades yet to judge the edge.' : ($expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : ($expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.'));
-    $verdictBn = $trades < 30 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : ($expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : ($expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।'));
+    $verdictEn = $gapSkipped > 0 ? 'Missing-candle gaps prevent a reliable edge assessment.' : ($trades < 30 ? 'Not enough historical trades yet to judge the edge.' : ($expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : ($expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.')));
+    $verdictBn = $gapSkipped > 0 ? 'ডেটার গ্যাপ থাকায় ঐতিহাসিক এজ নির্ভরযোগ্যভাবে বিচার করা যাচ্ছে না।' : ($trades < 30 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : ($expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : ($expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।')));
     return [
-        'assetId' => $asset['id'], 'timeframe' => $tfKey, 'bars' => $n,
+        'methodVersion' => 2, 'assetId' => $asset['id'], 'timeframe' => $tfKey, 'bars' => $n,
         'from' => $n ? $candles[0]['time'] : 0, 'to' => $n ? $candles[$n - 1]['time'] : 0,
-        'trades' => $trades, 'wins' => $wins, 'losses' => $losses,
+        'trades' => $trades, 'wins' => $wins, 'losses' => $losses, 'unfilled' => $unfilled, 'expired' => $expired, 'gapSkipped' => $gapSkipped, 'estimatedCostR' => tb_num($costTotal, 3),
         'winRate' => tb_num($winRate, 4), 'expectancyR' => tb_num($expectancyR, 3),
         'profitFactor' => $profitFactor !== null ? tb_num($profitFactor, 2) : null, 'maxDrawdownR' => tb_num($maxDD, 2),
         'bySide' => $bySide, 'dataSource' => $dataSource, 'noteEn' => $verdictEn, 'noteBn' => $verdictBn,
     ];
 }
-
 
 /* ------------------------------------------------------------------ */
 /* History outcomes + performance math                                 */
@@ -2243,7 +2285,7 @@ function tb_apply_quality_gates($sug, $asset, $dataSource, $edge) {
     }
     $edgeGate = null;
     if ($edge) {
-        $g = $edge['trades'] < 30 ? 'INSUFFICIENT' : ($edge['expectancyR'] < 0 ? 'BLOCK' : ($edge['expectancyR'] < 0.15 ? 'CAUTION' : 'PASS'));
+        $g = ($edge['trades'] < 30 || !empty($edge['gapSkipped'])) ? 'INSUFFICIENT' : ($edge['expectancyR'] < 0 ? 'BLOCK' : ($edge['expectancyR'] < 0.15 ? 'CAUTION' : 'PASS'));
         $edgeGate = ['trades' => $edge['trades'], 'expectancyR' => $edge['expectancyR'], 'gate' => $g];
     }
     $out = $sug; $blocked = false; $demoBlocked = false;
@@ -2297,7 +2339,7 @@ function tb_chance_score($an) {
     $clamp = function ($v, $lo, $hi) { return max($lo, min($hi, $v)); };
     $scoreC = $clamp($s['score'], 0, 100);
     $edge = $q && isset($q['edge']) ? $q['edge'] : null;
-    $edgeC = ($edge && $edge['trades'] >= 30) ? $clamp(50 + $edge['expectancyR'] * 50, 0, 100) : 50;
+    $edgeC = ($edge && $edge['trades'] >= 30 && $edge['gate'] !== 'INSUFFICIENT') ? $clamp(50 + $edge['expectancyR'] * 50, 0, 100) : 50;
     $rr = ($q && $q['cost']['rrAfterCost'] !== null) ? $q['cost']['rrAfterCost'] : ($s['riskReward'] !== null ? $s['riskReward'] : 2);
     $rrC = $clamp(($rr / 3) * 100, 0, 100);
     $confC = $s['confidence'] === 'high' ? 100 : ($s['confidence'] === 'medium' ? 60 : 30);
