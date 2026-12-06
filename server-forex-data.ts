@@ -82,6 +82,16 @@ export interface BotMarketContext {
   cached: boolean;
 }
 
+/** Research mode never calls a model without an accepted real-data context. */
+export function researchEvidence(ctx: BotMarketContext | null) {
+  if (!ctx || !ctx.ok || ctx.verdict !== 'OK' || !ctx.chosen || !ctx.quality || !Array.isArray(ctx.candles) || !ctx.candles.length) return null;
+  const last = ctx.candles[ctx.candles.length - 1];
+  if (!last || !Number.isFinite(last.time) || last.time <= 0 || !Number.isFinite(ctx.fetchedAt) || ctx.fetchedAt <= 0 || ctx.fetchedAt > 8640000000000000 || last.time > ctx.fetchedAt + 60000) return null;
+  return { pair: ctx.pair, tf: ctx.tf, source: ctx.chosen, sourceCount: ctx.status.sources.filter(s => s.bars > 0).length,
+    lastCandleAt: last.time, fetchedAt: ctx.fetchedAt, bars: ctx.candles.length,
+    freshness: ctx.quality.freshness, marketClosed: ctx.quality.marketClosed, cached: ctx.cached };
+}
+
 /* ------------------------------------------------------------------ */
 /*  ধ্রুবক                                                              */
 /* ------------------------------------------------------------------ */

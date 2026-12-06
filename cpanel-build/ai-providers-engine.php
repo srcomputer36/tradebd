@@ -526,6 +526,19 @@ function tb_ai_build_chat($knowledge, $question, $pair, $tf, $marketSummary = nu
     return [['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]];
 }
 
+/** One model considers several perspectives, not independent agent votes. */
+function tb_ai_research_messages($messages) {
+    $rule = implode("\n", [
+        'রিসার্চ মোড: একই মডেল তিনটি দৃষ্টিকোণ বিবেচনা করছে, স্বাধীন এজেন্ট বা ভোটের দাবি করবেন না।',
+        'টেকনিক্যাল দৃষ্টিতে ট্রেন্ড, RSI ও স্তর; পরিমাণগত দৃষ্টিতে ATR ও ক্যান্ডেল উইন্ডো; ঝুঁকি দৃষ্টিতে বিপরীত পরিস্থিতি ও অনিশ্চয়তা আলোচনা করুন।',
+        'সংখ্যা ও ডেটার সময় শুধু সরবরাহকৃত মার্কেট সারাংশ থেকে নিন; প্রমাণ ও অনুমান আলাদা করুন। RSI/ATR অতীত বর্ণনা করে, নিশ্চয়তা নয়।',
+        'সোর্সকে একাধিক বলে দাবি করবেন না যদি সারাংশে না থাকে। বর্তমান খবর, সুদের হার, অর্থনৈতিক ক্যালেন্ডার বা ম্যাক্রো তথ্য সরবরাহ না হলে স্পষ্ট বলুন সেগুলো যাচাই করা হয়নি।',
+        'প্রদত্ত ইন্ডিকেটর অনুপস্থিত বা পরস্পর বিরোধী হলে এখন ট্রেড নয় বলুন; কল্পিত তথ্য, মূল্য, উদ্ধৃতি, এন্ট্রি, SL বা টার্গেট বানাবেন না।',
+    ]);
+    if (isset($messages[0]) && $messages[0]['role'] === 'system') $messages[0]['content'] .= "\n\n" . $rule;
+    return $messages;
+}
+
 /** Discovery অর্কেস্ট্রেশন (Node runDiscovery-র মিরর)। সেভ করে না — কলার সেভ করে।
  *  $onlyPid দিলে শুধু সেই প্রোভাইডার; $probeLimit দিলে সেরা কয়টি মডেল পরীক্ষা। */
 function tb_ai_run_discovery($ctx, $onlyPid = null, $probeLimit = 0) {

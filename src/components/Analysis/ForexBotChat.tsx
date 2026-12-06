@@ -14,7 +14,8 @@ import type { AnalysisAuth } from './useAnalysisAuth';
 interface ChatItem {
   id: string; question: string; pair: string; tf: string; answer: string;
   providerId?: string; modelId?: string; secondOpinion?: { agree: boolean; providerId: string; modelId: string } | null;
-  marketVerdict?: string; marketSource?: string | null;
+  marketVerdict?: string; marketSource?: string | null; research?: boolean;
+  evidence?: { source: string; sourceCount: number; lastCandleAt: number; fetchedAt: number; bars: number; freshness: string; marketClosed: boolean; cached: boolean } | null;
   error?: string; at: number;
 }
 
@@ -27,6 +28,7 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
   const [pair, setPair] = useState('EUR/USD');
   const [tf, setTf] = useState('1h');
   const [question, setQuestion] = useState('');
+  const [research, setResearch] = useState(false);
   const [items, setItems] = useState<ChatItem[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -36,13 +38,13 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
     setBusy(true);
     const id = 'c' + Date.now();
     try {
-      const res = await auth.authFetch('/api/analysis/bot/chat', { method: 'POST', body: JSON.stringify({ question: q, pair, tf }) });
+      const res = await auth.authFetch('/api/analysis/bot/chat', { method: 'POST', body: JSON.stringify({ question: q, pair, tf, research }) });
       const json = await res.json();
       const item: ChatItem = {
         id, question: q, pair, tf, at: Date.now(),
         answer: json.status === 'success' ? json.answer : '',
         providerId: json.providerId, modelId: json.modelId, secondOpinion: json.secondOpinion,
-        marketVerdict: json.marketVerdict, marketSource: json.marketSource,
+        marketVerdict: json.marketVerdict, marketSource: json.marketSource, research, evidence: json.researchEvidence,
         error: json.status === 'success' ? undefined : (json.error || t('উত্তর পাওয়া যায়নি।', 'No answer.')),
       };
       setItems(prev => [item, ...prev]);
@@ -50,7 +52,7 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
     } catch (e: any) {
       if (e?.message !== 'AUTH_REQUIRED') setItems(prev => [{ id, question: q, pair, tf, at: Date.now(), answer: '', error: t('সার্ভারে সংযোগ করা যায়নি।', 'Could not reach server.') }, ...prev]);
     } finally { setBusy(false); }
-  }, [auth.authFetch, question, pair, tf, busy, isBn]);
+  }, [auth.authFetch, question, pair, tf, research, busy, isBn]);
 
   if (auth.status !== 'authed') {
     return (
@@ -80,11 +82,15 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
             </select>
           </label>
         </div>
+        <label className="flex items-start gap-2 rounded-lg border border-[#334155] bg-[#111827] p-2 text-[10px] text-slate-300">
+          <input type="checkbox" checked={research} onChange={e => setResearch(e.target.checked)} className="mt-0.5 accent-[#a855f7]" />
+          <span><strong className="text-[#c084fc]">{t('রিসার্চ মোড', 'Research mode')}</strong> — {t('TradingAgents-এর গবেষণা-পদ্ধতি থেকে অনুপ্রাণিত: একটি মডেল টেকনিক্যাল, পরিমাণগত ও ঝুঁকির দিক দেখে। স্বাধীন এজেন্ট নয়; দ্বিতীয় মতামত চালু থাকলে আরেকটি মডেলও ব্যবহৃত হতে পারে।', 'Inspired by TradingAgents: one model considers technical, quantitative and risk perspectives, not independent agents. A second model may be used if second opinion is enabled.')}</span>
+        </label>
         <textarea value={question} onChange={e => setQuestion(e.target.value)} rows={3} maxLength={2000}
           className="bg-[#0f172a] border border-[#1e293b] rounded px-2 py-1.5 text-slate-100 text-[11px] resize-y"
           placeholder={t('যেমন: EUR/USD ১ ঘণ্টায় আমার ব্রেকআউট নিয়ম মিলছে কি না বিশ্লেষণ করুন।', 'e.g. Analyze whether my breakout rules match on EUR/USD 1h.')} />
         <div className="flex items-center justify-between gap-2">
-          <p className="text-[9px] text-slate-500">{t('আসল মার্কেট ডেটা সার্ভার থেকে যাচাই হয় (ডেমো নয়)। ডেটা না এলে বিশ্লেষণ বন্ধ থাকে।', 'Real market data is verified server-side (no demo). If data is unavailable, analysis is blocked.')}</p>
+          <p className="text-[9px] text-slate-500">{research ? t('রিসার্চে যাচাইযোগ্য ডেটা না থাকলে AI কল বন্ধ থাকে। খবর ও ম্যাক্রো ডেটা অন্তর্ভুক্ত নয়।', 'Research blocks AI calls without accepted market data. News and macro data are not included.') : t('মার্কেট ডেটা যাচাইয়ের অবস্থা উত্তরে দেখানো হবে; অনুপস্থিত ডেটায় সতর্ক থাকুন।', 'The data verdict is shown with the answer; use caution when data is unavailable.')}</p>
           <button type="button" onClick={ask} disabled={busy || !question.trim()} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#a855f7]/20 border border-[#a855f7]/50 text-[#c084fc] text-[11px] font-bold disabled:opacity-50 shrink-0">
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}{t('বিশ্লেষণ করুন', 'Analyze')}
           </button>
@@ -108,6 +114,7 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
                   {it.marketVerdict === 'OK' ? t(`ডেটা: ${it.marketSource || 'লাইভ'}`, `Data: ${it.marketSource || 'live'}`) : t('ডেটা যাচাই হয়নি', 'Data not verified')}
                 </span>
               )}
+              {it.research && <span className="px-1.5 py-0.5 rounded border border-purple-500/40 text-purple-300 text-[8px]">{t('রিসার্চ', 'Research')}</span>}
               <span className="text-slate-300">{it.question}</span>
             </div>
             {it.error ? (
@@ -119,6 +126,12 @@ export const ForexBotChat: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ 
                     <GitCompare className="w-3 h-3" />{it.secondOpinion.agree ? t('দুটি মডেল একমত।', 'Two models agree.') : t('মডেলগুলো একমত নয়, এখন ট্রেড নয়।', 'Models disagree — no trade now.')}
                   </div>
                 )}
+                {it.evidence && <div className="mb-2 rounded border border-[#334155] bg-[#111827] p-2 text-[9px] text-slate-300 leading-relaxed">
+                  <div>{t('ডেটা সূত্র', 'Data source')}: {it.evidence.source} · {it.evidence.sourceCount} {t('সোর্স', 'source(s)')} · {it.evidence.bars} {t('ক্যান্ডেল', 'candles')}</div>
+                  <div>{t('সর্বশেষ ক্যান্ডেল (UTC)', 'Latest candle (UTC)')}: {new Date(it.evidence.lastCandleAt).toISOString().replace('T', ' ').replace('.000Z', ' UTC')} · {it.evidence.freshness}</div>
+                  <div>{t('ডেটা আনা হয়েছে (UTC)', 'Fetched (UTC)')}: {new Date(it.evidence.fetchedAt).toISOString().replace('T', ' ').replace('.000Z', ' UTC')}{it.evidence.cached ? t(' · ক্যাশ', ' · cached') : ''}{it.evidence.marketClosed ? t(' · বাজার সাপ্তাহিক বন্ধ', ' · market closed') : ''}</div>
+                  <div className="text-amber-300">{t('খবর/ম্যাক্রো যাচাই করা হয়নি; ফলাফল পূর্বাভাস বা নিশ্চয়তা নয়।', 'News/macro not checked; results are not a prediction or guarantee.')}</div>
+                </div>}
                 <pre className="text-[11px] text-slate-200 whitespace-pre-wrap font-sans leading-relaxed">{it.answer}</pre>
                 {it.providerId && <div className="mt-1.5 text-[8px] text-slate-500 flex items-center gap-1"><Cpu className="w-3 h-3" />{it.providerId} / {it.modelId}</div>}
               </>

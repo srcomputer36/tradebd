@@ -9,7 +9,7 @@ import { PHP, PHPRequestHandler } from '@php-wasm/universal';
 import { loadNodeRuntime } from '@php-wasm/node';
 import fs from 'fs';
 import {
-  filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit,
+  filterOpenRouterFree, deriveTags, isFreeModel, privacyFilter, validateAiJson, overLimit, researchChatMessages,
   circuitUpdate, rankModels, extractDirection, runAI, runDiscovery, discoverProvider, FREE_ONLY, providerStatus, probeModel, autoSetupProbeTimeoutMs,
   setProviderKey, removeProviderKey, getKeys, keySource,
   eloExpected, eloUpdate, applyVote, voteBoost, pickBattlePair, leaderboard, loadVotes, saveVotes,
@@ -35,6 +35,12 @@ const phpFn = async (fn: string, args: any[]) => {
 
 console.log('--- pure-function parity (Node ↔ PHP) ---');
 ck('FREE_ONLY is locked true', FREE_ONLY === true);
+const researchSeed = [{ role: 'system' as const, content: 'Base rules' }, { role: 'user' as const, content: 'data' }];
+const researchNode = researchChatMessages(researchSeed);
+ck('research instruction Node/PHP parity', eq(researchNode, await phpFn('tb_ai_research_messages', [researchSeed])));
+ck('research is one model, no fabricated macro', researchNode[0].content.includes('স্বাধীন এজেন্ট বা ভোটের দাবি করবেন না') && researchNode[0].content.includes('যাচাই করা হয়নি'));
+ck('research does not mutate original messages', researchSeed[0].content === 'Base rules' && researchNode[1].content === 'data');
+
 
 const orList = [
   { id: 'a/free:free', pricing: { prompt: '0', completion: '0' } },
