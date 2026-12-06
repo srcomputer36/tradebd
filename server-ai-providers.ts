@@ -733,6 +733,18 @@ const BASE_SYSTEM_BN = [
   `উত্তরের শেষে ঠিক এই লাইনটি দিন: "${BOT_DISCLAIMER}"`,
 ].join('\n');
 
+/** One model considers several perspectives; this is not a multi-agent execution. */
+export const RESEARCH_SYSTEM_BN = [
+  'রিসার্চ মোড: একই মডেল তিনটি দৃষ্টিকোণ বিবেচনা করছে, স্বাধীন এজেন্ট বা ভোটের দাবি করবেন না।',
+  'টেকনিক্যাল দৃষ্টিতে ট্রেন্ড, RSI ও স্তর; পরিমাণগত দৃষ্টিতে ATR ও ক্যান্ডেল উইন্ডো; ঝুঁকি দৃষ্টিতে বিপরীত পরিস্থিতি ও অনিশ্চয়তা আলোচনা করুন।',
+  'সংখ্যা ও ডেটার সময় শুধু সরবরাহকৃত মার্কেট সারাংশ থেকে নিন; প্রমাণ ও অনুমান আলাদা করুন। RSI/ATR অতীত বর্ণনা করে, নিশ্চয়তা নয়।',
+  'সোর্সকে একাধিক বলে দাবি করবেন না যদি সারাংশে না থাকে। বর্তমান খবর, সুদের হার, অর্থনৈতিক ক্যালেন্ডার বা ম্যাক্রো তথ্য সরবরাহ না হলে স্পষ্ট বলুন সেগুলো যাচাই করা হয়নি।',
+  'প্রদত্ত ইন্ডিকেটর অনুপস্থিত বা পরস্পর বিরোধী হলে এখন ট্রেড নয় বলুন; কল্পিত তথ্য, মূল্য, উদ্ধৃতি, এন্ট্রি, SL বা টার্গেট বানাবেন না।',
+].join('\n');
+export function researchChatMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m, i) => i === 0 && m.role === 'system' ? { ...m, content: m.content + '\n\n' + RESEARCH_SYSTEM_BN } : { ...m });
+}
+
 /** বড় নলেজ হলে প্রশ্নের কীওয়ার্ড-প্রাসঙ্গিক অংশ বাছাই (ফ্রি-লিমিট বাঁচাতে)। */
 export function selectRelevantKnowledge<T extends { title: string; body: string; tags: string[]; alwaysSend: boolean }>(entries: T[], question: string, maxChars: number): T[] {
   const words = String(question || '').toLowerCase().split(/[^a-z0-9\u0980-\u09FF]+/).filter(w => w.length >= 3);

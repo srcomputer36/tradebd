@@ -15,7 +15,7 @@ import fs from 'fs';
 import { buildKnowledgeExport, mergeKnowledgeImport } from '../server-forex-bot';
 import {
   parseBotYahoo, parseBotTwelveData, parseBotAlphaVantage, parseBotTiingo, parseBotPolygon, sanitizeBotCandles, aggregateBot,
-  botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary, botIndicators,
+  botSourcePriority, assessBotQuality, crossCheckBot, loadDataConfig, findPair, buildSummary, botIndicators, researchEvidence,
   getMarketContext, clearDataCache, fetchBotFeed, dataKeys, dataKeySources, DEFAULT_PAIRS, BOT_TF,
   interpretDataSourceTest, testDataSource, tiingoTicker, polygonTicker, TIINGO_FREQ, POLYGON_TF, pipSizeOf,
   type BotCandle, type BotFeed, type Transport,
@@ -242,6 +242,20 @@ const ctxForced = await getMarketContext('EUR/USD', '1h', { knowledge: [], keyMa
 ck('force=true bypasses cache', ctxForced.cached === false);
 // buildSummary parity on the working context
 ck('buildSummary parity', eq(buildSummary('EUR/USD', '1h', DEFAULT_PAIRS[0], ctxGood.status, ctxGood.quality, ctxGood.candles), await phpFn('tb_data_build_summary', ['EUR/USD', '1h', DEFAULT_PAIRS[0], ctxGood.status, ctxGood.quality, ctxGood.candles])));
+console.log('--- research evidence and fail-closed parity ---');
+const ev = researchEvidence(ctxGood);
+ck('research evidence PHP parity', eq(ev, await phpFn('tb_data_research_evidence', [ctxGood])));
+ck('research evidence identifies single source, candle time and age', !!ev && ev.source === 'yahoo' && ev.sourceCount === 1 && ev.bars === 80 && ev.lastCandleAt === ctxGood.candles[79].time && ev.fetchedAt === nowFixed);
+for (const verdict of ['MISMATCH', 'INCOMPLETE', 'YAHOO_TF_BLOCK', 'NO_DATA'] as const) {
+  const bad = { ...ctxGood, ok: false, verdict };
+  ck('research refuses ' + verdict, researchEvidence(bad) === null && await phpFn('tb_data_research_evidence', [bad]) === null);
+}
+const emptyResearch = { ...ctxGood, candles: [] };
+ck('research refuses empty candles despite OK', researchEvidence(emptyResearch) === null && await phpFn('tb_data_research_evidence', [emptyResearch]) === null);
+ck('research refuses missing quality', researchEvidence({ ...ctxGood, quality: null }) === null);
+const futureResearch = { ...ctxGood, candles: [...ctxGood.candles.slice(0, -1), { ...ctxGood.candles[79], time: ctxGood.fetchedAt + 60001 }] };
+ck('research rejects future candle timestamp in Node and PHP', researchEvidence(futureResearch) === null && await phpFn('tb_data_research_evidence', [futureResearch]) === null);
+
 
 console.log('--- botIndicators (grounded summary) Node↔PHP parity ---');
 const trendCandles = (n: number, dir: number): BotCandle[] => { const out: BotCandle[] = []; let p = 1.10; for (let i = 0; i < n; i++) { const o = p; const c = +(p + dir * 0.0010).toFixed(5); out.push({ time: BASE + i * 3600000, open: o, high: Math.max(o, c) + 0.0003, low: Math.min(o, c) - 0.0003, close: c, volume: 100 }); p = c; } return out; };
@@ -462,6 +476,51 @@ ck('budget persisted to file', fs.existsSync('market-analysis-budgets.json') && 
 ck('unknown provider budget infinite', providerBudgetRemaining('nope') === Infinity);
 ck('tiingo hourly cap 45', providerBudgetRemaining('tiingo') === 45);
 try { fs.unlinkSync('market-analysis-budgets.json'); } catch { /* cleanup */ }
+
+
+console.log('--- PHP research route with mocked model and data ---');
+// Isolated wasm filesystem only: instrument the HTTP transport and seed a free model.
+const mockEngine = fs.readFileSync('public/ai-providers-engine.php', 'utf8').replace('<?php', `<?php
+function tb_ai_http($url,$method,$headers,$body,$timeoutMs=null) {
+  file_put_contents('/www/research-model-call.json', $body);
+  return ['ok'=>true,'status'=>200,'json'=>['choices'=>[['message'=>['content'=>'পরীক্ষা: এখন ট্রেড নয়।']]]],'text'=>''];
+}`);
+php.writeFile('/www/ai-providers-engine.php', mockEngine);
+const mockModel = { id: 'openrouter::research-free', providerId: 'openrouter', modelId: 'research-free', name: 'research-free', tags: ['big'], status: 'active', free: true, lastTestAt: 0, lastTestOk: true, avgMs: 0, failStreak: 0, cooldownUntil: 0, addedAt: 0, removedAt: 0 };
+php.writeFile('/www/forex-bot-models.json', JSON.stringify({ version: 1, updatedAt: 0, models: [mockModel] }));
+php.writeFile('/www/.tradebd-ai-keys.php', `<?php exit; ?>\n${JSON.stringify({ version: 1, keys: { openrouter: 'mock-key' } })}`);
+php.writeFile('/www/forex-bot-ai-settings.json', JSON.stringify({ secondOpinion: false }));
+let researchReq = await req('/api/analysis/bot/chat', { method: 'POST', body: { question: 'test', pair: 'EUR/USD', tf: '1h', research: true } });
+ck('research requires admin', researchReq.status === 401);
+researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, body: { question: 'test', pair: 'EUR/USD', tf: '1h', research: true } });
+ck('research requires CSRF', researchReq.status === 403);
+researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'test', research: true } });
+ck('research requires pair and timeframe', researchReq.status === 400);
+researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'test', pair: 'UNKNOWN', tf: '1h', research: true } });
+let wasCalled = false; try { php.readFileAsText('/www/research-model-call.json'); wasCalled = true; } catch {}
+ck('research refuses invalid data before model call', researchReq.status === 422 && researchReq.json.marketVerdict === 'NO_DATA' && !wasCalled);
+const seeded = { ...ctxGood, fetchedAt: Date.now(), cached: false };
+const badSeed = { ...seeded, candles: [...seeded.candles.slice(0, -1), { ...seeded.candles[79], time: seeded.fetchedAt + 60001 }] };
+php.writeFile('/www/.tradebd-forex-data.php', `<?php exit; ?>\n${JSON.stringify({ version: 1, entries: { 'EUR/USD|1h': { ctx: badSeed, at: Date.now() } } })}`);
+researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'test', pair: 'EUR/USD', tf: '1h', research: true } });
+ck('invalid evidence is never presented as OK', researchReq.status === 422 && researchReq.json.marketVerdict === 'INVALID');
+php.writeFile('/www/.tradebd-forex-data.php', `<?php exit; ?>\n${JSON.stringify({ version: 1, entries: { 'EUR/USD|1h': { ctx: seeded, at: Date.now() } } })}`);
+php.writeFile('/www/forex-bot-models.json', JSON.stringify({ version: 1, models: [{ ...mockModel, free: false }] }));
+researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'test', pair: 'EUR/USD', tf: '1h', research: true } });
+wasCalled = false; try { php.readFileAsText('/www/research-model-call.json'); wasCalled = true; } catch {}
+ck('research refuses unapproved model even with accepted data', researchReq.json.status === 'error' && !wasCalled);
+php.writeFile('/www/forex-bot-models.json', JSON.stringify({ version: 1, models: [mockModel] }));
+researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'test', pair: 'EUR/USD', tf: '1h', research: true } });
+let sent: any = null; try { sent = JSON.parse(php.readFileAsText('/www/research-model-call.json')); } catch {}
+ck('research accepted data reaches mocked free model', researchReq.status === 200 && researchReq.json.status === 'success' && researchReq.json.answer.includes('এখন ট্রেড নয়'), JSON.stringify(researchReq.json));
+ck('research returns server evidence', researchReq.json.researchEvidence?.source === 'yahoo' && researchReq.json.researchEvidence?.sourceCount === 1 && researchReq.json.researchEvidence?.bars === 80 && researchReq.json.researchEvidence?.cached === true);
+ck('research passes grounded summary and specialist perspectives', !!sent && sent.messages[0].content.includes('রিসার্চ মোড') && sent.messages[1].content.includes('ইন্ডিকেটর'));
+ck('research response never exposes key', !researchReq.text.includes('mock-key'));
+ck('research model usage counted', JSON.parse(php.readFileAsText('/www/forex-bot-ai-usage.json')).providers.openrouter.dayCount === 1);
+for (let i = 0; i < 2; i++) researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'test', pair: 'UNKNOWN', tf: '1h', research: true } });
+researchReq = await req('/api/analysis/bot/chat', { method: 'POST', token, csrf, body: { question: 'test', pair: 'UNKNOWN', tf: '1h', research: true } });
+ck('research requests rate limited', researchReq.status === 429 && !!researchReq.json.disclaimer);
+
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

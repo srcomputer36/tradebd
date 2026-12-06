@@ -10,13 +10,13 @@
 import type { Express, Request, Response } from 'express';
 import { requireAnalysisAdmin, requireAnalysisCsrf } from './server-analysis-auth';
 import { loadKnowledge } from './server-forex-bot';
-import { getMarketContext, dataKeys } from './server-forex-data';
+import { getMarketContext, dataKeys, researchEvidence, type BotMarketContext } from './server-forex-data';
 import {
   effectiveProviders, loadSettings, saveSettings, loadRegistry, saveRegistry, loadUsage, saveUsage,
   getKeys, getAccount, providerStatus, runDiscovery, probeModel, runAI, buildChatMessages,
   setProviderKey, removeProviderKey,
   loadVotes, saveVotes, applyVote, pickBattlePair, leaderboard, rankModels,
-  fetchTransport, autoSetupProbeTimeoutMs, FREE_ONLY, BOT_DISCLAIMER, type Provider, type ModelEntry,
+  fetchTransport, autoSetupProbeTimeoutMs, researchChatMessages, FREE_ONLY, BOT_DISCLAIMER, type Provider, type ModelEntry,
 } from './server-ai-providers';
 
 const BASE = '/api/analysis/bot';
@@ -41,7 +41,7 @@ function gatherContext() {
 function cleanStr(v: any, max: number): string { return String(v ?? '').trim().slice(0, max); }
 
 /** ব্যাটল ভারী (২টি মডেল কল) — মিনিটে সর্বোচ্চ ৪টি। */
-function makeBattleLimiter(maxPerMinute: number) {
+function makeBattleLimiter(maxPerMinute: number, error = 'অনেকগুলো তুলনা অনুরোধ। এক মিনিট অপেক্ষা করুন।') {
   const store = new Map<string, { count: number; resetAt: number }>();
   const t = setInterval(() => { const now = Date.now(); for (const [k, v] of store.entries()) if (now > v.resetAt) store.delete(k); }, 5 * 60_000);
   if (typeof t.unref === 'function') t.unref();
@@ -50,13 +50,14 @@ function makeBattleLimiter(maxPerMinute: number) {
     const now = Date.now();
     const rec = store.get(ip);
     if (!rec || now > rec.resetAt) { store.set(ip, { count: 1, resetAt: now + 60_000 }); return true; }
-    if (rec.count >= maxPerMinute) { res.status(429).json({ status: 'error', error: 'অনেকগুলো তুলনা অনুরোধ। এক মিনিট অপেক্ষা করুন।' }); return false; }
+    if (rec.count >= maxPerMinute) { res.status(429).json({ status: 'error', error, disclaimer: BOT_DISCLAIMER }); return false; }
     rec.count += 1; return true;
   };
 }
 
 export function registerForexAiRoutes(app: Express): void {
   const battleLimiter = makeBattleLimiter(4);
+  const researchLimiter = makeBattleLimiter(6, 'অনেকগুলো রিসার্চ অনুরোধ। এক মিনিট অপেক্ষা করুন।');
   /* ---------- প্রোভাইডার তালিকা + স্ট্যাটাস ---------- */
   app.get(`${BASE}/ai/providers`, requireAnalysisAdmin, (_req: Request, res: Response) => {
     const ctx = gatherContext();
@@ -260,7 +261,10 @@ export function registerForexAiRoutes(app: Express): void {
     const pair = cleanStr(req.body?.pair, 40);
     const tf = cleanStr(req.body?.tf, 10);
     const modelId = cleanStr(req.body?.modelId, 160);
+    const research = req.body?.research === true;
     if (!question) return res.status(400).json({ status: 'error', error: 'প্রশ্ন লিখুন।' });
+    if (research && (!pair || !tf)) return res.status(400).json({ status: 'error', error: 'রিসার্চের জন্য পেয়ার ও টাইমফ্রেম দিন।', disclaimer: BOT_DISCLAIMER });
+    if (research && !researchLimiter(req, res)) return;
     const ctx = gatherContext();
     const votes = loadVotes();
     const knowledge = loadKnowledge();
@@ -268,13 +272,17 @@ export function registerForexAiRoutes(app: Express): void {
     let marketSummary: string | undefined;
     let marketVerdict: string | undefined;
     let marketSource: string | null = null;
+    let mctx: BotMarketContext | null = null;
     if (pair && tf) {
       try {
-        const mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
+        mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
         marketSummary = mctx.summaryBn; marketVerdict = mctx.verdict; marketSource = mctx.chosen;
-      } catch { /* ডেটা আনতে ব্যর্থ → অসম্পূর্ণ বার্তা যাবে */ }
+      } catch { /* ডেটা আনতে ব্যর্থ → রিসার্চে সরাসরি থামবে */ }
     }
-    const messages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
+    const evidence = research ? researchEvidence(mctx) : null;
+    if (research && !evidence) return res.status(422).json({ status: 'error', error: 'ডেটা যাচাইযোগ্য নয় — রিসার্চ বন্ধ, এখন ট্রেড নয়।', marketVerdict: marketVerdict === 'OK' ? 'INVALID' : (marketVerdict || 'NO_DATA'), marketSource, disclaimer: BOT_DISCLAIMER });
+    const chatMessages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
+    const messages = research ? researchChatMessages(chatMessages) : chatMessages;
     const result = await runAI({
       task: 'analysis', messages, registry: ctx.registry, providers: ctx.providers, usage: ctx.usage,
       settings: ctx.settings, keyMap: ctx.keyMap, accountMap: ctx.accountMap, discoveredFree: ctx.discoveredFree,
@@ -289,9 +297,9 @@ export function registerForexAiRoutes(app: Express): void {
     }
     // দ্বিতীয় মতামত না মিললে ট্রেড নয়
     if (result.secondOpinion && !result.secondOpinion.agree) {
-      return res.json({ status: 'success', answer: 'মডেলগুলো একমত নয়, এখন ট্রেড নয়।\n\n' + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
+      return res.json({ status: 'success', answer: 'মডেলগুলো একমত নয়, এখন ট্রেড নয়।\n\n' + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, researchEvidence: evidence, disclaimer: BOT_DISCLAIMER });
     }
-    res.json({ status: 'success', answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
+    res.json({ status: 'success', answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, researchEvidence: evidence, disclaimer: BOT_DISCLAIMER });
   });
 
   /* ---------- Arena: পাশাপাশি ২ মডেল তুলনা (ব্যাটল) ---------- */

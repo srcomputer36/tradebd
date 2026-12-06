@@ -520,6 +520,16 @@ function tb_data_build_summary($pair, $tf, $pairCfg, $status, $quality, $candles
     return implode("\n", array_filter($parts, function ($x) { return $x !== ''; }));
 }
 
+/** Research mode requires accepted real data before any model call. */
+function tb_data_research_evidence($ctx) {
+    if (!$ctx || empty($ctx['ok']) || ($ctx['verdict'] ?? '') !== 'OK' || empty($ctx['chosen']) || empty($ctx['quality']) || empty($ctx['candles']) || !is_array($ctx['candles'])) return null;
+    $last = $ctx['candles'][count($ctx['candles']) - 1];
+    if (empty($last['time']) || !is_numeric($last['time']) || !is_finite((float) $last['time']) || $last['time'] <= 0 || empty($ctx['fetchedAt']) || !is_numeric($ctx['fetchedAt']) || !is_finite((float) $ctx['fetchedAt']) || $ctx['fetchedAt'] <= 0 || $ctx['fetchedAt'] > 8640000000000000 || $last['time'] > $ctx['fetchedAt'] + 60000) return null;
+    return ['pair' => $ctx['pair'], 'tf' => $ctx['tf'], 'source' => $ctx['chosen'], 'sourceCount' => count(array_filter($ctx['status']['sources'], function ($s) { return ($s['bars'] ?? 0) > 0; })),
+        'lastCandleAt' => $last['time'], 'fetchedAt' => $ctx['fetchedAt'], 'bars' => count($ctx['candles']),
+        'freshness' => $ctx['quality']['freshness'], 'marketClosed' => $ctx['quality']['marketClosed'], 'cached' => $ctx['cached']];
+}
+
 /* অর্কেস্ট্রেশন + ফাইল ক্যাশ (Node getMarketContext-র মিরর)। */
 function tb_data_cache_file() { return __DIR__ . '/.tradebd-forex-data.php'; }
 

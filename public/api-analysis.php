@@ -1686,26 +1686,36 @@ if ($route === '/bot/chat' && $method === 'POST') {
     $pair = substr(trim((string) ($body['pair'] ?? '')), 0, 40);
     $tf = substr(trim((string) ($body['tf'] ?? '')), 0, 10);
     $modelId = substr(trim((string) ($body['modelId'] ?? '')), 0, 160);
+    $research = isset($body['research']) && $body['research'] === true;
     if ($question === '') tb_json_out(['status' => 'error', 'error' => 'প্রশ্ন লিখুন।'], 400);
+    if ($research && ($pair === '' || $tf === '')) tb_json_out(['status' => 'error', 'error' => 'রিসার্চের জন্য পেয়ার ও টাইমফ্রেম দিন।', 'disclaimer' => TB_BOT_DISCLAIMER], 400);
+    if ($research) {
+        $guard = tb_guard_load($TB_GUARD_FILE);
+        if (!tb_rate_limit($guard, tb_client_ip(), 'research', 6)) { tb_store_save($TB_GUARD_FILE, $guard); tb_json_out(['status' => 'error', 'error' => 'অনেকগুলো রিসার্চ অনুরোধ। এক মিনিট অপেক্ষা করুন।', 'disclaimer' => TB_BOT_DISCLAIMER], 429); }
+        tb_store_save($TB_GUARD_FILE, $guard);
+    }
     $ctx = tb_ai_gather();
     $votes = tb_ai_load_votes();
     $ctx['elo'] = $votes['elo'];
     if ($modelId !== '') $ctx['preferModelId'] = $modelId;
     $knowledge = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
     // ধাপ ৫: পেয়ার/টাইমফ্রেম দিলে আসল মার্কেট ডেটা এনে যাচাই করি (ডেমো নয়)।
-    $marketSummary = null; $marketVerdict = null; $marketSource = null;
+    $marketSummary = null; $marketVerdict = null; $marketSource = null; $mctx = null;
     if ($pair !== '' && $tf !== '') {
         $mctx = tb_data_get_context($pair, $tf, $knowledge, tb_data_keys());
         $marketSummary = $mctx['summaryBn']; $marketVerdict = $mctx['verdict']; $marketSource = $mctx['chosen'];
     }
+    $evidence = $research ? tb_data_research_evidence($mctx) : null;
+    if ($research && !$evidence) tb_json_out(['status' => 'error', 'error' => 'ডেটা যাচাইযোগ্য নয় — রিসার্চ বন্ধ, এখন ট্রেড নয়।', 'marketVerdict' => $marketVerdict === 'OK' ? 'INVALID' : ($marketVerdict ?: 'NO_DATA'), 'marketSource' => $marketSource, 'disclaimer' => TB_BOT_DISCLAIMER], 422);
     $messages = tb_ai_build_chat($knowledge, $question, $pair, $tf, $marketSummary);
+    if ($research) $messages = tb_ai_research_messages($messages);
     $result = tb_ai_run('analysis', $messages, $ctx);
     if (!$result['ok']) tb_json_out(['status' => 'error', 'error' => $result['error'], 'tried' => $result['tried'], 'disclaimer' => TB_BOT_DISCLAIMER]);
     $st = tb_ai_load_settings(); $st['lastSuccess'][$result['providerId']] = tb_now_ms(); tb_ai_save_settings($st);
     $second = isset($result['secondOpinion']) ? $result['secondOpinion'] : null;
     $answer = $result['text'];
     if ($second && empty($second['agree'])) $answer = 'মডেলগুলো একমত নয়, এখন ট্রেড নয়।' . "\n\n" . $result['text'];
-    tb_json_out(['status' => 'success', 'answer' => $answer, 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'secondOpinion' => $second, 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'disclaimer' => TB_BOT_DISCLAIMER]);
+    tb_json_out(['status' => 'success', 'answer' => $answer, 'providerId' => $result['providerId'], 'modelId' => $result['modelId'], 'secondOpinion' => $second, 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'researchEvidence' => $evidence, 'disclaimer' => TB_BOT_DISCLAIMER]);
 }
 
 /* ---------- Arena: পাশাপাশি ২ মডেল তুলনা (ব্যাটল) ---------- */

@@ -1377,6 +1377,16 @@ var BASE_SYSTEM_BN = [
   '\u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 \u09AC\u09CD\u09B2\u0995 \u09A5\u09BE\u0995\u09B2\u09C7 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1 (EMA), \u09AE\u09CB\u09AE\u09C7\u09A8\u09CD\u099F\u09BE\u09AE (RSI) \u0993 \u09B8\u09BE\u09AA\u09CB\u09B0\u09CD\u099F/\u09B0\u09C7\u099C\u09BF\u09B8\u09CD\u099F\u09CD\u09AF\u09BE\u09A8\u09CD\u09B8 \u098F\u0995\u09A6\u09BF\u0995\u09C7 \u09AE\u09BF\u09B2\u099B\u09C7 \u0995\u09BF \u09A8\u09BE \u09A6\u09C7\u0996\u09C1\u09A8 \u2014 \u09A4\u09BF\u09A8\u099F\u09BF \u098F\u0995\u09A6\u09BF\u0995\u09C7 \u09A8\u09BE \u09AE\u09BF\u09B2\u09B2\u09C7 \u09A6\u09BF\u0995-\u09A8\u09BF\u09B0\u09CD\u09A6\u09C7\u09B6\u09A8\u09BE \u09A6\u09C7\u09AC\u09C7\u09A8 \u09A8\u09BE, "\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC" \u09AC\u09B2\u09C1\u09A8\u0964 \u09B6\u09C1\u09A7\u09C1 \u09AA\u09CD\u09B0\u09A6\u09A4\u09CD\u09A4 \u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09C1\u09A8\u0964',
   `\u0989\u09A4\u09CD\u09A4\u09B0\u09C7\u09B0 \u09B6\u09C7\u09B7\u09C7 \u09A0\u09BF\u0995 \u098F\u0987 \u09B2\u09BE\u0987\u09A8\u099F\u09BF \u09A6\u09BF\u09A8: "${BOT_DISCLAIMER}"`
 ].join("\n");
+var RESEARCH_SYSTEM_BN = [
+  "\u09B0\u09BF\u09B8\u09BE\u09B0\u09CD\u099A \u09AE\u09CB\u09A1: \u098F\u0995\u0987 \u09AE\u09A1\u09C7\u09B2 \u09A4\u09BF\u09A8\u099F\u09BF \u09A6\u09C3\u09B7\u09CD\u099F\u09BF\u0995\u09CB\u09A3 \u09AC\u09BF\u09AC\u09C7\u099A\u09A8\u09BE \u0995\u09B0\u099B\u09C7, \u09B8\u09CD\u09AC\u09BE\u09A7\u09C0\u09A8 \u098F\u099C\u09C7\u09A8\u09CD\u099F \u09AC\u09BE \u09AD\u09CB\u099F\u09C7\u09B0 \u09A6\u09BE\u09AC\u09BF \u0995\u09B0\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964",
+  "\u099F\u09C7\u0995\u09A8\u09BF\u0995\u09CD\u09AF\u09BE\u09B2 \u09A6\u09C3\u09B7\u09CD\u099F\u09BF\u09A4\u09C7 \u099F\u09CD\u09B0\u09C7\u09A8\u09CD\u09A1, RSI \u0993 \u09B8\u09CD\u09A4\u09B0; \u09AA\u09B0\u09BF\u09AE\u09BE\u09A3\u0997\u09A4 \u09A6\u09C3\u09B7\u09CD\u099F\u09BF\u09A4\u09C7 ATR \u0993 \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u0989\u0987\u09A8\u09CD\u09A1\u09CB; \u099D\u09C1\u0981\u0995\u09BF \u09A6\u09C3\u09B7\u09CD\u099F\u09BF\u09A4\u09C7 \u09AC\u09BF\u09AA\u09B0\u09C0\u09A4 \u09AA\u09B0\u09BF\u09B8\u09CD\u09A5\u09BF\u09A4\u09BF \u0993 \u0985\u09A8\u09BF\u09B6\u09CD\u099A\u09AF\u09BC\u09A4\u09BE \u0986\u09B2\u09CB\u099A\u09A8\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+  "\u09B8\u0982\u0996\u09CD\u09AF\u09BE \u0993 \u09A1\u09C7\u099F\u09BE\u09B0 \u09B8\u09AE\u09AF\u09BC \u09B6\u09C1\u09A7\u09C1 \u09B8\u09B0\u09AC\u09B0\u09BE\u09B9\u0995\u09C3\u09A4 \u09AE\u09BE\u09B0\u09CD\u0995\u09C7\u099F \u09B8\u09BE\u09B0\u09BE\u0982\u09B6 \u09A5\u09C7\u0995\u09C7 \u09A8\u09BF\u09A8; \u09AA\u09CD\u09B0\u09AE\u09BE\u09A3 \u0993 \u0985\u09A8\u09C1\u09AE\u09BE\u09A8 \u0986\u09B2\u09BE\u09A6\u09BE \u0995\u09B0\u09C1\u09A8\u0964 RSI/ATR \u0985\u09A4\u09C0\u09A4 \u09AC\u09B0\u09CD\u09A3\u09A8\u09BE \u0995\u09B0\u09C7, \u09A8\u09BF\u09B6\u09CD\u099A\u09AF\u09BC\u09A4\u09BE \u09A8\u09AF\u09BC\u0964",
+  "\u09B8\u09CB\u09B0\u09CD\u09B8\u0995\u09C7 \u098F\u0995\u09BE\u09A7\u09BF\u0995 \u09AC\u09B2\u09C7 \u09A6\u09BE\u09AC\u09BF \u0995\u09B0\u09AC\u09C7\u09A8 \u09A8\u09BE \u09AF\u09A6\u09BF \u09B8\u09BE\u09B0\u09BE\u0982\u09B6\u09C7 \u09A8\u09BE \u09A5\u09BE\u0995\u09C7\u0964 \u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8 \u0996\u09AC\u09B0, \u09B8\u09C1\u09A6\u09C7\u09B0 \u09B9\u09BE\u09B0, \u0985\u09B0\u09CD\u09A5\u09A8\u09C8\u09A4\u09BF\u0995 \u0995\u09CD\u09AF\u09BE\u09B2\u09C7\u09A8\u09CD\u09A1\u09BE\u09B0 \u09AC\u09BE \u09AE\u09CD\u09AF\u09BE\u0995\u09CD\u09B0\u09CB \u09A4\u09A5\u09CD\u09AF \u09B8\u09B0\u09AC\u09B0\u09BE\u09B9 \u09A8\u09BE \u09B9\u09B2\u09C7 \u09B8\u09CD\u09AA\u09B7\u09CD\u099F \u09AC\u09B2\u09C1\u09A8 \u09B8\u09C7\u0997\u09C1\u09B2\u09CB \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09A8\u09BF\u0964",
+  "\u09AA\u09CD\u09B0\u09A6\u09A4\u09CD\u09A4 \u0987\u09A8\u09CD\u09A1\u09BF\u0995\u09C7\u099F\u09B0 \u0985\u09A8\u09C1\u09AA\u09B8\u09CD\u09A5\u09BF\u09A4 \u09AC\u09BE \u09AA\u09B0\u09B8\u09CD\u09AA\u09B0 \u09AC\u09BF\u09B0\u09CB\u09A7\u09C0 \u09B9\u09B2\u09C7 \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC \u09AC\u09B2\u09C1\u09A8; \u0995\u09B2\u09CD\u09AA\u09BF\u09A4 \u09A4\u09A5\u09CD\u09AF, \u09AE\u09C2\u09B2\u09CD\u09AF, \u0989\u09A6\u09CD\u09A7\u09C3\u09A4\u09BF, \u098F\u09A8\u09CD\u099F\u09CD\u09B0\u09BF, SL \u09AC\u09BE \u099F\u09BE\u09B0\u09CD\u0997\u09C7\u099F \u09AC\u09BE\u09A8\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964"
+].join("\n");
+function researchChatMessages(messages) {
+  return messages.map((m, i) => i === 0 && m.role === "system" ? { ...m, content: m.content + "\n\n" + RESEARCH_SYSTEM_BN } : { ...m });
+}
 function selectRelevantKnowledge(entries, question, maxChars) {
   const words = String(question || "").toLowerCase().split(/[^a-z0-9\u0980-\u09FF]+/).filter((w) => w.length >= 3);
   const score = (e) => {
@@ -5024,6 +5034,23 @@ function registerForexBotRoutes(app2) {
 }
 
 // server-forex-data.ts
+function researchEvidence(ctx) {
+  if (!ctx || !ctx.ok || ctx.verdict !== "OK" || !ctx.chosen || !ctx.quality || !Array.isArray(ctx.candles) || !ctx.candles.length) return null;
+  const last2 = ctx.candles[ctx.candles.length - 1];
+  if (!last2 || !Number.isFinite(last2.time) || last2.time <= 0 || !Number.isFinite(ctx.fetchedAt) || ctx.fetchedAt <= 0 || ctx.fetchedAt > 864e13 || last2.time > ctx.fetchedAt + 6e4) return null;
+  return {
+    pair: ctx.pair,
+    tf: ctx.tf,
+    source: ctx.chosen,
+    sourceCount: ctx.status.sources.filter((s) => s.bars > 0).length,
+    lastCandleAt: last2.time,
+    fetchedAt: ctx.fetchedAt,
+    bars: ctx.candles.length,
+    freshness: ctx.quality.freshness,
+    marketClosed: ctx.quality.marketClosed,
+    cached: ctx.cached
+  };
+}
 var MIN_BARS = 60;
 var TARGET_BARS = 300;
 var LOW_TFS = ["5m", "15m"];
@@ -5721,7 +5748,7 @@ function gatherContext() {
 function cleanStr2(v, max) {
   return String(v ?? "").trim().slice(0, max);
 }
-function makeBattleLimiter(maxPerMinute) {
+function makeBattleLimiter(maxPerMinute, error = "\u0985\u09A8\u09C7\u0995\u0997\u09C1\u09B2\u09CB \u09A4\u09C1\u09B2\u09A8\u09BE \u0985\u09A8\u09C1\u09B0\u09CB\u09A7\u0964 \u098F\u0995 \u09AE\u09BF\u09A8\u09BF\u099F \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964") {
   const store = /* @__PURE__ */ new Map();
   const t = setInterval(() => {
     const now = Date.now();
@@ -5737,7 +5764,7 @@ function makeBattleLimiter(maxPerMinute) {
       return true;
     }
     if (rec.count >= maxPerMinute) {
-      res.status(429).json({ status: "error", error: "\u0985\u09A8\u09C7\u0995\u0997\u09C1\u09B2\u09CB \u09A4\u09C1\u09B2\u09A8\u09BE \u0985\u09A8\u09C1\u09B0\u09CB\u09A7\u0964 \u098F\u0995 \u09AE\u09BF\u09A8\u09BF\u099F \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964" });
+      res.status(429).json({ status: "error", error, disclaimer: BOT_DISCLAIMER });
       return false;
     }
     rec.count += 1;
@@ -5746,6 +5773,7 @@ function makeBattleLimiter(maxPerMinute) {
 }
 function registerForexAiRoutes(app2) {
   const battleLimiter = makeBattleLimiter(4);
+  const researchLimiter = makeBattleLimiter(6, "\u0985\u09A8\u09C7\u0995\u0997\u09C1\u09B2\u09CB \u09B0\u09BF\u09B8\u09BE\u09B0\u09CD\u099A \u0985\u09A8\u09C1\u09B0\u09CB\u09A7\u0964 \u098F\u0995 \u09AE\u09BF\u09A8\u09BF\u099F \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964");
   app2.get(`${BASE}/ai/providers`, requireAnalysisAdmin, (_req, res) => {
     const ctx = gatherContext();
     res.json({
@@ -5948,23 +5976,30 @@ function registerForexAiRoutes(app2) {
     const pair = cleanStr2(req.body?.pair, 40);
     const tf = cleanStr2(req.body?.tf, 10);
     const modelId = cleanStr2(req.body?.modelId, 160);
+    const research = req.body?.research === true;
     if (!question) return res.status(400).json({ status: "error", error: "\u09AA\u09CD\u09B0\u09B6\u09CD\u09A8 \u09B2\u09BF\u0996\u09C1\u09A8\u0964" });
+    if (research && (!pair || !tf)) return res.status(400).json({ status: "error", error: "\u09B0\u09BF\u09B8\u09BE\u09B0\u09CD\u099A\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 \u0993 \u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE \u09A6\u09BF\u09A8\u0964", disclaimer: BOT_DISCLAIMER });
+    if (research && !researchLimiter(req, res)) return;
     const ctx = gatherContext();
     const votes = loadVotes();
     const knowledge = loadKnowledge();
     let marketSummary;
     let marketVerdict;
     let marketSource = null;
+    let mctx = null;
     if (pair && tf) {
       try {
-        const mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
+        mctx = await getMarketContext(pair, tf, { knowledge, keyMap: dataKeys(), transport: fetchTransport });
         marketSummary = mctx.summaryBn;
         marketVerdict = mctx.verdict;
         marketSource = mctx.chosen;
       } catch {
       }
     }
-    const messages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
+    const evidence = research ? researchEvidence(mctx) : null;
+    if (research && !evidence) return res.status(422).json({ status: "error", error: "\u09A1\u09C7\u099F\u09BE \u09AF\u09BE\u099A\u09BE\u0987\u09AF\u09CB\u0997\u09CD\u09AF \u09A8\u09AF\u09BC \u2014 \u09B0\u09BF\u09B8\u09BE\u09B0\u09CD\u099A \u09AC\u09A8\u09CD\u09A7, \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964", marketVerdict: marketVerdict === "OK" ? "INVALID" : marketVerdict || "NO_DATA", marketSource, disclaimer: BOT_DISCLAIMER });
+    const chatMessages = buildChatMessages(knowledge, question, pair, tf, marketSummary);
+    const messages = research ? researchChatMessages(chatMessages) : chatMessages;
     const result = await runAI({
       task: "analysis",
       messages,
@@ -5997,9 +6032,9 @@ function registerForexAiRoutes(app2) {
       return res.json({ status: "error", error: result.error, tried: result.tried, disclaimer: BOT_DISCLAIMER });
     }
     if (result.secondOpinion && !result.secondOpinion.agree) {
-      return res.json({ status: "success", answer: "\u09AE\u09A1\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u098F\u0995\u09AE\u09A4 \u09A8\u09AF\u09BC, \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964\n\n" + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
+      return res.json({ status: "success", answer: "\u09AE\u09A1\u09C7\u09B2\u0997\u09C1\u09B2\u09CB \u098F\u0995\u09AE\u09A4 \u09A8\u09AF\u09BC, \u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC\u0964\n\n" + result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, researchEvidence: evidence, disclaimer: BOT_DISCLAIMER });
     }
-    res.json({ status: "success", answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, disclaimer: BOT_DISCLAIMER });
+    res.json({ status: "success", answer: result.text, providerId: result.providerId, modelId: result.modelId, secondOpinion: result.secondOpinion, marketVerdict, marketSource, researchEvidence: evidence, disclaimer: BOT_DISCLAIMER });
   });
   app2.post(`${BASE}/ai/battle`, requireAnalysisAdmin, async (req, res) => {
     if (!requireAnalysisCsrf(req, res)) return;
