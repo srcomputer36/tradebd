@@ -20,7 +20,7 @@ import {
   interpretDataSourceTest, testDataSource, tiingoTicker, polygonTicker, TIINGO_FREQ, POLYGON_TF, pipSizeOf,
   type BotCandle, type BotFeed, type Transport,
 } from '../server-forex-data';
-import { parseTiingo as aParseTiingo, parsePolygon as aParsePolygon, parseAlphaVantage as aParseAlphaVantage, sourcePriority, providerBudgetRemaining, providerBudgetConsume, configuredAiProviders } from '../server-analysis';
+import { parseTiingo as aParseTiingo, parsePolygon as aParsePolygon, parseAlphaVantage as aParseAlphaVantage, sourcePriority, providerBudgetRemaining, providerBudgetConsume, configuredAiProviders, aiNumbersAllowed, aiConsensusApply, aiPanelCacheKey, aiPanelDataEligible, panelModelAllowed } from '../server-analysis';
 import { loadKeyStore } from '../server-ai-providers';
 
 let pass = 0, fail = 0;
@@ -255,6 +255,17 @@ ck('research refuses empty candles despite OK', researchEvidence(emptyResearch) 
 ck('research refuses missing quality', researchEvidence({ ...ctxGood, quality: null }) === null);
 const futureResearch = { ...ctxGood, candles: [...ctxGood.candles.slice(0, -1), { ...ctxGood.candles[79], time: ctxGood.fetchedAt + 60001 }] };
 ck('research rejects future candle timestamp in Node and PHP', researchEvidence(futureResearch) === null && await phpFn('tb_data_research_evidence', [futureResearch]) === null);
+const arenaNow = Date.UTC(2023, 10, 20, 12);
+const shift = arenaNow - 1800000 - ctxGood.candles[ctxGood.candles.length - 1].time;
+const arenaCtx = { ...ctxGood, fetchedAt: arenaNow, candles: ctxGood.candles.map(c => ({ ...c, time: c.time + shift })) };
+const arenaFresh = await phpFn('tb_data_arena_evidence', [arenaCtx, '1h', arenaNow]);
+ck('arena accepts fresh open-market real evidence', !!arenaFresh && arenaFresh.freshness === 'FRESH' && arenaFresh.lastCandleAt === arenaCtx.candles.at(-1)?.time, JSON.stringify(arenaFresh));
+ck('arena rejects cached candles that aged stale', await phpFn('tb_data_arena_evidence', [arenaCtx, '1h', arenaNow + 4 * 3600000]) === null);
+ck('arena rejects closed market', await phpFn('tb_data_arena_evidence', [ctxGood, '1h', nowFixed]) === null);
+ck('arena rejects less than 60 candles', await phpFn('tb_data_arena_evidence', [{ ...arenaCtx, candles: arenaCtx.candles.slice(-30) }, '1h', arenaNow]) === null);
+ck('arena rejects future timestamp', await phpFn('tb_data_arena_evidence', [futureResearch, '1h', nowFixed]) === null);
+ck('arena rejects source mismatch and wrong timeframe', await phpFn('tb_data_arena_evidence', [{ ...ctxGood, verdict: 'MISMATCH' }, '1h', nowFixed]) === null && await phpFn('tb_data_arena_evidence', [ctxGood, '4h', nowFixed]) === null);
+
 
 
 console.log('--- botIndicators (grounded summary) Node↔PHP parity ---');
@@ -453,14 +464,87 @@ ck('ai provider test no-key → keyPresent false', r.status === 200 && r.json.ke
 r = await req('/api/analysis/bot/ai/providers/nope/test', { method: 'POST', token, csrf });
 ck('ai provider test unknown → 404', r.status === 404);
 
+console.log('--- market analysis panel safety + PHP parity ---');
+const panelSnap: any = { price: 1.08, changePct: 0, rsi: 55.25, macd: null, macdSignal: null, macdHist: null, macdHistPrev: null, ema20: 1.07, ema50: null, ema200: null, atr: 0.01, bbUpper: null, bbMiddle: null, bbLower: null, adx: null, plusDI: null, minusDI: null, volumeRatio: null, bbWidthPct: null, stochK: null, stochD: null, vwap: null, supertrend: null, donchian: null, pivots: null, fib: null, levels: [], htf: null };
+const panelFallback: any = { signal: 'BUY', confidence: 'medium', score: 80, entryLow: 1.079, entryHigh: 1.081, stopLoss: 1.06, takeProfit1: 1.12, takeProfit2: 1.14, riskReward: 2, rr2: 3, reasonEn: 'Rule reason', reasonBn: 'রুলের কারণ', plainEn: 'Entry (, medium confidence)', plainBn: 'এন্ট্রি (আস্থা মাঝারি)', factors: [] };
+for (const [text, expected] of [['Price 1.08000 RSI 55.25 EMA20', true], ['দর ১.০৮০০০ ও RSI ৫৫.২৫', true], ['Price 1.08500', false], ['RSI 61', false], ['RSI -55.25', false], ['EMA20 trend', true], ['No numbers in this explanation', true]] as Array<[string, boolean]>) {
+  const node = aiNumbersAllowed(text, panelSnap, panelFallback);
+  const mirror = await phpAnalysisFn('tb_ai_numbers_allowed', [text, panelSnap, panelFallback]);
+  ck('panel number guard ' + text, node === expected && node === mirror, JSON.stringify({ node, mirror }));
+}
+const panelVotes = [{ provider: 'groq', model: 'a', signal: 'BUY', confidence: 'high', reasonEn: 'A sufficiently clear explanation.', reasonBn: 'পর্যাপ্ত বিশদ বাংলা কারণ এখানে লেখা আছে।' }, { provider: 'gemini', model: 'b', signal: 'BUY', confidence: 'high', reasonEn: 'A sufficiently clear explanation.', reasonBn: 'পর্যাপ্ত বিশদ বাংলা কারণ এখানে লেখা আছে।' }];
+const consensus = aiConsensusApply(panelVotes as any, panelFallback, 6);
+const pConsensus = await phpAnalysisFn('tb_ai_consensus_apply', [panelVotes, panelFallback, 6]);
+ck('panel cannot raise risk-capped confidence', consensus.suggestion.confidence === 'medium' && pConsensus.suggestion.confidence === 'medium' && consensus.panel.applied === false && pConsensus.panel.applied === false);
+const cacheProviders = [{ id: 'groq', model: 'm' }, { id: 'gemini', model: 'g' }];
+const cacheA = aiPanelCacheKey('price 1.08', cacheProviders);
+ck('panel cache key Node/PHP parity', cacheA === await phpAnalysisFn('tb_ai_panel_cache_key', ['price 1.08', cacheProviders]));
+ck('panel cache invalidates changed price and provider', cacheA !== aiPanelCacheKey('price 1.09', cacheProviders) && cacheA !== aiPanelCacheKey('price 1.08', cacheProviders.slice(0, 1)) && cacheA === aiPanelCacheKey('price 1.08', [...cacheProviders].reverse()));
+for (const [data, verdict, quality, expected] of [
+  ['live', 'OK', { freshness: 'FRESH', marketClosed: false }, true],
+  ['simulated', 'OK', { freshness: 'FRESH', marketClosed: false }, false],
+  ['live', 'MISMATCH', { freshness: 'FRESH', marketClosed: false }, false],
+  ['live', 'YAHOO_TF_BLOCK', { freshness: 'FRESH', marketClosed: false }, false],
+  ['live', 'OK', { freshness: 'STALE', marketClosed: false }, false],
+  ['live', 'OK', { freshness: 'UNKNOWN', marketClosed: false }, false],
+  ['live', 'OK', { freshness: 'FRESH' }, false],
+  ['live', 'OK', { freshness: 'DELAYED', marketClosed: false }, true],
+  ['live', 'OK', { freshness: 'FRESH', marketClosed: true }, false],
+  ['live', 'OK', null, false],
+] as Array<[string, string, any, boolean]>) {
+  const node = aiPanelDataEligible(data, verdict, quality);
+  ck('panel data gate ' + data + '/' + verdict + '/' + (quality?.freshness || 'none') + '/' + !!quality?.marketClosed, node === expected && node === await phpAnalysisFn('tb_ai_panel_data_eligible', [data, verdict, quality]));
+}
+const testProviders: any[] = [{ id: 'openrouter', enabled: true, freeRule: 'zero-price', approvedFreeModels: [] }, { id: 'gemini', enabled: true, freeRule: 'declared', approvedFreeModels: ['approved-free'] }];
+const testRegistry: any = { version: 1, updatedAt: 0, models: [{ id: 'openrouter::zero:free', providerId: 'openrouter', modelId: 'zero:free', free: true, status: 'active', removedAt: 0 }] };
+for (const [id, model, disabled, expected] of [['openrouter', 'zero:free', [], true], ['openrouter', 'paid:model', [], false], ['gemini', 'approved-free', [], true], ['gemini', 'paid-model', [], false], ['gemini', 'approved-free', ['gemini::approved-free'], false]] as Array<[string, string, string[], boolean]>) {
+  const node = panelModelAllowed(id, model, testProviders, testRegistry, disabled);
+  ck('panel free/model disable guard ' + id + '/' + model + '/' + disabled.length, node === expected && node === await phpAnalysisFn('tb_panel_model_allowed', [id, model, testProviders, testRegistry, disabled]));
+}
+
 console.log('--- single key store → analysis AI panel + bot data + AI chat (integration) ---');
 delete process.env.GEMINI_API_KEY; delete process.env.OPENROUTER_API_KEY; delete process.env.GROQ_API_KEY;
 writeKeys({ gemini: 'panel-gem', openrouter: 'panel-or', groq: 'panel-groq', tiingo: 'panel-tiingo' });
+const registryFile = 'forex-bot-models.json';
+const previousRegistry = fs.existsSync(registryFile) ? fs.readFileSync(registryFile) : null;
+const openRouterModel = { id: 'openrouter::fixture-model:free', providerId: 'openrouter', modelId: 'fixture-model:free', name: 'fixture', tags: [], status: 'active', free: true, lastTestAt: 0, lastTestOk: true, avgMs: 0, failStreak: 0, cooldownUntil: 0, addedAt: 0, removedAt: 0 };
+const seededRegistry = JSON.stringify({ version: 1, updatedAt: 0, models: [openRouterModel] });
+fs.writeFileSync(registryFile, seededRegistry); php.writeFile('/www/forex-bot-models.json', seededRegistry);
 const aiIds = configuredAiProviders().map(p => p.id).sort();
 ck('analysis AI panel sees panel keys (Node)', aiIds.join(',') === 'gemini,groq,openrouter');
 const phpAi = await phpAnalysisFn('tb_ai_providers', []);
 ck('analysis AI panel ids parity', phpAi.map((p: any) => p.id).sort().join(',') === aiIds.join(','));
+ck('panel selects alternate discovered free model on both backends', configuredAiProviders().find(p => p.id === 'openrouter')?.model === 'fixture-model:free' && phpAi.find((p: any) => p.id === 'openrouter')?.model === 'fixture-model:free');
+const panelPhpCode = `<?php
+require_once '/www/api-analysis-fns.php';
+function panel_mock_post($url,$headers,$body,$timeout) {
+  $GLOBALS['panelCalls']++;
+  $v = json_encode(['signal'=>'NEUTRAL','confidence'=>'low','reasonEn'=>'The available indicators are currently mixed and unclear.','reasonBn'=>'বর্তমান ইন্ডিকেটর মিশ্র এবং স্পষ্ট সংকেত দেখা যাচ্ছে না।'], JSON_UNESCAPED_UNICODE);
+  if (strpos($url, 'generativelanguage') !== false) return ['candidates'=>[['content'=>['parts'=>[['text'=>$v]]]]]];
+  return ['choices'=>[['message'=>['content'=>$v]]]];
+}
+$bars = json_decode('${JSON.stringify(ctxGood.candles)}', true);
+$asset = null; foreach (tb_assets() as $a) if ($a['id'] === 'eur-usd') $asset = $a;
+$snap = tb_build_snapshot($bars, 5, null, null);
+$fb = tb_rule_suggestion($asset, $snap, $bars, null, '1h');
+$votes = [['provider'=>'gemini','model'=>'gemini-2.5-flash','signal'=>'NEUTRAL','confidence'=>'low','reasonEn'=>'The available indicators are currently mixed and unclear.','reasonBn'=>'বর্তমান ইন্ডিকেটর মিশ্র এবং স্পষ্ট সংকেত দেখা যাচ্ছে না।']];
+$providers = tb_ai_providers(); $prompt = tb_build_independent_prompt($asset, '1h', $snap, $bars, $fb);
+$key = tb_ai_panel_cache_key($prompt, $providers);
+$cached = ['key'=>$key,'at'=>tb_now_ms(),'panel'=>['votes'=>$votes]];
+$GLOBALS['panelCalls']=0; $first=tb_run_ai_panel($asset,'1h',$snap,$bars,$fb,'panel_mock_post',$cached); $firstCalls=$GLOBALS['panelCalls'];
+$snap['price'] += 0.001; $GLOBALS['panelCalls']=0;
+$second=tb_run_ai_panel($asset,'1h',$snap,$bars,$fb,'panel_mock_post',$cached);
+echo json_encode(['firstCalls'=>$firstCalls,'firstEngine'=>$first['engine'],'secondCalls'=>$GLOBALS['panelCalls'],'secondEngine'=>$second['engine']], JSON_UNESCAPED_UNICODE);`;
+const panelPhp = JSON.parse((await php.run({ code: panelPhpCode })).text);
+ck('PHP panel reuses only matching prompt cache', panelPhp.firstCalls === 0 && panelPhp.firstEngine === 'ai', JSON.stringify(panelPhp));
+ck('PHP panel refreshes cache when data changes', panelPhp.secondCalls > 0 && panelPhp.secondEngine === 'ai', JSON.stringify(panelPhp));
+
 ck('analysis AI panel uses panel key (PHP)', phpAi.find((p: any) => p.id === 'gemini').key === 'panel-gem');
+process.env.OPENROUTER_MODEL = 'paid-model';
+ck('paid panel model override is excluded', !configuredAiProviders().some(p => p.id === 'openrouter'));
+delete process.env.OPENROUTER_MODEL;
+if (previousRegistry) fs.writeFileSync(registryFile, previousRegistry); else fs.unlinkSync(registryFile);
+
 ck('bot data reads same store', dataKeys().tiingo === 'panel-tiingo');
 ck('AI chat store reads same key', loadKeyStore().gemini === 'panel-gem');
 writeKeys({});

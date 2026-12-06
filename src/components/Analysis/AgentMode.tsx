@@ -233,7 +233,7 @@ export const AgentMode: React.FC<{ auth: AnalysisAuth; isBn: boolean; seed?: Age
         if (j.status === 'success') {
           opps = (j.opportunities || []).map((o: any) => ({ symbol: o.asset?.symbol || o.asset?.id, nameBn: o.asset?.nameBn, signal: o.signal, score: o.score, chance: o.chance, price: o.price, reasonBn: o.reasonBn }));
           patchStep(agentId, 'top', { status: 'done', detailBn: `${j.scanned || 0}টি স্ক্যান, ${opps.length}টি শীর্ষ সুযোগ` });
-          facts.push(`স্ক্যান: ${j.scanned || 0}টি অ্যাসেট, শীর্ষ ${opps.length}টি — ${opps.map(o => `${o.symbol} ${o.signal} (স্কোর ${o.score})`).join('; ') || 'কোনো উচ্চ-সম্ভাবনা সেটআপ নেই'}`);
+          facts.push(`স্ক্যান: ${j.scanned || 0}টি অ্যাসেট, শীর্ষ ${opps.length}টি — ${opps.map(o => `${o.symbol} ${o.signal} (স্কোর ${o.score})`).join('; ') || 'কোনো র‍্যাঙ্কড সেটআপ নেই'}`);
         } else patchStep(agentId, 'top', { status: 'warn', detailBn: j.error || t('স্ক্যান ব্যর্থ', 'Scan failed') });
       } catch { patchStep(agentId, 'top', { status: 'error', detailBn: t('সংযোগ ব্যর্থ', 'Connection failed') }); }
     };
@@ -410,7 +410,7 @@ function buildFallbackAnswer(intent: AgentIntent, facts: string[], card: Suggest
       lines.push(t('স্ক্যান করে শীর্ষ সুযোগ পাওয়া গেছে (স্কোর = রুল-ম্যাচ, win% নয়):', 'Scanned — top opportunities found (score = rule-match, not win%):'));
       for (const o of opps) lines.push(`• ${o.symbol}: ${o.signal}, ${t('স্কোর', 'score')} ${o.score}, ${t('দাম', 'price')} ${o.price}${o.reasonBn ? ' — ' + o.reasonBn : ''}`);
     } else {
-      lines.push(t('এই মুহূর্তে কোনো উচ্চ-সম্ভাবনা সেটআপ মেলেনি — এখন ট্রেড নয়।', 'No high-chance setup matched right now — no trade now.'));
+      lines.push(t('এই মুহূর্তে কোনো র‍্যাঙ্কড সেটআপ মেলেনি — এখন ট্রেড নয়।', 'No ranked setup matched right now — no trade now.'));
     }
   } else if (intent.task === 'news') {
     const newsFact = facts.find(f => f.startsWith('নিউজ'));

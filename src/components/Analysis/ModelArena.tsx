@@ -18,14 +18,14 @@ import type { AnalysisAuth } from './useAnalysisAuth';
 
 const DISCLAIMER = 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।';
 const PAIRS = ['', 'EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CHF', 'USD/CAD', 'NZD/USD', 'EUR/GBP', 'EUR/JPY', 'GBP/JPY', 'XAU/USD', 'XAG/USD'];
-const TFS = ['', '5m', '15m', '1h', '4h', '1d', '1w'];
+const TFS = ['', '5m', '15m', '1h', '4h', '1d'];
 const inputCls = 'bg-[#0f172a] border border-[#1e293b] rounded-lg px-2.5 py-2 text-slate-100 text-[12px] focus:outline-none focus:border-[#a855f7]/60 w-full';
 
 interface ModelRow { id: string; providerId: string; providerName: string; modelId: string; name: string; tags: string[]; status: string; free: boolean; disabled: boolean; removedAt: number; avgMs: number; }
 interface BattleSide { providerId: string; providerName: string; modelId: string; ok: boolean; answer: string; error?: string | null; }
-interface BattleResult { battleId: string; a: BattleSide; b: BattleSide; marketVerdict?: string | null; marketSource?: string | null; canVote: boolean; }
+interface BattleResult { battleId: string; a: BattleSide; b: BattleSide; marketVerdict?: string | null; marketSource?: string | null; marketEvidence?: { lastCandleAt: number; fetchedAt: number; bars: number; freshness: string; sourceCount: number; cached: boolean } | null; canVote: boolean; }
 interface LbRow { modelId: string; providerId: string; providerName: string; elo: number; wins: number; }
-interface ProviderInfo { id: string; name: string; keyPresent: boolean; keySource: string; signupUrl?: string; billingWarning: boolean; modelCounts: { active: number }; }
+interface ProviderInfo { id: string; name: string; enabled: boolean; keyPresent: boolean; keySource: string; signupUrl?: string; billingWarning: boolean; modelCounts: { active: number }; }
 
 export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ auth, isBn }) => {
   const { authFetch } = auth;
@@ -51,7 +51,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
   const [keyBusy, setKeyBusy] = useState<string | null>(null);
   const [keyMsg, setKeyMsg] = useState<string | null>(null);
 
-  const usable = models.filter(m => m.status === 'active' && m.free && !m.disabled && m.removedAt === 0);
+  const usable = models.filter(m => m.status === 'active' && m.free && !m.disabled && m.removedAt === 0 && providers.some(p => p.id === m.providerId && p.enabled && p.keyPresent));
 
   const loadModels = useCallback(async () => {
     try {
@@ -101,6 +101,8 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
   const runBattle = useCallback(async () => {
     const q = question.trim();
     if (!q || busy) return;
+    if (!!pair !== !!tf) { setError(t('মার্কেট তুলনার জন্য পেয়ার ও টাইমফ্রেম দুটোই দিন।', 'Select both pair and timeframe for market comparison.')); return; }
+    if (modelA && modelA === modelB) { setError(t('দুটি ভিন্ন মডেল বেছে নিন।', 'Choose two different models.')); return; }
     setBusy(true); setError(null); setResult(null); setVoted(null);
     try {
       const r = await authFetch('/api/analysis/bot/ai/battle', {
@@ -108,7 +110,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
         body: JSON.stringify({ question: q, pair: pair || undefined, tf: tf || undefined, modelA: modelA || undefined, modelB: modelB || undefined }),
       });
       const j = await r.json();
-      if (j.status === 'success') setResult({ battleId: j.battleId, a: j.a, b: j.b, marketVerdict: j.marketVerdict, marketSource: j.marketSource, canVote: j.canVote });
+      if (j.status === 'success') setResult({ battleId: j.battleId, a: j.a, b: j.b, marketVerdict: j.marketVerdict, marketSource: j.marketSource, marketEvidence: j.marketEvidence, canVote: j.canVote });
       else setError(j.error || t('তুলনা করা যায়নি।', 'Could not compare.'));
     } catch { setError(t('সংযোগ ব্যর্থ। আবার চেষ্টা করুন।', 'Connection failed. Try again.')); }
     setBusy(false);
@@ -118,7 +120,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
     if (!result || voting || voted) return;
     setVoting(true); setError(null);
     try {
-      const r = await authFetch('/api/analysis/bot/ai/vote', { method: 'POST', body: JSON.stringify({ a: result.a.modelId, b: result.b.modelId, winner }) });
+      const r = await authFetch('/api/analysis/bot/ai/vote', { method: 'POST', body: JSON.stringify({ battleId: result.battleId, a: result.a.modelId, b: result.b.modelId, winner }) });
       const j = await r.json();
       if (j.status === 'success') { setVoted(winner); setTotalVotes(j.votes || 0); await loadLb(); }
       else setError(j.error || t('ভোট দেওয়া যায়নি।', 'Could not vote.'));
@@ -149,7 +151,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
         <div className="w-9 h-9 rounded-lg bg-[#a855f7]/20 border border-[#a855f7]/50 flex items-center justify-center shrink-0"><Swords className="w-4.5 h-4.5 text-[#c084fc]" /></div>
         <div className="flex-1 min-w-0">
           <div className="text-[13px] font-extrabold text-slate-100 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5 text-[#c084fc]" />{t('মডেল আরেনা — পাশাপাশি তুলনা', 'Model Arena — side-by-side')}</div>
-          <p className="text-[10px] text-slate-500">{t('একই প্রশ্ন দুটি ফ্রি মডেলে — কোনটি ভালো ভোট দিন। শুধু ফ্রি মডেল, আপনার key-তে।', 'Same question to two free models — vote for the better one. Free models only, on your keys.')}</p>
+          <p className="text-[10px] text-slate-500">{t('একই প্রশ্ন, একই প্রেক্ষাপট: দুটি মডেলের উত্তর তুলনা করুন। ভোট ব্যক্তিগত পছন্দ, নির্ভুলতার প্রমাণ নয়।', 'Compare two models on the same question and context. Votes reflect preference, not accuracy.')}</p>
         </div>
       </div>
 
@@ -157,7 +159,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-2.5 flex items-center gap-2 flex-wrap">
         <Cpu className="w-4 h-4 text-[#06b6d4] shrink-0" />
         <span className="text-[11px] text-slate-300 font-bold">{usable.length} {t('টি ফ্রি মডেল প্রস্তুত', 'free models ready')}</span>
-        <span className="text-[10px] text-slate-500">{t('— নিচে "মডেল যুক্ত করুন" থেকে ফ্রি key দিন।', '— add free keys below via "Connect models".')}</span>
+        <span className="text-[10px] text-slate-500">{t('— সক্রিয় মডেল ও সংযুক্ত key গণনা করা হয়েছে; কোটা বদলাতে পারে।', '— active models with connected keys; quota can change.')}</span>
         <button type="button" onClick={() => { loadModels(); loadLb(); loadProviders(); }} className="ml-auto flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0f172a] border border-[#1e293b] text-slate-400 text-[10px] font-bold hover:text-slate-200 transition"><RefreshCw className="w-3 h-3" />{t('রিফ্রেশ', 'Refresh')}</button>
       </div>
 
@@ -209,6 +211,8 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
         </div>
       )}
 
+      <p className="text-[10px] text-amber-300/80">{t('দুটি মডেলে ধারাবাহিকভাবে অনুরোধ যায়। ফ্রি তালিকা বিলিং শূন্য থাকার নিশ্চয়তা নয়; প্রোভাইডারে spending limit দিন।', 'Two requests are sent sequentially. Free-model status does not guarantee zero charges; set provider-side spending limits.')}</p>
+
       {/* প্রশ্ন + বাছাই */}
       <div className="rounded-xl bg-[#0a0f1e] border border-[#1e293b] px-3.5 py-3 flex flex-col gap-2.5">
         <textarea
@@ -223,7 +227,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
             <select value={tf} onChange={e => setTf(e.target.value)} className={inputCls}>{TFS.map(x => <option key={x} value={x}>{x || t('— নেই —', '— none —')}</option>)}</select></label>
           <label className="flex flex-col gap-1"><span className="text-[9px] text-slate-500 font-bold">{t('মডেল A', 'Model A')}</span>
             <select value={modelA} onChange={e => setModelA(e.target.value)} className={inputCls}>
-              <option value="">{t('অটো (সেরা)', 'Auto (best)')}</option>
+              <option value="">{t('অটো (র‍্যাঙ্ক অনুসারে)', 'Auto (ranked)')}</option>
               {usable.map(m => <option key={m.id} value={m.id}>{m.providerName} · {m.modelId}</option>)}
             </select></label>
           <label className="flex flex-col gap-1"><span className="text-[9px] text-slate-500 font-bold">{t('মডেল B', 'Model B')}</span>
@@ -233,7 +237,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
             </select></label>
         </div>
         <button type="button" onClick={runBattle} disabled={busy || !question.trim() || usable.length < 2} className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-gradient-to-r from-[#a855f7]/30 to-[#06b6d4]/30 border border-[#a855f7]/50 text-slate-100 text-[12px] font-extrabold disabled:opacity-50 hover:from-[#a855f7]/40 hover:to-[#06b6d4]/40 transition">
-          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Swords className="w-4 h-4" />}{busy ? t('দুই মডেল চলছে…', 'Both models running…') : t('তুলনা করুন', 'Compare')}
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Swords className="w-4 h-4" />}{busy ? t('দুই মডেলের উত্তর নেওয়া হচ্ছে…', 'Getting both responses…') : t('তুলনা করুন', 'Compare')}
         </button>
       </div>
 
@@ -250,6 +254,10 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
               {result.marketSource && <span className="text-slate-500">({t('সোর্স', 'source')}: {result.marketSource})</span>}
             </div>
           )}
+          {result.marketEvidence ? (
+            <p className="text-[10px] text-slate-400">{t('শেষ ক্যান্ডেল', 'Last candle')}: {new Date(result.marketEvidence.lastCandleAt).toISOString().replace('T', ' ').replace('.000Z', ' UTC')} · {result.marketEvidence.bars} {t('ক্যান্ডেল', 'bars')} · {result.marketEvidence.freshness} · {result.marketEvidence.sourceCount} {t('সোর্স', 'source(s)')} {result.marketEvidence.cached ? '· cache' : ''}</p>
+          ) : <p className="text-[10px] text-amber-300">{t('এটি সাধারণ তুলনা; লাইভ মার্কেট ডেটা দেওয়া হয়নি।', 'General comparison; no live market data supplied.')}</p>}
+          <p className="text-[10px] text-slate-500">{t('উত্তর যাচাই করা তথ্য নয়; খবর ও ম্যাক্রো তথ্য এই তুলনায় সরবরাহ করা হয়নি।', 'Answers are not verified facts; news and macro data are not supplied here.')}</p>
           <div className="flex flex-col sm:flex-row gap-2.5">
             {sideCard(result.a, 'A', 'border-[#a855f7]/40')}
             {sideCard(result.b, 'B', 'border-[#06b6d4]/40')}
@@ -267,10 +275,10 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
                   <button type="button" onClick={() => vote('tie')} disabled={voting} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0f172a] border border-[#1e293b] text-slate-300 text-[11px] font-bold disabled:opacity-50 hover:text-slate-100 transition"><Scale className="w-3.5 h-3.5" />{t('টাই', 'Tie')}</button>
                 </div>
               )}
-              <p className="text-[9px] text-slate-600">{t('ভোট শুধু মডেল-র‍্যাঙ্কিং বদলায় (Elo) — এটি ট্রেড সিদ্ধান্ত নয়।', 'Votes only adjust model ranking (Elo) — not a trade decision.')}</p>
+              <p className="text-[9px] text-slate-600">{t('প্রতি সফল তুলনায় ২০ মিনিটের মধ্যে এক ভোট; Elo পছন্দের হিসাব, ট্রেড বা নির্ভুলতার প্রমাণ নয়।', 'One vote per successful comparison within 20 minutes; Elo reflects preference, not accuracy or a trade decision.')}</p>
             </div>
           ) : (
-            <p className="text-[10px] text-slate-500 italic">{t('দুটি মডেলই সফলভাবে উত্তর দিলে ভোট দেওয়া যাবে।', 'Voting is available when both models answer successfully.')}</p>
+            <p className="text-[10px] text-slate-500 italic">{t('দুটি উত্তর বা ভোট সংরক্ষণ উপলব্ধ না থাকায় ভোট বন্ধ।', 'Voting unavailable: both answers and vote storage are required.')}</p>
           )}
         </div>
       )}
@@ -296,7 +304,7 @@ export const ModelArena: React.FC<{ auth: AnalysisAuth; isBn: boolean }> = ({ au
             ))}
           </div>
         )}
-        <p className="text-[9px] text-slate-600">{t('Elo রেটিং ভোট থেকে শেখে — "অটো" মোড সময়ের সাথে ভালো মডেল বেছে নেয়। কোনো মডেলই লাভের নিশ্চয়তা দে না।', 'Elo learns from votes — "Auto" mode picks better models over time. No model guarantees profit.')}</p>
+        <p className="text-[9px] text-slate-600">{t('Elo ব্যবহারকারীর পছন্দ দেখায়, মডেলের পূর্বাভাসের সঠিকতা নয়। কোনো মডেল লাভের নিশ্চয়তা দেয় না।', 'Elo reflects user preference, not predictive accuracy. No model guarantees profit.')}</p>
       </div>
 
       <p className="text-[10px] text-slate-600 italic text-center flex items-center justify-center gap-1"><ShieldCheck className="w-3 h-3" />{DISCLAIMER}</p>

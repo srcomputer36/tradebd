@@ -530,6 +530,17 @@ function tb_data_research_evidence($ctx) {
         'freshness' => $ctx['quality']['freshness'], 'marketClosed' => $ctx['quality']['marketClosed'], 'cached' => $ctx['cached']];
 }
 
+/** Arena must re-evaluate a cached candle window using the current clock. */
+function tb_data_arena_evidence($ctx, $tf, $now) {
+    $tfs = tb_data_tf();
+    if (!is_array($ctx) || !isset($tfs[$tf]) || ($ctx['tf'] ?? '') !== $tf || empty($ctx['candles']) || !is_array($ctx['candles']) || count($ctx['candles']) < TB_DATA_MIN_BARS) return null;
+    $last = $ctx['candles'][count($ctx['candles']) - 1];
+    if (empty($last['time']) || !is_numeric($last['time']) || $last['time'] > $now + 60000 || empty($ctx['fetchedAt']) || $ctx['fetchedAt'] > $now + 60000) return null;
+    $ctx['quality'] = tb_data_quality($ctx['candles'], $tfs[$tf]['ms'], $now);
+    if ($ctx['quality']['freshness'] === 'STALE' || $ctx['quality']['marketClosed'] || $ctx['quality']['gaps'] > 6) return null;
+    return tb_data_research_evidence($ctx);
+}
+
 /* অর্কেস্ট্রেশন + ফাইল ক্যাশ (Node getMarketContext-র মিরর)। */
 function tb_data_cache_file() { return __DIR__ . '/.tradebd-forex-data.php'; }
 

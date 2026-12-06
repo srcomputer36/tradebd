@@ -516,12 +516,27 @@ rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, 
 ck('vote bad winner 400', rr.status === 400);
 rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'nope::x', b: 'groq::vb', winner: 'a' } });
 ck('vote unknown model 400', rr.status === 400);
-// vote success -> elo updates + leaderboard
+// A battle receipt is required and bound to the authenticated session and both IDs.
 rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'openrouter::va', b: 'groq::vb', winner: 'a' } });
+ck('arbitrary vote without battle receipt rejected', rr.status === 409, JSON.stringify(rr.json));
+const issued = await phpFn('tb_ai_arena_transaction', ['/www/forex-bot-ai-votes.json', 'issue', 'fixture-battle', tok, 'openrouter::va', 'groq::vb', '', Date.now()]);
+ck('successful comparison issues session-bound receipt', issued.ok === true, JSON.stringify(issued));
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { battleId: 'fixture-battle', a: 'groq::vb', b: 'openrouter::va', winner: 'a' } });
+ck('battle receipt rejects swapped model IDs', rr.status === 409);
+const otherSession = await phpFn('tb_ai_arena_transaction', ['/www/forex-bot-ai-votes.json', 'vote', 'fixture-battle', 'different-session', 'openrouter::va', 'groq::vb', 'a', Date.now()]);
+ck('battle receipt rejects different session', otherSession.ok === false && otherSession.error === 'receipt');
+// vote success -> elo updates + leaderboard
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { battleId: 'fixture-battle', a: 'openrouter::va', b: 'groq::vb', winner: 'a' } });
 ck('vote success increments + returns leaderboard', rr.status === 200 && rr.json.votes === 1 && Array.isArray(rr.json.leaderboard) && rr.json.leaderboard[0].modelId === 'openrouter::va', JSON.stringify(rr.json).slice(0, 200));
 ck('vote winner elo > loser elo', rr.json.leaderboard[0].elo > rr.json.leaderboard[1].elo);
 ck('vote response carries disclaimer', rr.json.disclaimer === 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।');
-rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { a: 'openrouter::va', b: 'groq::vb', winner: 'tie' } });
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { battleId: 'fixture-battle', a: 'openrouter::va', b: 'groq::vb', winner: 'tie' } });
+ck('battle receipt cannot be replayed', rr.status === 409);
+const expired = await phpFn('tb_ai_arena_transaction', ['/www/forex-bot-ai-votes.json', 'issue', 'old-battle', tok, 'openrouter::va', 'groq::vb', '', Date.now() - 1200001]);
+const expiredVote = await phpFn('tb_ai_arena_transaction', ['/www/forex-bot-ai-votes.json', 'vote', 'old-battle', tok, 'openrouter::va', 'groq::vb', 'tie', Date.now()]);
+ck('expired receipt rejected', expired.ok && !expiredVote.ok && expiredVote.error === 'receipt');
+await phpFn('tb_ai_arena_transaction', ['/www/forex-bot-ai-votes.json', 'issue', 'fixture-tie', tok, 'openrouter::va', 'groq::vb', '', Date.now()]);
+rr = await req('/api/analysis/bot/ai/vote', { method: 'POST', token: tok, csrf, body: { battleId: 'fixture-tie', a: 'openrouter::va', b: 'groq::vb', winner: 'tie' } });
 ck('vote tie keeps both, votes=2', rr.status === 200 && rr.json.votes === 2);
 // leaderboard route
 rr = await req('/api/analysis/bot/ai/leaderboard');
@@ -559,6 +574,58 @@ const bRes = JSON.parse((await phpB.run({ code: battleCode })).text);
 ck('PHP battle picks 2 different providers', bRes.pairCount === 2 && bRes.sides[0].providerId !== bRes.sides[1].providerId, JSON.stringify(bRes));
 ck('PHP battle side A answers FROM_A (onlyModelId, no cross-failover)', bRes.sides[0].ok && bRes.sides[0].answer === 'FROM_A', JSON.stringify(bRes.sides[0]));
 ck('PHP battle side B answers FROM_B', bRes.sides[1].ok && bRes.sides[1].answer === 'FROM_B', JSON.stringify(bRes.sides[1]));
+
+/* Full PHP battle route with mocked provider transport; no external network. */
+console.log('--- arena full PHP route with mock providers ---');
+const rtArena = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 17 } });
+const phpArena = new PHP(rtArena); phpArena.mkdir('/www');
+for (const f of ['api-analysis.php', 'analysis-engine.php', 'forex-bot-engine.php', 'ai-providers-engine.php', 'forex-data-engine.php', 'forex-suggest-engine.php', 'forex-journal-engine.php', 'forex-import-engine.php']) {
+  let source = fs.readFileSync('public/' + f, 'utf8');
+  if (f === 'ai-providers-engine.php') source = source.replace('<?php', `<?php
+    function tb_ai_http($u,$m,$h,$b,$t=null) {
+      file_put_contents('/www/mock-call-count', 'x', FILE_APPEND);
+      file_put_contents('/www/mock-request-bodies', $b . \"\n\", FILE_APPEND);
+      $ans = strpos($u,'a.example') !== false ? 'FROM_A' : 'FROM_B';
+      return ['ok'=>true,'status'=>200,'json'=>['choices'=>[['message'=>['content'=>$ans]]]],'text'=>''];
+    }`);
+  phpArena.writeFile('/www/' + f, source);
+}
+phpArena.writeFile('/www/providers.json', JSON.stringify({ providers: battleCtx.providers }));
+phpArena.writeFile('/www/forex-bot-models.json', JSON.stringify(battleCtx.registry));
+phpArena.writeFile('/www/.tradebd-ai-keys.php', "<?php http_response_code(403); exit('Forbidden'); ?>\n" + JSON.stringify({ keys: { provA: 'test-a', provB: 'test-b' } }));
+const arenaHandler = new PHPRequestHandler({ php: phpArena, documentRoot: '/www', absoluteUrl: 'http://localhost', cookieStore: false, rewriteRules: [{ match: /^\/api\/analysis(\/.*)?$/, replacement: '/api-analysis.php' }] });
+const arenaReq = async (path: string, body: any, token = '', csrfToken = '') => {
+  const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) h.Authorization = 'Bearer ' + token;
+  if (csrfToken) h['x-csrf-token'] = csrfToken;
+  const r = await arenaHandler.request({ url: path, method: 'POST', headers: h, body: JSON.stringify(body) });
+  return { status: r.httpStatusCode, json: JSON.parse(r.text) };
+};
+const arenaLogin = await arenaReq('/api/analysis/auth/login', { password: 'Tradebd@2026' });
+const atok = arenaLogin.json.token, acsrf = arenaLogin.json.csrfToken;
+let ar = await arenaReq('/api/analysis/bot/ai/battle', { question: 'test', pair: 'EUR/USD' }, atok, acsrf);
+ck('battle requires both market fields and sends no AI request', ar.status === 400 && !phpArena.fileExists('/www/mock-call-count'), JSON.stringify(ar.json));
+ar = await arenaReq('/api/analysis/bot/ai/battle', { question: 'test', modelA: 'not-real' }, atok, acsrf);
+ck('explicit unavailable selection is not silently replaced', ar.status === 422 && !phpArena.fileExists('/www/mock-call-count'), JSON.stringify(ar.json));
+ar = await arenaReq('/api/analysis/bot/ai/battle', { question: 'test', pair: 'invalid', tf: '1h' }, atok, acsrf);
+ck('invalid market data blocks both AI calls', ar.status === 422 && !phpArena.fileExists('/www/mock-call-count'), JSON.stringify(ar.json));
+ar = await arenaReq('/api/analysis/bot/ai/battle', { question: 'test', modelB: 'provA::m1' }, atok, acsrf);
+ck('full battle sends same question to two exact models', ar.status === 200 && ar.json.canVote && ar.json.a.modelId === 'provB::m2' && ar.json.b.modelId === 'provA::m1' && ar.json.a.answer === 'FROM_B' && ar.json.b.answer === 'FROM_A', JSON.stringify(ar.json));
+ck('battle records two provider calls', phpArena.readFileAsText('/www/mock-call-count') === 'xx');
+const mockBodies = phpArena.readFileAsText('/www/mock-request-bodies').trim().split('\n').map(x => JSON.parse(x));
+ck('battle sends identical prompt to both models', mockBodies.length === 2 && eq(mockBodies[0].messages, mockBodies[1].messages));
+const arenaVote = await arenaReq('/api/analysis/bot/ai/vote', { battleId: ar.json.battleId, a: ar.json.a.modelId, b: ar.json.b.modelId, winner: 'a' }, atok, acsrf);
+const arenaReplay = await arenaReq('/api/analysis/bot/ai/vote', { battleId: ar.json.battleId, a: ar.json.a.modelId, b: ar.json.b.modelId, winner: 'a' }, atok, acsrf);
+ck('real battle receipt allows exactly one vote', arenaVote.status === 200 && arenaReplay.status === 409, JSON.stringify({ arenaVote, arenaReplay }));
+// Two models under one provider must share the in-request quota state.
+phpArena.writeFile('/www/providers.json', JSON.stringify({ providers: [{ ...battleCtx.providers[0], limits: { perMinute: 1, perDay: 100 } }] }));
+phpArena.writeFile('/www/forex-bot-models.json', JSON.stringify({ version: 1, updatedAt: 0, models: [mk('m1', 'provA', ['big'], 100), mk('m3', 'provA', ['big'], 100)] }));
+phpArena.writeFile('/www/forex-bot-ai-usage.json', JSON.stringify({ version: 1, providers: {}, models: {} }));
+try { phpArena.unlink('/www/.tradebd-analysis-guard.php'); } catch { /* no guard */ }
+try { phpArena.unlink('/www/mock-call-count'); } catch { /* no calls */ }
+const quotaBattle = await arenaReq('/api/analysis/bot/ai/battle', { question: 'test', modelA: 'provA::m1', modelB: 'provA::m3' }, atok, acsrf);
+ck('second side respects first side shared provider quota', quotaBattle.status === 200 && quotaBattle.json.a.ok && !quotaBattle.json.b.ok && !quotaBattle.json.canVote && phpArena.readFileAsText('/www/mock-call-count') === 'x', JSON.stringify(quotaBattle));
+
 
 console.log('--- PHP tb_ai_run secondOpinion + circuit parity ---');
 const rtSO = await loadNodeRuntime('8.3', { emscriptenOptions: { processId: 5 } });

@@ -1,7 +1,8 @@
 /**
  * End-to-end test of the PHP AI Market Analysis backend using @php-wasm/node.
  * Mirrors the curl suite used for the Node backend, then compares the analyze
- * response shape against the live Node server on :3000.
+ * response shape against an isolated Node test server on :3000 (opt-in).
+ * RUN_NODE_PARITY=1 clears that server’s history: never use with real data.
  *
  * Run: node scripts/test-php-analysis.mjs
  * (requires: npm i --no-save --legacy-peer-deps @php-wasm/node)
@@ -293,6 +294,7 @@ check('analyze without token 401', r.status === 401);
 
 console.log('--- Node parity (shape + math) ---');
 try {
+  if (process.env.RUN_NODE_PARITY !== '1') throw new Error('opt-in only; clears Node history');
   const login = await fetch('http://localhost:3000/api/analysis/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'Tradebd@2026' }),
   }).then(r => r.json());
@@ -331,10 +333,9 @@ try {
   const extra = [...phpKeys].filter(k => !nodeKeys.has(k));
   check('analyze key structure matches Node', missing.length === 0 && extra.length === 0, `missing: ${missing.join(', ')} extra: ${extra.join(', ')}`);
 
-  // Only compare math when both sides used the IDENTICAL last candle (same seed
-  // bucket). This guards against either server serving a stale cached bucket.
+  // Compare math only with identical full OHLC inputs, not merely equal timestamps.
   const nCandles = nodeRes2.analysis.candles || [], pCandles = phpRes.json.analysis.candles || [];
-  const sameLastCandle = nCandles.length > 0 && pCandles.length > 0 && nCandles[nCandles.length - 1].time === pCandles[pCandles.length - 1].time;
+  const sameLastCandle = nCandles.length > 0 && JSON.stringify(nCandles) === JSON.stringify(pCandles);
   if (bucketBefore === bucketAfter && sameLastCandle && nodeRes2.analysis.dataSource === 'simulated' && phpRes.json.analysis.dataSource === 'simulated') {
     const ns = nodeRes2.analysis.snapshot, ps = phpRes.json.analysis.snapshot;
     const close = (a, b, tol = 1e-6) => a === null && b === null || (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= tol * Math.max(1, Math.abs(a)));
@@ -366,7 +367,7 @@ try {
     console.log('  SKIP  numeric parity (simulation bucket/cache drift or live data — inputs differ)');
   }
 } catch (e) {
-  console.log('  SKIP  Node parity (Node server not reachable): ' + e.message);
+  console.log('  SKIP  Node parity (disabled/unavailable): ' + e.message);
 }
 
 // Reset PHP learning state so the unit tests below run on a fresh engine.
@@ -429,9 +430,11 @@ $out['guard_closed_conf'] = $fbClosed['confidence'];
 
 // 4) AI anti-hallucination number guard
 $priceStr = tb_fixed($snap['price'], 5);
-$out['num_ok_real'] = tb_ai_numbers_allowed('RSI is 55 and price is near ' . $priceStr . ' with the 200 EMA above.', $snap, $fb);
+$rsiStr = tb_fixed($snap['rsi'], 2);
+$rsiBn = str_replace(['0','1','2','3','4','5','6','7','8','9'], ['০','১','২','৩','৪','৫','৬','৭','৮','৯'], $rsiStr);
+$out['num_ok_real'] = tb_ai_numbers_allowed('RSI is ' . $rsiStr . ' and price is near ' . $priceStr . ' with EMA200 above.', $snap, $fb);
 $out['num_reject_fake'] = tb_ai_numbers_allowed('Price will reach ' . tb_fixed($snap['price'] + 100, 5) . ' very soon.', $snap, $fb);
-$out['num_ok_bn_digits'] = tb_ai_numbers_allowed('দাম ' . $priceStr . ' এর কাছে, RSI ৫৫।', $snap, $fb);
+$out['num_ok_bn_digits'] = tb_ai_numbers_allowed('দাম ' . $priceStr . ' এর কাছে, RSI ' . $rsiBn . '।', $snap, $fb);
 
 // 5) AI review validation + full refine path with a fake HTTP transport
 $good = ['signal' => $fb['signal'], 'confidence' => $fb['confidence'],
@@ -1090,7 +1093,7 @@ echo json_encode($out);
   check('MT5 lot math: gold 0.01, EUR 0.02, USD/JPY 0.01 (quote->USD)', u.mt5_lot_gold === 0.01 && u.mt5_lot_gold_usdperlot === 1000 && u.mt5_lot_eur === 0.02 && u.mt5_lot_jpy === 0.01 && Math.abs(u.mt5_jpy_quoterate - 0.006667) < 0.000001, JSON.stringify({ gold: u.mt5_lot_gold, eur: u.mt5_lot_eur, jpy: u.mt5_lot_jpy }));
   check('Broker guards: daily break -> NEUTRAL, rollover caps confidence', u.ex_break_neutral === true && u.mt5_roll_cap === true, JSON.stringify({ brk: u.ex_break_neutral, roll: u.mt5_roll_cap }));
   check('AI panel veto: majority disagree -> NEUTRAL + low + levels cleared + neutral management', u.ai_veto_signal === 'NEUTRAL' && u.ai_veto_consensus === 'VETO' && u.ai_veto_conf === 'low' && u.ai_veto_levels_null === true && u.ai_veto_mgmt_neutral === true, JSON.stringify({ s: u.ai_veto_signal, c: u.ai_veto_consensus, conf: u.ai_veto_conf, mgmt: u.ai_veto_mgmt_neutral }));
-  check('AI panel unanimous strong + 5/6 checks raises one notch', u.ai_raise_conf === 'high' && u.ai_raise_applied === true && u.ai_raise_consensus === 'AGREE', JSON.stringify({ conf: u.ai_raise_conf, applied: u.ai_raise_applied }));
+  check('AI panel agreement never overrides rule confidence caps', u.ai_raise_conf === 'medium' && u.ai_raise_applied === false && u.ai_raise_consensus === 'AGREE', JSON.stringify({ conf: u.ai_raise_conf, applied: u.ai_raise_applied }));
   check('AI panel lowers confidence to weakest agreeing model', u.ai_lower_conf === 'low', u.ai_lower_conf);
   check('AI panel mixed (1 agree / 1 against) keeps signal, MIXED', u.ai_mixed_consensus === 'MIXED' && u.ai_mixed_signal === 'BUY', JSON.stringify({ c: u.ai_mixed_consensus, s: u.ai_mixed_signal }));
   check('AI panel no providers -> NONE; NEUTRAL never upgraded', u.ai_none_consensus === 'NONE' && u.ai_neutral_stays === true, JSON.stringify({ none: u.ai_none_consensus, neu: u.ai_neutral_stays }));

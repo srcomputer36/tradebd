@@ -598,7 +598,8 @@ define('TB_AI_ELO_K', 24);
 
 function tb_ai_votes_file() { return __DIR__ . '/forex-bot-ai-votes.json'; }
 function tb_ai_load_votes() {
-    $r = tb_ai_load_json(tb_ai_votes_file(), []);
+    $r = []; $f = @fopen(tb_ai_votes_file(), 'r');
+    if ($f) { if (flock($f, LOCK_SH)) { $raw = stream_get_contents($f); $decoded = json_decode($raw, true); if (is_array($decoded)) $r = $decoded; flock($f, LOCK_UN); } fclose($f); }
     $hist = isset($r['history']) && is_array($r['history']) ? array_slice($r['history'], -200) : [];
     return ['version' => 1,
         'elo' => isset($r['elo']) && is_array($r['elo']) ? $r['elo'] : [],
@@ -610,6 +611,37 @@ function tb_ai_save_votes($v) {
     // খালি map যেন {} হয় (Node-এর JSON প্যারিটি), [] নয়।
     $v['elo'] = (object)(array)$v['elo']; $v['wins'] = (object)(array)$v['wins'];
     return tb_ai_save_json(tb_ai_votes_file(), $v);
+}
+
+/** Serialize receipt creation and vote consumption with the Elo update.
+ * Receipts contain only model IDs, expiry and a one-way session fingerprint. */
+function tb_ai_arena_transaction($file, $action, $id, $session, $a, $b, $winner, $now) {
+    $f = @fopen($file, 'c+');
+    if (!$f || !flock($f, LOCK_EX)) { if ($f) fclose($f); return ['ok' => false, 'error' => 'storage']; }
+    rewind($f); $raw = stream_get_contents($f); $store = json_decode($raw, true);
+    if (trim($raw) !== '' && !is_array($store)) { flock($f, LOCK_UN); fclose($f); return ['ok' => false, 'error' => 'storage']; }
+    if (!is_array($store)) $store = ['version' => 1, 'elo' => [], 'wins' => [], 'votes' => 0, 'history' => []];
+    foreach (['elo', 'wins', 'history'] as $k) if (!isset($store[$k]) || !is_array($store[$k])) $store[$k] = [];
+    if (!isset($store['votes']) || !is_numeric($store['votes'])) $store['votes'] = 0;
+    $pending = isset($store['pending']) && is_array($store['pending']) ? $store['pending'] : [];
+    foreach ($pending as $key => $row) if (!is_array($row) || !isset($row['expires']) || $row['expires'] <= $now) unset($pending[$key]);
+    $fingerprint = hash('sha256', $session);
+    if ($action === 'issue') {
+        if (count($pending) >= 100) { uasort($pending, function ($x, $y) { return $x['expires'] <=> $y['expires']; }); array_shift($pending); }
+        $pending[$id] = ['a' => $a, 'b' => $b, 'session' => $fingerprint, 'expires' => $now + 1200000];
+    } elseif ($action === 'vote') {
+        $r = isset($pending[$id]) ? $pending[$id] : null;
+        if (!$r || !isset($r['session'], $r['a'], $r['b']) || !hash_equals($r['session'], $fingerprint) || $r['a'] !== $a || $r['b'] !== $b || !in_array($winner, ['a', 'b', 'tie'], true)) {
+            flock($f, LOCK_UN); fclose($f); return ['ok' => false, 'error' => 'receipt'];
+        }
+        unset($pending[$id]);
+        $store = tb_ai_apply_vote($store, $a, $b, $winner, $now);
+    } else { flock($f, LOCK_UN); fclose($f); return ['ok' => false, 'error' => 'action']; }
+    $store['pending'] = (object)$pending; $store['elo'] = (object)(array)$store['elo']; $store['wins'] = (object)(array)$store['wins'];
+    $encoded = json_encode($store, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+    rewind($f); $ok = $encoded !== false && ftruncate($f, 0) && fwrite($f, $encoded) === strlen($encoded) && fflush($f);
+    flock($f, LOCK_UN); fclose($f);
+    return $ok ? ['ok' => true, 'store' => $store] : ['ok' => false, 'error' => 'storage'];
 }
 
 /** Elo প্রত্যাশিত স্কোর (০–১)। */
