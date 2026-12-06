@@ -94,6 +94,7 @@ check('AI panel present (rules-only when no keys)', !!an && an.aiPanel && an.aiP
 check('spec report present (§9): verdict + 9 strategies + risk + session + disclaimer', !!an && an.spec && ['TRADE', 'NO_TRADE'].includes(an.spec.verdict) && Array.isArray(an.spec.strategies) && an.spec.strategies.length === 9 && an.spec.risk && an.spec.session && an.spec.disclaimer === 'এটি আর্থিক পরামর্শ নয়; আগে ডেমো অ্যাকাউন্টে পরীক্ষা করুন।', JSON.stringify(an?.spec?.verdict));
 check('source integrity report present (§2)', !!an && an.source && ['OK', 'MISMATCH', 'INCOMPLETE', 'YAHOO_TF_BLOCK'].includes(an.source.verdict) && Array.isArray(an.source.messagesBn) && Array.isArray(an.source.sources), JSON.stringify(an?.source?.verdict));
 check('demo data -> spec verdict NO_TRADE (no actionable trade on simulated)', !!an && an.dataSource === 'simulated' && an.spec.verdict === 'NO_TRADE', JSON.stringify({ ds: an?.dataSource, v: an?.spec?.verdict }));
+check('demo data never surfaces a sweep observation', !!an && an.liquidityObservation === null);
 
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=1h', { token });
 check('analyze cached on 2nd call', r.status === 200 && r.json.cached === true);
@@ -106,9 +107,17 @@ check('unknown asset 400', r.status === 400);
 r = await req('/api/analysis/analyze?asset=btc-usdt&tf=9z', { token });
 check('bad timeframe 400', r.status === 400);
 
+// A previous-version cached result must never be reused after this upgrade.
+const cacheText = php.readFileAsText('/www/.tradebd-analysis-cache.php');
+const splitAt = cacheText.indexOf('\n');
+const seededCache = JSON.parse(cacheText.slice(splitAt + 1));
+seededCache.backtest ||= {};
+seededCache.backtest['btc-usdt|1h|500'] = { at: Date.now(), result: { methodVersion: 1, assetId: 'obsolete' } };
+php.writeFile('/www/.tradebd-analysis-cache.php', cacheText.slice(0, splitAt + 1) + JSON.stringify(seededCache));
 r = await req('/api/analysis/backtest?asset=btc-usdt&tf=1h', { token });
 const bt = r.json?.backtest;
 check('backtest route shape', r.status === 200 && !!bt && bt.assetId === 'btc-usdt' && bt.timeframe === '1h' && typeof bt.trades === 'number' && typeof bt.winRate === 'number' && bt.winRate >= 0 && bt.winRate <= 1 && typeof bt.expectancyR === 'number' && bt.bySide && bt.bySide.BUY && bt.bySide.SELL && ['live', 'simulated'].includes(bt.dataSource), JSON.stringify(r.json).slice(0, 200));
+check('backtest v2 exposes counted costs, unfilled, horizon and gaps', bt?.methodVersion === 2 && typeof bt.estimatedCostR === 'number' && typeof bt.unfilled === 'number' && typeof bt.expired === 'number' && typeof bt.gapSkipped === 'number', JSON.stringify(bt));
 r = await req('/api/analysis/backtest?asset=btc-usdt&tf=1h', { token });
 check('backtest cached on 2nd call', r.status === 200 && r.json.cached === true);
 r = await req('/api/analysis/backtest?asset=nope&tf=1h', { token });
@@ -948,12 +957,17 @@ $out['q_pass_rr'] = $qPass['quality']['cost']['rrAfterCost'];
 $qInsuff = tb_apply_quality_gates($fbQ, $asset, 'live', ['trades' => 10, 'expectancyR' => -0.5]);
 $out['q_insuff_signal'] = $qInsuff['suggestion']['signal'];
 $out['q_insuff_gate'] = $qInsuff['quality']['edge']['gate'];
+$qGap = tb_apply_quality_gates($fbQ, $asset, 'live', ['trades' => 40, 'expectancyR' => 1.2, 'gapSkipped' => 1]);
+$out['q_gap_gate'] = $qGap['quality']['edge']['gate'];
 
 // 22) High-chance pair ranking
 $mkAn = function ($sig, $conf, $score, $blocked, $rr, $edgeTrades, $edgeExp, $gate) {
     return ['suggestion' => ['signal' => $sig, 'confidence' => $conf, 'score' => $score, 'riskReward' => 2.5],
         'quality' => ['blocked' => $blocked, 'cost' => ['rrAfterCost' => $rr], 'edge' => $edgeTrades === null ? null : ['trades' => $edgeTrades, 'expectancyR' => $edgeExp, 'gate' => $gate]]];
 };
+$anGapA = $mkAn('BUY', 'high', 85, false, 2.5, 40, 5, 'INSUFFICIENT');
+$anGapB = $mkAn('BUY', 'high', 85, false, 2.5, 40, -5, 'INSUFFICIENT');
+$out['ch_gap_neutral'] = tb_chance_score($anGapA) === tb_chance_score($anGapB);
 $anHigh = $mkAn('BUY', 'high', 85, false, 2.5, 40, 0.5, 'PASS');
 $out['ch_high'] = tb_chance_score($anHigh);
 $out['ch_high_ok'] = tb_is_high_chance($anHigh, $out['ch_high']);
@@ -1104,6 +1118,8 @@ echo json_encode($out);
   check('quality: cost-adjusted RR < 1.5 blocks trade', u.q_cost_signal === 'NEUTRAL' && u.q_cost_rr < 1.5, JSON.stringify({ s: u.q_cost_signal, rr: u.q_cost_rr }));
   check('quality: negative edge (>=30 trades) BLOCKS; weak edge CAUTION caps confidence', u.q_block_signal === 'NEUTRAL' && u.q_block_gate === 'BLOCK' && u.q_caution_signal === 'BUY' && u.q_caution_conf === 'medium', JSON.stringify({ block: u.q_block_signal, gate: u.q_block_gate, caut: u.q_caution_conf }));
   check('quality: positive edge PASS keeps signal; insufficient sample does not block', u.q_pass_signal === 'BUY' && u.q_pass_conf === 'high' && u.q_pass_rr >= 1.5 && u.q_insuff_signal === 'BUY' && u.q_insuff_gate === 'INSUFFICIENT', JSON.stringify({ pass: u.q_pass_signal, rr: u.q_pass_rr, insuff: u.q_insuff_gate }));
+  check('quality: a skipped gap makes historical edge insufficient', u.q_gap_gate === 'INSUFFICIENT', String(u.q_gap_gate));
+  check('ranking does not use unreliable gap-skipped edge', u.ch_gap_neutral === true);
   check('chance: strong setup scores 84 and qualifies as high-chance', u.ch_high === 84 && u.ch_high_ok === true, JSON.stringify({ chance: u.ch_high, ok: u.ch_high_ok }));
   check('chance: NEUTRAL / blocked score 0; low RR / BLOCK edge excluded', u.ch_neutral === 0 && u.ch_blocked === 0 && u.ch_lowrr_ok === false && u.ch_blockedge_ok === false, JSON.stringify({ neu: u.ch_neutral, blk: u.ch_blocked, lowrr: u.ch_lowrr_ok, blockedge: u.ch_blockedge_ok }));
   check('spec source priority: broker 0 / TD 1 / yahoo 2 / simulated 9', u.sp_broker === 0 && u.sp_td === 1 && u.sp_yahoo === 2 && u.sp_sim === 9, JSON.stringify({ b: u.sp_broker, td: u.sp_td, y: u.sp_yahoo, s: u.sp_sim }));

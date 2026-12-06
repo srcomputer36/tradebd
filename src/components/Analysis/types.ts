@@ -349,6 +349,7 @@ export interface FullAnalysis {
   dataNote?: string;
   engine: 'gemini' | 'rules' | 'ai';
   aiPanel?: AiPanel;
+  liquidityObservation?: { status: 'NONE' | 'AMBIGUOUS' | 'HIGH_REJECTION' | 'LOW_REJECTION' | 'UNCONFIRMED_HIGH' | 'UNCONFIRMED_LOW'; candleAt: number; lookback: number; priorHigh: number; priorLow: number; bodyRatio: number | null } | null;
   quality?: QualityInfo;
   source?: SourceStatus;
   spec?: SpecReport;
@@ -365,6 +366,11 @@ export interface FullAnalysis {
 
 export interface BacktestSide { trades: number; wins: number; sumR: number; }
 export interface BacktestResult {
+  methodVersion?: number;
+  unfilled?: number;
+  expired?: number;
+  gapSkipped?: number;
+  estimatedCostR?: number;
   assetId: string;
   timeframe: string;
   bars: number;
