@@ -876,13 +876,29 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     $snapshot = tb_build_snapshot($allCandles, $asset['precision'], $htf, $dataQuality);
     $fallback = tb_rule_suggestion($asset, $snapshot, $allCandles, $ctx, $tfKey, $learning, tb_current_loss_streak($history));
     $cache = &tb_cache($cacheFile);
-    $okCount = count(array_filter($fallback['checks'], function ($c) { return $c['ok']; }));
-    $panelKey = $asset['id'] . '|' . $tfKey . '|' . $fallback['signal'] . '|' . $fallback['confidence'] . '|' . $okCount;
-    $cachedPanel = isset($cache['aiPanels'][$panelKey]) ? $cache['aiPanels'][$panelKey] : null;
-    $refined = tb_run_ai_panel($asset, $tfKey, $snapshot, $allCandles, $fallback, 'tb_http_post_json', $cachedPanel);
-    if (!empty($refined['cache'])) {
-        if (!isset($cache['aiPanels']) || !is_array($cache['aiPanels'])) $cache['aiPanels'] = [];
-        $cache['aiPanels'][$panelKey] = ['panel' => $refined['cache'], 'at' => tb_now_ms()];
+    // §2 source integrity: cross-check focus pairs against a second feed when a
+    // keyed primary (Twelve Data / Tiingo / Alpha Vantage) is available; apply
+    // priority/freshness/Yahoo rules.
+    $note = isset($fetch['note']) ? $fetch['note'] : $dataSource;
+    $feeds = [['source' => $note, 'fetchedAt' => tb_now_ms(), 'candles' => $allCandles]];
+    $crossCheckIds = ['eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
+    if (in_array($note, ['twelvedata', 'tiingo', 'alphavantage'], true) && $asset['category'] === 'forex' && in_array($asset['id'], $crossCheckIds, true)) {
+        $yc = tb_fetch_yahoo($asset, $tfKey, $cache);
+        if ($yc && count($yc)) $feeds[] = ['source' => 'yahoo', 'fetchedAt' => tb_now_ms(), 'candles' => $yc];
+    }
+    $sourceStatus = tb_cross_check_sources($feeds, $tfKey, tb_now_ms(), $dataQuality);
+    $dataSource = $fetch['dataSource'];
+    $refined = tb_ai_panel_skipped($fallback);
+    if (tb_ai_panel_data_eligible($dataSource, $sourceStatus['verdict'], $dataQuality)) {
+        $panelKey = tb_ai_panel_cache_key(tb_build_independent_prompt($asset, $tfKey, $snapshot, $allCandles, $fallback), tb_ai_providers());
+        $cachedPanel = isset($cache['aiPanels'][$panelKey]) ? $cache['aiPanels'][$panelKey] : null;
+        $refined = tb_run_ai_panel($asset, $tfKey, $snapshot, $allCandles, $fallback, 'tb_http_post_json', $cachedPanel);
+        if (!empty($refined['cache'])) {
+            if (!isset($cache['aiPanels']) || !is_array($cache['aiPanels'])) $cache['aiPanels'] = [];
+            foreach ($cache['aiPanels'] as $k => $entry) if (empty($entry['at']) || tb_now_ms() - $entry['at'] >= 600000) unset($cache['aiPanels'][$k]);
+            if (count($cache['aiPanels']) >= 100) { uasort($cache['aiPanels'], function ($a, $b) { return ($a['at'] ?? 0) <=> ($b['at'] ?? 0); }); array_shift($cache['aiPanels']); }
+            $cache['aiPanels'][$panelKey] = ['key' => $panelKey, 'panel' => $refined['cache'], 'at' => tb_now_ms()];
+        }
     }
     $suggestion = $refined['suggestion'];
     $engine = $refined['engine'];
@@ -896,7 +912,6 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     }
 
     // P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate.
-    $dataSource = $fetch['dataSource'];
     $edgeKey = $asset['id'] . '|' . $tfKey;
     if (isset($cache['edges'][$edgeKey]) && tb_now_ms() - $cache['edges'][$edgeKey]['at'] < 21600000) {
         $edge = $cache['edges'][$edgeKey]['edge'];
@@ -909,17 +924,6 @@ function tb_run_analysis($asset, $tfKey, $cacheFile, $historyFile, $learningFile
     $suggestion = $qg['suggestion'];
     $quality = $qg['quality'];
 
-    // §2 source integrity: cross-check focus pairs against a second feed when a
-    // keyed primary (Twelve Data / Tiingo / Alpha Vantage) is available; apply
-    // priority/freshness/Yahoo rules.
-    $note = isset($fetch['note']) ? $fetch['note'] : $dataSource;
-    $feeds = [['source' => $note, 'fetchedAt' => tb_now_ms(), 'candles' => $allCandles]];
-    $crossCheckIds = ['eur-usd', 'gbp-usd', 'usd-jpy', 'xau-usd'];
-    if (in_array($note, ['twelvedata', 'tiingo', 'alphavantage'], true) && $asset['category'] === 'forex' && in_array($asset['id'], $crossCheckIds, true)) {
-        $yc = tb_fetch_yahoo($asset, $tfKey, $cache);
-        if ($yc && count($yc)) $feeds[] = ['source' => 'yahoo', 'fetchedAt' => tb_now_ms(), 'candles' => $yc];
-    }
-    $sourceStatus = tb_cross_check_sources($feeds, $tfKey, tb_now_ms(), $dataQuality);
     $sg = tb_apply_source_gates($suggestion, $sourceStatus);
     $suggestion = $sg['suggestion'];
 
@@ -1734,19 +1738,36 @@ if ($route === '/bot/ai/battle' && $method === 'POST') {
     $modelA = substr(trim((string) ($body['modelA'] ?? '')), 0, 160);
     $modelB = substr(trim((string) ($body['modelB'] ?? '')), 0, 160);
     if ($question === '') tb_json_out(['status' => 'error', 'error' => 'প্রশ্ন লিখুন।'], 400);
+    if (($pair === '') !== ($tf === '')) tb_json_out(['status' => 'error', 'error' => 'মার্কেট তুলনার জন্য পেয়ার ও টাইমফ্রেম দুটোই দিন।'], 400);
+    if ($modelA !== '' && $modelA === $modelB) tb_json_out(['status' => 'error', 'error' => 'দুটি ভিন্ন মডেল বেছে নিন।'], 400);
     $ctx = tb_ai_gather();
     $votes = tb_ai_load_votes();
     $knowledge = tb_bot_load_knowledge($TB_BOT_KNOWLEDGE_FILE);
-    $marketSummary = null; $marketVerdict = null; $marketSource = null;
+    $marketSummary = null; $marketVerdict = null; $marketSource = null; $evidence = null;
     if ($pair !== '' && $tf !== '') {
         $mctx = tb_data_get_context($pair, $tf, $knowledge, tb_data_keys());
-        $marketSummary = $mctx['summaryBn']; $marketVerdict = $mctx['verdict']; $marketSource = $mctx['chosen'];
+        $marketVerdict = $mctx['verdict']; $marketSource = $mctx['chosen'];
+        // Cached quality ages; re-evaluate candles at request time.
+        $now = tb_now_ms(); $evidence = tb_data_arena_evidence($mctx, $tf, $now);
+        if (!$evidence)
+            tb_json_out(['status' => 'error', 'error' => 'তাজা যাচাইযোগ্য মার্কেট ডেটা নেই — তুলনা বন্ধ, এখন ট্রেড নয়।', 'marketVerdict' => $marketVerdict === 'OK' ? 'INVALID' : $marketVerdict, 'marketSource' => $marketSource, 'disclaimer' => TB_BOT_DISCLAIMER], 422);
+        $tfs = tb_data_tf(); $quality = tb_data_quality($mctx['candles'], $tfs[$tf]['ms'], $now);
+        $pairCfg = tb_data_find_pair(tb_data_load_config($knowledge), $pair);
+        $marketSummary = tb_data_build_summary($pair, $tf, $pairCfg, $mctx['status'], $quality, $mctx['candles']);
     }
     $messages = tb_ai_build_chat($knowledge, $question, $pair, $tf, $marketSummary);
+    if ($evidence) $messages = tb_ai_research_messages($messages);
     $keyBool = [];
     foreach ($ctx['providers'] as $p) $keyBool[$p['id']] = count($ctx['keyMap'][$p['id']]) > 0;
     $ranked = tb_ai_rank('analysis', $ctx['registry'], $ctx['providers'], $ctx['usage'], tb_now_ms(), $keyBool, $ctx['settings']['disabledModels'], $votes['elo']);
+    $rankedIds = array_map(function ($c) { return $c['model']['id']; }, $ranked);
+    if (($modelA !== '' && !in_array($modelA, $rankedIds, true)) || ($modelB !== '' && !in_array($modelB, $rankedIds, true)))
+        tb_json_out(['status' => 'error', 'error' => 'নির্বাচিত মডেল এখন উপলব্ধ নয়; মডেল রিফ্রেশ করুন।'], 422);
+    // When only B is selected, auto-select a different A rather than silently replacing B.
+    if ($modelA === '' && $modelB !== '') foreach ($rankedIds as $candidateId) if ($candidateId !== $modelB) { $modelA = $candidateId; break; }
     $pairPick = tb_ai_pick_battle_pair($ranked, $modelA, $modelB);
+    if (count($pairPick) === 2 && (($modelA !== '' && $pairPick[0]['model']['id'] !== $modelA) || ($modelB !== '' && $pairPick[1]['model']['id'] !== $modelB)))
+        tb_json_out(['status' => 'error', 'error' => 'নির্বাচিত দুটি ভিন্ন মডেল এখন পাওয়া যাচ্ছে না।'], 422);
     if (count($pairPick) < 2) tb_json_out(['status' => 'error', 'error' => 'তুলনার জন্য কমপক্ষে ২টি সক্রিয় ফ্রি মডেল দরকার (ভিন্ন প্রোভাইডার)। অ্যাডমিন প্যানেলে আরও key যোগ করে "সব পরীক্ষা করুন" চাপুন।', 'disclaimer' => TB_BOT_DISCLAIMER]);
     $pname = []; foreach ($ctx['providers'] as $p) $pname[$p['id']] = $p['name'];
     $sides = [];
@@ -1755,14 +1776,22 @@ if ($route === '/bot/ai/battle' && $method === 'POST') {
         $sideCtx['settings']['secondOpinion'] = false;
         $sideCtx['onlyModelId'] = $pick['model']['id'];
         $r = tb_ai_run('analysis', $messages, $sideCtx);
+        // Carry usage and circuit changes forward to the second side, including failures.
+        if (isset($r['usage'])) $ctx['usage'] = $r['usage'];
+        if (isset($r['registry'])) $ctx['registry'] = $r['registry'];
         $sides[] = ['providerId' => $pick['provider']['id'], 'providerName' => isset($pname[$pick['provider']['id']]) ? $pname[$pick['provider']['id']] : $pick['provider']['id'], 'modelId' => $pick['model']['id'], 'ok' => $r['ok'], 'answer' => $r['ok'] ? $r['text'] : '', 'error' => $r['ok'] ? null : $r['error']];
     }
     $st = tb_ai_load_settings();
     if ($sides[0]['ok']) $st['lastSuccess'][$sides[0]['providerId']] = tb_now_ms();
     if ($sides[1]['ok']) $st['lastSuccess'][$sides[1]['providerId']] = tb_now_ms();
     if ($sides[0]['ok'] || $sides[1]['ok']) tb_ai_save_settings($st);
-    $battleId = 'battle_' . base_convert((string) tb_now_ms(), 10, 36) . substr(bin2hex(random_bytes(3)), 0, 6);
-    tb_json_out(['status' => 'success', 'battleId' => $battleId, 'a' => $sides[0], 'b' => $sides[1], 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'canVote' => $sides[0]['ok'] && $sides[1]['ok'], 'disclaimer' => TB_BOT_DISCLAIMER]);
+    $battleId = bin2hex(random_bytes(24));
+    $canVote = false;
+    if ($sides[0]['ok'] && $sides[1]['ok']) {
+        $receipt = tb_ai_arena_transaction(tb_ai_votes_file(), 'issue', $battleId, $s['token'], $sides[0]['modelId'], $sides[1]['modelId'], '', tb_now_ms());
+        $canVote = $receipt['ok'];
+    }
+    tb_json_out(['status' => 'success', 'battleId' => $battleId, 'a' => $sides[0], 'b' => $sides[1], 'marketVerdict' => $marketVerdict, 'marketSource' => $marketSource, 'marketEvidence' => $evidence, 'canVote' => $canVote, 'disclaimer' => TB_BOT_DISCLAIMER]);
 }
 
 /* ---------- Arena: ভোট → Elo আপডেট ---------- */
@@ -1779,8 +1808,10 @@ if ($route === '/bot/ai/vote' && $method === 'POST') {
     if (!isset($byId[$a]) || !isset($byId[$b]) || $byId[$a]['status'] !== 'active' || $byId[$b]['status'] !== 'active' || $byId[$a]['removedAt'] != 0 || $byId[$b]['removedAt'] != 0) {
         tb_json_out(['status' => 'error', 'error' => 'মডেল দুটি সক্রিয় ফ্রি তালিকায় নেই।'], 400);
     }
-    $votes = tb_ai_apply_vote(tb_ai_load_votes(), $a, $b, $winner, tb_now_ms());
-    tb_ai_save_votes($votes);
+    $battleId = substr(trim((string) ($body['battleId'] ?? '')), 0, 80);
+    $transaction = tb_ai_arena_transaction(tb_ai_votes_file(), 'vote', $battleId, $s['token'], $a, $b, $winner, tb_now_ms());
+    if (!$transaction['ok']) tb_json_out(['status' => 'error', 'error' => $transaction['error'] === 'storage' ? 'ভোট সংরক্ষণ করা যায়নি।' : 'তুলনার ভোট অনুপস্থিত, মেয়াদোত্তীর্ণ বা ইতিমধ্যে দেওয়া হয়েছে।'], $transaction['error'] === 'storage' ? 500 : 409);
+    $votes = $transaction['store'];
     tb_json_out(['status' => 'success', 'votes' => $votes['votes'], 'leaderboard' => tb_ai_leaderboard($votes, $ctx['registry']), 'disclaimer' => TB_BOT_DISCLAIMER]);
 }
 

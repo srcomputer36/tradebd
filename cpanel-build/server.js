@@ -10,6 +10,7 @@ import { fileURLToPath as fileURLToPath7 } from "url";
 import { GoogleGenAI } from "@google/genai";
 import fs3 from "fs";
 import path3 from "path";
+import { createHash } from "node:crypto";
 import { fileURLToPath as fileURLToPath3 } from "url";
 
 // src/utils/indicators.ts
@@ -3136,7 +3137,7 @@ var CONF_RANK = { low: 0, medium: 1, high: 2 };
 var CONF_BN = { high: "\u0989\u099A\u09CD\u099A", medium: "\u09AE\u09BE\u099D\u09BE\u09B0\u09BF", low: "\u0995\u09AE" };
 function aiNumbersAllowed(text, snap, fallback) {
   const norm = text.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 2534));
-  const nums = norm.match(/\d+(?:\.\d+)?/g) || [];
+  const nums = [...norm.matchAll(/-?\d+(?:\.\d+)?/g)];
   if (nums.length === 0) return true;
   const allowed = [];
   const push = (v) => {
@@ -3196,13 +3197,13 @@ function aiNumbersAllowed(text, snap, fallback) {
   push(fallback.riskReward);
   push(fallback.rr2);
   push(fallback.score);
-  const a = snap.atr && snap.atr > 0 ? snap.atr : snap.price * 4e-3;
-  const tol = Math.max(0.35 * a, 0.06);
-  const generic = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5];
-  for (const raw of nums) {
+  for (const match of nums) {
+    const raw = match[0];
+    const before = norm.slice(0, match.index);
+    if (/(?:EMA|SMA|RSI|ADX|ATR|MACD|VWAP|TP|SL)$/i.test(before)) continue;
     const n = Number(raw);
-    if (!raw.includes(".") && n <= 200) continue;
-    if (generic.includes(n)) continue;
+    const digits = raw.includes(".") ? raw.length - raw.indexOf(".") - 1 : 0;
+    const tol = digits ? 0.5 * 10 ** -digits + 1e-10 : 1e-10;
     if (allowed.some((v) => Math.abs(n - v) <= tol)) continue;
     return false;
   }
@@ -3219,11 +3220,20 @@ async function openAiCompatVote(url, key, model, prompt, extraHeaders) {
   const j = await res.json();
   return j?.choices?.[0]?.message?.content ?? null;
 }
+function panelModelAllowed(id, model, providers, registry, disabled) {
+  const p = providers.find((x) => x.id === id);
+  if (!p || !p.enabled || disabled.includes(`${id}::${model}`)) return false;
+  const discovered = registry.models.filter((m) => m.providerId === id && m.free && m.status === "active" && m.removedAt === 0).map((m) => m.modelId);
+  return isFreeModel(p, model, discovered);
+}
 function configuredAiProviders() {
   const list = [];
+  const settings = loadSettings(), providers = effectiveProviders(settings), registry = loadRegistry();
+  const allowed = (id, model) => panelModelAllowed(id, model, providers, registry, settings.disabledModels || []);
   const gemKey = marketDataKey("gemini", "GEMINI_API_KEY");
-  if (gemKey) {
-    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const gemModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  if (gemKey && allowed("gemini", gemModel)) {
+    const model = gemModel;
     list.push({ id: "gemini", model, call: async (prompt) => {
       const gem = getGeminiClient(gemKey);
       if (!gem) return null;
@@ -3232,13 +3242,16 @@ function configuredAiProviders() {
     } });
   }
   const orKey = marketDataKey("openrouter", "OPENROUTER_API_KEY");
-  if (orKey) {
-    const model = process.env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
+  const orPreferred = process.env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
+  const orModel = !process.env.OPENROUTER_MODEL && !allowed("openrouter", orPreferred) ? registry.models.find((m) => m.providerId === "openrouter" && allowed("openrouter", m.modelId))?.modelId || orPreferred : orPreferred;
+  if (orKey && allowed("openrouter", orModel)) {
+    const model = orModel;
     list.push({ id: "openrouter", model, call: (prompt) => openAiCompatVote("https://openrouter.ai/api/v1/chat/completions", orKey, model, prompt, { "HTTP-Referer": "https://tradebd.app", "X-Title": "Tradebd" }) });
   }
   const groqKey = marketDataKey("groq", "GROQ_API_KEY");
-  if (groqKey) {
-    const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  const groqModel = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  if (groqKey && allowed("groq", groqModel)) {
+    const model = groqModel;
     list.push({ id: "groq", model, call: (prompt) => openAiCompatVote("https://api.groq.com/openai/v1/chat/completions", groqKey, model, prompt) });
   }
   return list;
@@ -3264,7 +3277,7 @@ function validAiVote(s, snap, fallback) {
 var CONF_ORDER = ["low", "medium", "high"];
 function aiConsensusApply(votes, fallback, okCount) {
   if (!votes.length) {
-    return { suggestion: fallback, panel: { votes: [], consensus: "NONE", applied: false, noteEn: 'No free AI providers configured \u2014 deterministic rule engine only. Paste a free Gemini / OpenRouter / Groq key in the admin "API key" tab (or set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY) to enable the AI panel.', noteBn: '\u0995\u09CB\u09A8\u09CB \u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09B0\u09CB\u09AD\u09BE\u0987\u09A1\u09BE\u09B0 \u09B8\u09C7\u099F \u0995\u09B0\u09BE \u09A8\u09C7\u0987 \u2014 \u09B6\u09C1\u09A7\u09C1 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8\u0964 AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09A4\u09C7 \u0985\u09CD\u09AF\u09BE\u09A1\u09AE\u09BF\u09A8 \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2\u09C7\u09B0 "API key" \u099F\u09CD\u09AF\u09BE\u09AC\u09C7 Gemini / OpenRouter / Groq key \u09A6\u09BF\u09A8 (\u0985\u09A5\u09AC\u09BE GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY \u09B8\u09C7\u099F \u0995\u09B0\u09C1\u09A8)\u0964' } };
+    return { suggestion: fallback, panel: { votes: [], consensus: "NONE", applied: false, noteEn: "No eligible AI vote was received; using the rule engine. Check provider keys, approved models and availability; OpenRouter models must be discovered and active.", noteBn: "\u0985\u09A8\u09C1\u09AE\u09CB\u09A6\u09BF\u09A4 AI \u09AD\u09CB\u099F \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF; \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u09B9\u099A\u09CD\u099B\u09C7\u0964 key, \u0985\u09A8\u09C1\u09AE\u09CB\u09A6\u09BF\u09A4 \u09AE\u09A1\u09C7\u09B2 \u0993 \u09B8\u09BE\u09B0\u09CD\u09AD\u09BF\u09B8 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8; OpenRouter \u09AE\u09A1\u09C7\u09B2 \u0996\u09C1\u0981\u099C\u09C7 \u09B8\u0995\u09CD\u09B0\u09BF\u09AF\u09BC \u0995\u09B0\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964" } };
   }
   const agree = votes.filter((v) => v.signal === fallback.signal);
   const against = votes.filter((v) => v.signal !== fallback.signal);
@@ -3294,10 +3307,7 @@ function aiConsensusApply(votes, fallback, okCount) {
   let applied = false;
   if (fallback.signal !== "NEUTRAL" && agree.length) {
     const minRank = Math.min(...agree.map((v) => CONF_RANK[v.confidence]));
-    if (agree.length === votes.length && votes.length >= 2 && okCount >= 5 && minRank === CONF_RANK.high && CONF_RANK[conf] < 2) {
-      conf = CONF_ORDER[CONF_RANK[conf] + 1];
-      applied = true;
-    } else if (minRank < CONF_RANK[conf]) {
+    if (minRank < CONF_RANK[conf]) {
       conf = CONF_ORDER[minRank];
       applied = true;
     }
@@ -3327,12 +3337,14 @@ Discipline rules you must honor:
 - Risk: judge Expectancy E = (P\xD7W) \u2212 ((1\u2212P)\xD7L) \u2212 C, not win-rate alone. Max 1\u20132% account risk per trade. Position size = risk amount \xF7 (stop-loss pips \xD7 pip value), never fixed size. A stop-loss is mandatory; never widen it. After losing streaks do NOT increase size (avoid gambler's fallacy / revenge trading). Avoid extra positions on correlated pairs (e.g. EUR/USD + GBP/USD). Discourage excessive leverage. Respect daily/weekly trade limits.
 - Sessions (UTC): London\u2194New York overlap (12\u201316 UTC) has the most liquidity; Tokyo is thin/ranging. Avoid trading around high-impact news (rates, CPI, jobs) due to slippage/wide spreads.
 - Strategies: trend (HH/HL), range, retracement, Fibonacci 0.618, RSI divergence, overnight range breakout, 50-pips-a-day, one-hour breakout, SMC/ICT (1h bias \u2192 15m zone \u2192 5m sweep/shift). Only suggest a setup whose rules actually match the data; otherwise say "no trade now".
-- Data integrity: if sources disagree on close prices or candles are missing, say "\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC". Never invent numbers absent from the data.
+- Data integrity: if sources disagree on close prices or candles are missing, say "\u09B8\u09CB\u09B0\u09CD\u09B8\u09C7 \u0985\u09AE\u09BF\u09B2" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say "\u09A1\u09C7\u099F\u09BE \u0985\u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3, \u098F\u0996\u09A8 \u09AC\u09BF\u09B6\u09CD\u09B2\u09C7\u09B7\u09A3 \u09A8\u09AF\u09BC". Never invent numbers absent from the data. The latest news and macro releases are not supplied here; do not invent or claim to have checked them.
 - Gold (XAU/USD) only when explicitly requested; the speaker's 70\u201380% success claim is UNVERIFIED \u2014 never state it as fact.
 - Never say "guaranteed profit" or "100% signal". Never suggest a trade without a stop-loss. This is educational, not financial advice; test on a demo account first.
 
 Asset: ${asset.symbol} (${asset.category})
 Timeframe: ${TIMEFRAMES[tfKey].label}
+Last candle timestamp (milliseconds UTC): ${candles[candles.length - 1]?.time ?? "unavailable"}
+Feed freshness: ${snap.dataQuality?.freshness ?? "unknown"}
 Last price: ${round(snap.price, p)}
 24-candle change: ${snap.changePct.toFixed(2)}%
 RSI(14): ${snap.rsi?.toFixed(2) ?? "n/a"}
@@ -3361,12 +3373,29 @@ Rules:
 
 Return ONLY JSON: {"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}`;
 }
+function aiPanelCacheKey(prompt, providers) {
+  const ids = providers.map((p) => `${p.id}=${p.model}`).sort().join("\n");
+  return createHash("sha256").update(prompt + "\n--providers--\n" + ids).digest("hex");
+}
+function aiPanelDataEligible(dataSource, verdict, quality) {
+  return dataSource === "live" && verdict === "OK" && !!quality && (quality.freshness === "FRESH" || quality.freshness === "DELAYED") && quality.marketClosed === false;
+}
+function aiPanelSkipped(suggestion) {
+  return { suggestion, engine: "rules", panel: {
+    votes: [],
+    consensus: "NONE",
+    applied: false,
+    noteEn: "AI panel skipped: live market data is not suitable for review.",
+    noteBn: "AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u09AC\u09A8\u09CD\u09A7: \u09AF\u09BE\u099A\u09BE\u0987\u09AF\u09CB\u0997\u09CD\u09AF \u09A4\u09BE\u099C\u09BE \u09B2\u09BE\u0987\u09AD \u09A1\u09C7\u099F\u09BE \u09A8\u09C7\u0987\u0964"
+  } };
+}
 var aiPanelCache = /* @__PURE__ */ new Map();
 async function runAiPanel(asset, tfKey, snap, candles, fallback) {
   const providers = configuredAiProviders();
   const okCount = fallback.checks.filter((c) => c.ok).length;
   if (!providers.length) return { suggestion: fallback, panel: aiConsensusApply([], fallback, okCount).panel, engine: "rules" };
-  const key = `${asset.id}|${tfKey}|${fallback.signal}|${fallback.confidence}|${okCount}`;
+  const prompt = buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback);
+  const key = aiPanelCacheKey(prompt, providers);
   const cached = aiPanelCache.get(key);
   if (cached && Date.now() - cached.at < AI_REVIEW_TTL_MS) {
     const valid = cached.panel.votes.filter((v) => validAiVote(v, snap, fallback));
@@ -3375,7 +3404,6 @@ async function runAiPanel(asset, tfKey, snap, candles, fallback) {
       return { suggestion: r2.suggestion, panel: r2.panel, engine: "ai" };
     }
   }
-  const prompt = buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback);
   const votes = [];
   await Promise.all(providers.map(async (prov) => {
     let timer;
@@ -3397,7 +3425,11 @@ async function runAiPanel(asset, tfKey, snap, candles, fallback) {
     }
   }));
   const r = aiConsensusApply(votes, fallback, okCount);
-  if (votes.length) aiPanelCache.set(key, { panel: r.panel, at: Date.now() });
+  if (votes.length) {
+    for (const [k, v] of aiPanelCache) if (Date.now() - v.at >= AI_REVIEW_TTL_MS) aiPanelCache.delete(k);
+    if (aiPanelCache.size >= 100) aiPanelCache.delete(aiPanelCache.keys().next().value);
+    aiPanelCache.set(key, { panel: r.panel, at: Date.now() });
+  }
   return { suggestion: r.suggestion, panel: r.panel, engine: votes.length ? "ai" : "rules" };
 }
 function runBacktest(asset, tfKey, candles, dataSource) {
@@ -3462,8 +3494,8 @@ function runBacktest(asset, tfKey, candles, dataSource) {
   const winRate = trades > 0 ? wins / trades : 0;
   const expectancyR = trades > 0 ? sumR / trades : 0;
   const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
-  const verdictEn = trades < 20 ? "Not enough historical trades yet to judge the edge." : expectancyR > 0.15 ? "Positive historical edge on this asset/timeframe." : expectancyR < -0.15 ? "Negative historical edge \u2014 be cautious or skip this pair." : "Roughly break-even historically \u2014 trade small and selective.";
-  const verdictBn = trades < 20 ? "\u098F\u099C \u09AC\u09BF\u099A\u09BE\u09B0 \u0995\u09B0\u09BE\u09B0 \u09AE\u09A4\u09CB \u09AA\u09B0\u09CD\u09AF\u09BE\u09AA\u09CD\u09A4 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u0996\u09A8\u0993 \u09A8\u09C7\u0987\u0964" : expectancyR > 0.15 ? "\u098F\u0987 \u0985\u09CD\u09AF\u09BE\u09B8\u09C7\u099F/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE\u09C7 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u0987\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C\u0964" : expectancyR < -0.15 ? "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09A8\u09C7\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C \u2014 \u09B8\u09A4\u09B0\u09CD\u0995 \u09B9\u09A8 \u09AC\u09BE \u098F\u0987 \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 \u098F\u09A1\u09BC\u09BE\u09A8\u0964" : "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09AA\u09CD\u09B0\u09BE\u09AF\u09BC \u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8 \u2014 \u099B\u09CB\u099F \u0993 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09C1\u09A8\u0964";
+  const verdictEn = trades < 30 ? "Not enough historical trades yet to judge the edge." : expectancyR > 0.15 ? "Positive historical edge on this asset/timeframe." : expectancyR < -0.15 ? "Negative historical edge \u2014 be cautious or skip this pair." : "Roughly break-even historically \u2014 trade small and selective.";
+  const verdictBn = trades < 30 ? "\u098F\u099C \u09AC\u09BF\u099A\u09BE\u09B0 \u0995\u09B0\u09BE\u09B0 \u09AE\u09A4\u09CB \u09AA\u09B0\u09CD\u09AF\u09BE\u09AA\u09CD\u09A4 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u098F\u0996\u09A8\u0993 \u09A8\u09C7\u0987\u0964" : expectancyR > 0.15 ? "\u098F\u0987 \u0985\u09CD\u09AF\u09BE\u09B8\u09C7\u099F/\u099F\u09BE\u0987\u09AE\u09AB\u09CD\u09B0\u09C7\u09AE\u09C7 \u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u0987\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C\u0964" : expectancyR < -0.15 ? "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09A8\u09C7\u09A4\u09BF\u09AC\u09BE\u099A\u0995 \u098F\u099C \u2014 \u09B8\u09A4\u09B0\u09CD\u0995 \u09B9\u09A8 \u09AC\u09BE \u098F\u0987 \u09AA\u09C7\u09AF\u09BC\u09BE\u09B0 \u098F\u09A1\u09BC\u09BE\u09A8\u0964" : "\u0990\u09A4\u09BF\u09B9\u09BE\u09B8\u09BF\u0995\u09AD\u09BE\u09AC\u09C7 \u09AA\u09CD\u09B0\u09BE\u09AF\u09BC \u09AC\u09CD\u09B0\u09C7\u0995-\u0987\u09AD\u09A8 \u2014 \u099B\u09CB\u099F \u0993 \u09AC\u09BE\u099B\u09BE\u0987 \u0995\u09B0\u09C7 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09B0\u09C1\u09A8\u0964";
   return {
     assetId: asset.id,
     timeframe: tfKey,
@@ -4438,17 +4470,6 @@ async function runAnalysis(asset, tfKey, mode, specSettings = DEFAULT_SPEC_SETTI
   const ctx = buildContext(asset, tfKey, Date.now(), events, fng, mode);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
   const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey, learning, currentLossStreak());
-  const { suggestion, engine, panel } = await runAiPanel(asset, tfKey, snapshot, allCandles, fallback);
-  if (engine === "ai") {
-    suggestion.factors.unshift({
-      side: "NEUTRAL",
-      weight: 0,
-      labelEn: "Free AI panel (Gemini / OpenRouter / Groq) reviewed the setup \u2014 levels & score stay from the rule engine",
-      labelBn: "\u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 (Gemini / OpenRouter / Groq) \u09B8\u09C7\u099F\u0986\u09AA \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C7\u099B\u09C7 \u2014 \u09B2\u09C7\u09AD\u09C7\u09B2 \u0993 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09A5\u09C7\u0995\u09C7"
-    });
-  }
-  const edge = getEdge(asset, tfKey, allCandles, dataSource);
-  const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
   const feeds = [{ source: note || dataSource, fetchedAt: Date.now(), candles: allCandles }];
   const CROSS_CHECK_IDS = ["eur-usd", "gbp-usd", "usd-jpy", "xau-usd"];
   if ((note === "twelvedata" || note === "tiingo" || note === "alphavantage") && asset.category === "forex" && CROSS_CHECK_IDS.includes(asset.id)) {
@@ -4459,6 +4480,17 @@ async function runAnalysis(asset, tfKey, mode, specSettings = DEFAULT_SPEC_SETTI
     }
   }
   const sourceStatus = crossCheckSources(feeds, tfKey, Date.now(), dataQuality);
+  const { suggestion, engine, panel } = aiPanelDataEligible(dataSource, sourceStatus.verdict, dataQuality) ? await runAiPanel(asset, tfKey, snapshot, allCandles, fallback) : aiPanelSkipped(fallback);
+  if (engine === "ai") {
+    suggestion.factors.unshift({
+      side: "NEUTRAL",
+      weight: 0,
+      labelEn: "Free AI panel (Gemini / OpenRouter / Groq) reviewed the setup \u2014 levels & score stay from the rule engine",
+      labelBn: "\u09AB\u09CD\u09B0\u09BF AI \u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 (Gemini / OpenRouter / Groq) \u09B8\u09C7\u099F\u0986\u09AA \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C7\u099B\u09C7 \u2014 \u09B2\u09C7\u09AD\u09C7\u09B2 \u0993 \u09B8\u09CD\u0995\u09CB\u09B0 \u09B0\u09C1\u09B2 \u0987\u099E\u09CD\u099C\u09BF\u09A8 \u09A5\u09C7\u0995\u09C7"
+    });
+  }
+  const edge = getEdge(asset, tfKey, allCandles, dataSource);
+  const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
   const { suggestion: srcGated } = applySourceGates(gated, sourceStatus);
   const bInfo = brokerInfo(asset, tfKey, snapshot.price, { ...DEFAULT_BROKER_SETTINGS, broker: mode });
   const tradeCounts = countTrades(history, Date.now());

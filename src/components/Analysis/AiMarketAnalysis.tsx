@@ -1396,7 +1396,7 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
         <div className="flex items-center justify-between gap-2 mb-2">
           <span className="flex items-center gap-1.5 text-xs font-extrabold text-slate-100">
             <Target className="w-4 h-4 text-[#f59e0b]" />
-            {isBn ? 'উচ্চ-সম্ভাবনা পেয়ার' : 'High-Chance Pairs'}
+            {isBn ? 'শীর্ষ র‍্যাঙ্কের পেয়ার' : 'Top-ranked pairs'}
             {opportunities.length > 0 && (
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#f59e0b]/15 text-[#f59e0b] border border-[#f59e0b]/40">{opportunities.length}</span>
             )}
@@ -1410,11 +1410,11 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
           <p className="text-[11px] text-slate-500">
             {isBn
               ? anySimulated
-                ? 'এই মুহূর্তে কোনো উচ্চ-সম্ভাবনা পেয়ার নেই। লাইভ মার্কেট ডেটা এলে সেরা সুযোগগুলো এখানে স্বয়ংক্রিয়ভাবে দেখাবে।'
-                : 'এই মুহূর্তে কোনো উচ্চ-সম্ভাবনা সেটআপ নেই — ইঞ্জিন অপেক্ষা করছে। ভালো সুযোগ এলেই এখানে দেখাবে।'
+                ? 'এখন র‍্যাঙ্কযোগ্য পেয়ার নেই। গ্রহণযোগ্য লাইভ ডেটা এলে তালিকা আপডেট হবে।'
+                : 'এখন শর্ত-পূরণ করা কোনো সেটআপ নেই — ইঞ্জিন অপেক্ষা করছে।'
               : anySimulated
-                ? 'No high-chance pair right now. Once live market data arrives, the best opportunities will appear here automatically.'
-                : 'No high-chance setup right now — the engine is waiting. The best opportunities will appear here as they form.'}
+                ? 'No ranked pairs right now. The list updates when acceptable live data is available.'
+                : 'No qualifying setup right now; the engine is waiting.'}
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -1433,13 +1433,13 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                 </div>
                 <div className="flex items-end justify-between gap-2 mt-1.5">
                   <div>
-                    <div className={`text-lg font-extrabold leading-none ${o.chance >= 75 ? 'text-emerald-300' : 'text-[#f59e0b]'}`}>{o.chance}%</div>
-                    <div className="text-[8px] text-slate-500 mt-0.5">{isBn ? 'সম্ভাবনা' : 'chance'} · {isBn ? (o.confidence === 'high' ? 'উচ্চ' : o.confidence === 'medium' ? 'মাঝারি' : 'কম') : o.confidence}</div>
+                    <div className={`text-lg font-extrabold leading-none ${o.chance >= 75 ? 'text-emerald-300' : 'text-[#f59e0b]'}`}>{o.chance}/100</div>
+                    <div className="text-[8px] text-slate-500 mt-0.5">{isBn ? 'র‍্যাঙ্ক স্কোর' : 'ranking score'} · {isBn ? (o.confidence === 'high' ? 'উচ্চ' : o.confidence === 'medium' ? 'মাঝারি' : 'কম') : o.confidence}</div>
                   </div>
                   <div className="text-right text-[9px] text-slate-400">
                     <div>{isBn ? 'দাম' : 'price'} <b className="text-slate-200">{o.price}</b></div>
                     {o.rrAfterCost != null && <div>RR <b className="text-emerald-300">{o.rrAfterCost.toFixed(2)}</b></div>}
-                    {o.edge && <div className={o.edge.expectancyR > 0 ? 'text-emerald-300' : 'text-rose-300'}>{o.edge.expectancyR > 0 ? '+' : ''}{o.edge.expectancyR.toFixed(2)}R</div>}
+                    {o.edge && <div className="text-slate-400">{o.edge.gate === 'INSUFFICIENT' ? (isBn ? 'এজ: তথ্য কম' : 'edge: insufficient data') : `${o.edge.expectancyR > 0 ? '+' : ''}${o.edge.expectancyR.toFixed(2)}R`}</div>}
                   </div>
                 </div>
               </button>
@@ -1447,7 +1447,7 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
           </div>
         )}
         <p className="text-[8px] text-slate-600 mt-2">
-          {isBn ? 'চান্স-স্কোর = সেটআপ মান + কস্ট-পরবর্তী RR + ঐতিহাসিক এজ + আস্থা। শুধু গেট-উত্তীর্ণ সেটআপ। শিক্ষামূলক।' : 'Chance score = setup quality + cost-adjusted RR + historical edge + confidence. Only gate-passing setups. Educational.'}
+          {isBn ? 'র‍্যাঙ্ক স্কোর = সেটআপ মান + কস্ট-পরবর্তী RR + ঐতিহাসিক এজ + আস্থা। এটি জয়ের সম্ভাবনা বা নিশ্চয়তা নয়।' : 'Ranking score combines setup quality, cost-adjusted RR, historical edge and confidence. It is not a win probability or guarantee.'}
         </p>
       </div>
 
@@ -1857,17 +1857,25 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                   {detail.aiPanel.consensus === 'VETO' ? (isBn ? 'ভেটো' : 'VETO') : detail.aiPanel.consensus === 'AGREE' ? (isBn ? 'একমত' : 'AGREE') : (isBn ? 'মিশ্র' : 'MIXED')}
                 </div>
               )}
+              {detail?.aiPanel?.consensus === 'NONE' && (
+                <p className="text-[10px] text-amber-300 rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-2">
+                  {isBn ? detail.aiPanel.noteBn : detail.aiPanel.noteEn}
+                </p>
+              )}
               {detail?.aiPanel && detail.aiPanel.votes.length > 0 && (
-                <div className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-[#0d0d0d] p-2">
-                  {detail.aiPanel.votes.map((v, i) => (
-                    <div key={i} className="flex items-center justify-between gap-2 text-[9px]">
-                      <span className="font-mono text-slate-400 capitalize">{v.provider}</span>
-                      <span className={`font-bold ${v.signal === 'BUY' ? 'text-emerald-300' : v.signal === 'SELL' ? 'text-rose-300' : 'text-slate-400'}`}>
-                        {v.signal} · {isBn ? (v.confidence === 'high' ? 'উচ্চ' : v.confidence === 'medium' ? 'মাঝারি' : 'কম') : v.confidence}
-                      </span>
-                    </div>
-                  ))}
-                  <p className="text-[8px] text-slate-500 mt-0.5">{isBn ? detail.aiPanel.noteBn : detail.aiPanel.noteEn}</p>
+                <div className="rounded-lg border border-slate-800 bg-[#0d0d0d] p-2">
+                  <p className="text-[10px] font-bold text-slate-300 mb-2">{isBn ? 'AI মতামত পাশাপাশি' : 'AI opinions side by side'}</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {detail.aiPanel.votes.map((v, i) => (
+                      <div key={i} className="rounded-lg border border-slate-800 bg-slate-900/40 p-2 min-w-0">
+                        <div className="flex items-center justify-between gap-2 text-[10px]"><span className="font-bold text-slate-300 capitalize">{v.provider}</span>
+                          <span className={`font-bold ${v.signal === 'BUY' ? 'text-emerald-300' : v.signal === 'SELL' ? 'text-rose-300' : 'text-slate-400'}`}>{v.signal} · {isBn ? (v.confidence === 'high' ? 'উচ্চ' : v.confidence === 'medium' ? 'মাঝারি' : 'কম') : v.confidence}</span></div>
+                        <p className="font-mono text-[9px] text-slate-500 break-all mt-1">{v.model}</p>
+                        <p className="text-[10px] text-slate-300 whitespace-pre-wrap mt-1">{isBn ? v.reasonBn : v.reasonEn}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[9px] text-slate-500 mt-2">{isBn ? detail.aiPanel.noteBn : detail.aiPanel.noteEn} {isBn ? 'সংখ্যা মিললেও ব্যাখ্যা ভুল হতে পারে।' : 'Matching numbers do not verify the explanation.'}</p>
                 </div>
               )}
 
@@ -2229,8 +2237,8 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                       <span className={`font-bold ${(detail?.engine === 'gemini' || detail?.engine === 'ai') ? 'text-[#22c55e]' : 'text-slate-400'}`}>
                         {(detail?.engine === 'gemini' || detail?.engine === 'ai')
                           ? isBn
-                            ? 'সংখ্যা মিলিয়ে যাচাই করা ✓'
-                            : 'Fact-checked ✓'
+                            ? 'সংখ্যার আনুমানিক মিল পরীক্ষা'
+                            : 'Numeric consistency checked'
                           : isBn
                             ? 'ব্যবহৃত হয়নি (রুল টেক্সট)'
                             : 'Not used (rule text)'}
@@ -2239,8 +2247,8 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                   </div>
                   <p className="text-[9px] text-slate-500 mt-1.5 leading-relaxed">
                     {isBn
-                      ? 'কোনো AI-বানানো সংখ্যা দেখানো হয় না — প্রতিটি লেভেল ইঞ্জিনের গণনা থেকে আসে। তারপরও সিগন্যাল ১০০% সঠিক হবে এমন নিশ্চয়তা নেই; রিস্ক ম্যানেজমেন্ট মেনে চলুন।'
-                      : 'No AI-invented numbers are shown — every level comes from engine math. No signal is guaranteed correct; always follow risk management.'}
+                      ? 'ট্রেডের লেভেল প্রোগ্রাম থেকে আসে। AI ব্যাখ্যার সংখ্যা মিলিয়ে দেখা হয়, তবে ভুল বা বানানো তথ্য পুরোপুরি আটকানোর নিশ্চয়তা নেই।'
+                      : 'Trade levels come from the program. AI explanation numbers are checked for consistency, but mistakes or invented claims may still slip through.'}
                   </p>
                 </div>
               )}
@@ -2422,8 +2430,8 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
               <p className="text-[9px] text-slate-500 mt-auto">
                 {(detail.engine === 'gemini' || detail.engine === 'ai')
                   ? isBn
-                    ? 'AI প্যানেল (যাচাইকৃত) · গণনা: রুল ইঞ্জিন · শিক্ষামূলক'
-                    : 'AI panel (verified) · Math: rule engine · Educational'
+                    ? 'AI প্যানেল (আংশিক যাচাই) · গণনা: রুল ইঞ্জিন · ভুল হতে পারে'
+                    : 'AI panel (partially checked) · Rule-engine math · Errors possible'
                   : isBn
                     ? 'রুল-বেসড ইঞ্জিন দ্বারা বিশ্লেষিত · শিক্ষামূলক'
                     : 'Analyzed by rule-based engine · Educational'}
@@ -2447,7 +2455,7 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
                 {backtest.dataSource === 'simulated' ? (isBn ? 'ডেমো ডেটা' : 'DEMO data') : (isBn ? 'লাইভ ডেটা' : 'LIVE data')}
               </span>
             </div>
-            {backtest.trades < 20 ? (
+            {backtest.trades < 30 ? (
               <p className="text-[10px] text-slate-500">{isBn ? backtest.noteBn : backtest.noteEn}</p>
             ) : (
               <>
@@ -2475,7 +2483,7 @@ export const AnalysisDashboard: React.FC<{ auth: AnalysisAuth; onAskAgent?: (pai
               </>
             )}
             <p className="text-[8px] text-slate-600 mt-1.5">
-              {isBn ? 'ঐতিহাসিক রিপ্লে — ভবিষ্যতের নিশ্চয়তা নয়। SL-ফার্স্ট, TP1 গ্রেডিং।' : 'Historical replay — not a guarantee. SL-first, TP1 grading.'}
+              {isBn ? 'ঐতিহাসিক রিপ্লে, ভবিষ্যতের নিশ্চয়তা নয়। অসমাপ্ত ট্রেড বাদ, ট্রেড ওভারল্যাপ হতে পারে; এক্সপেক্টেন্সিতে খরচ ধরা নেই। ৩০টির কম নমুনায় এজ অপর্যাপ্ত। SL-ফার্স্ট, TP1 গ্রেডিং।' : 'Historical replay, not a guarantee. Unresolved trades are excluded, trades may overlap, and expectancy excludes costs. Fewer than 30 trades is insufficient edge. SL-first, TP1 grading.'}
             </p>
           </div>
         )}

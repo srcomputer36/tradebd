@@ -15,7 +15,7 @@
     "test:data": "tsx scripts/test-forex-data.mts",
     "test:suggest": "tsx scripts/test-forex-suggest.mts",
     "test:journal": "tsx scripts/test-forex-journal-import.mts",
-    "package:cpanel": "npm run build && rm -f tradebd-cpanel-upload.zip && cd cpanel-build && zip -rq ../tradebd-cpanel-upload.zip . -x \"node_modules/*\" \"market-analysis-history.json\" \"market-analysis-learning.json\" \"analysis-admin.json\" \"forex-bot-knowledge.json\" \"forex-bot-journal.json\" \"forex-bot-settings.json\" \"forex-bot-chat.json\" \"forex-bot-models.json\" \"forex-bot-ai-usage.json\" \"forex-bot-ai-settings.json\" \".tradebd-*\" \".env*\" \"*.log\""
+    "package:cpanel": "npm run build && node scripts/package-cpanel.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

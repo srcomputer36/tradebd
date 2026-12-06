@@ -9,15 +9,14 @@
 - নতুন `api-analysis.php` + `analysis-engine.php` — পুরো Analysis API এখন PHP-তে।
 - `.htaccess` স্বয়ংক্রিয়ভাবে `/api/analysis/...` অনুরোধ PHP-তে পাঠায়।
 - লগইন পাসওয়ার্ড **ব্লগের পাসওয়ার্ডই** (এক পাসওয়ার্ডে দুটোই খোলে)।
-- Node ফাইলগুলো (`server.js` ইত্যাদি) ZIP-এ আছে কিন্তু PHP হোস্টে নিষ্ক্রিয় ও
-  জনসাধারণের অ্যাক্সেস থেকে ব্লক করা — ভবিষ্যতে Node হোস্টে গেলে কাজে লাগবে।
+- ZIP-এ Node সার্ভার বা Node runtime নেই; PHP-ই সার্ভার।
 
 ## ধাপ ১ — ZIP ডাউনলোড
 
 `tradebd-cpanel-upload.zip` ফাইলটা ডাউনলোড করুন (চ্যাটে খুলে দেওয়া হয়েছে)।
 কম্পিউটারে একটা ফোল্ডারে **Extract/Unzip** করুন। ভেতরে পাবেন:
 `index.html`, `assets/`, `prerender/`, `.htaccess`, `api-blogs.php`,
-`api-analysis.php`, `analysis-engine.php`, `server.js`, `package.json`, `app.cjs` ইত্যাদি।
+`api-analysis.php`, `analysis-engine.php` ও অন্যান্য PHP ইঞ্জিন।
 
 ## ধাপ ২ — আপলোড (যেকোনো একটা পদ্ধতি)
 
@@ -35,6 +34,8 @@
 4. বাম পাশে extract করা ফোল্ডারের **ভেতরের সব ফাইল-ফোল্ডার** সিলেক্ট করে
    ডান পাশে ড্র্যাগ করুন (ফোল্ডারটা নিজে নয়, ভেতরের বিষয়বস্তু)।
 5. Overwrite জিজ্ঞেস করলে **Overwrite** + "Apply to all" দিন।
+
+> ⚠️ আপলোডের আগে সাইট ও রানটাইম ডেটার ব্যাকআপ নিন। আপনার `.htaccess`-এ নিজস্ব কনফিগারেশন বা `SetEnv` থাকলে নতুন ফাইলে নিরাপদে সংরক্ষণ করে মিলিয়ে নিন; overwrite করলে সেগুলো হারিয়ে যাবে। ZIP-এ কোনো key নেই।
 
 > ⚠️ **মুছবেন না:** হোস্টে থাকা `blogs-data.json` (আপনার ব্লগের লেখা) আর
 > `.tradebd-admin-hash.php` (আপনার পাসওয়ার্ড) — ZIP-এ এগুলো নেই, তাই এমনিতেও
@@ -96,5 +97,4 @@ into `public_html` (File Manager extract, or FTP with hidden files shown),
 overwrite, keep the existing `blogs-data.json` and `.tradebd-admin-hash.php`,
 then log in at `/analysis` with the blog admin password. Optional keys via
 `SetEnv TWELVE_DATA_API_KEY ...` / `SetEnv GEMINI_API_KEY ...` at the top of
-`.htaccess`. Verified: 50/50 end-to-end tests pass, including exact numeric
-parity with the Node engine (same candles → same RSI/ADX/ATR/signal/score/SL).
+`.htaccess`. The PHP tests run in an emulated PHP environment; actual hosting and live providers must be checked after deployment.

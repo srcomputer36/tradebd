@@ -1784,7 +1784,7 @@ function tb_rule_suggestion($asset, $snap, $candles, $ctx = null, $tfKey = null,
 function tb_ai_numbers_allowed($text, $snap, $fallback) {
     // Normalize Bengali digits to ASCII so both scripts are checked equally.
     $norm = str_replace(['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'], ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'], $text);
-    preg_match_all('/\d+(?:\.\d+)?/', $norm, $m);
+    preg_match_all('/-?\d+(?:\.\d+)?/', $norm, $m, PREG_OFFSET_CAPTURE);
     $nums = $m[0];
     if (count($nums) === 0) return true;
     $allowed = [];
@@ -1808,13 +1808,12 @@ function tb_ai_numbers_allowed($text, $snap, $fallback) {
     if ($snap['htf']) $push($snap['htf']['rsi']);
     $push($fallback['entryLow']); $push($fallback['entryHigh']); $push($fallback['stopLoss']);
     $push($fallback['takeProfit1']); $push($fallback['takeProfit2']); $push($fallback['riskReward']); $push($fallback['rr2']); $push($fallback['score']);
-    $a = ($snap['atr'] && $snap['atr'] > 0) ? $snap['atr'] : $snap['price'] * 0.004;
-    $tol = max(0.35 * $a, 0.06);
-    $generic = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5]; // R multiples / risk %
-    foreach ($nums as $raw) {
+    foreach ($nums as $match) {
+        $raw = $match[0]; $before = substr($norm, 0, $match[1]);
+        if (preg_match('/(?:EMA|SMA|RSI|ADX|ATR|MACD|VWAP|TP|SL)$/i', $before)) continue;
         $n = (float) $raw;
-        if (strpos($raw, '.') === false && $n <= 200) continue; // RSI, periods, %, counts
-        if (in_array($n, $generic)) continue;
+        $dot = strpos($raw, '.'); $digits = $dot === false ? 0 : strlen($raw) - $dot - 1;
+        $tol = $digits ? 0.5 * pow(10, -$digits) + 1e-10 : 1e-10;
         $ok = false;
         foreach ($allowed as $v) { if (abs($n - $v) <= $tol) { $ok = true; break; } }
         if (!$ok) return false;
@@ -1946,6 +1945,14 @@ function tb_gemini_refine($asset, $tfKey, $snap, $candles, $fallback, $apiKey, $
 
 /* ---------------- Free multi-model AI consensus panel ---------------- */
 
+function tb_panel_model_allowed($id, $model, $providers, $registry, $disabled) {
+    $provider = null; foreach ($providers as $p) if ($p['id'] === $id) { $provider = $p; break; }
+    if (!$provider || empty($provider['enabled']) || in_array($id . '::' . $model, $disabled, true) || !function_exists('tb_ai_is_free')) return false;
+    $discovered = [];
+    foreach ($registry['models'] as $m) if ($m['providerId'] === $id && !empty($m['free']) && $m['status'] === 'active' && $m['removedAt'] == 0) $discovered[] = $m['modelId'];
+    return tb_ai_is_free($provider, $model, $discovered);
+}
+
 function tb_ai_providers() {
     // প্যানেল key আগে (বট/এজেন্ট + মার্কেট-ডাটার একই স্টোর), .env fallback।
     $store = function_exists('tb_ai_key_store') ? tb_ai_key_store() : [];
@@ -1956,12 +1963,19 @@ function tb_ai_providers() {
         return isset($parts[0]) ? $parts[0] : '';
     };
     $list = [];
-    $gk = $pick('gemini', 'GEMINI_API_KEY');
-    if ($gk !== '') $list[] = ['id' => 'gemini', 'model' => tb_env('GEMINI_MODEL') ?: 'gemini-2.5-flash', 'key' => $gk];
-    $ok = $pick('openrouter', 'OPENROUTER_API_KEY');
-    if ($ok !== '') $list[] = ['id' => 'openrouter', 'model' => tb_env('OPENROUTER_MODEL') ?: 'meta-llama/llama-3.3-70b-instruct:free', 'key' => $ok];
-    $gq = $pick('groq', 'GROQ_API_KEY');
-    if ($gq !== '') $list[] = ['id' => 'groq', 'model' => tb_env('GROQ_MODEL') ?: 'llama-3.3-70b-versatile', 'key' => $gq];
+    if (!function_exists('tb_ai_load_settings') || !function_exists('tb_ai_effective_providers') || !function_exists('tb_ai_load_registry')) return $list;
+    $settings = tb_ai_load_settings(); $providers = tb_ai_effective_providers($settings); $registry = tb_ai_load_registry();
+    $disabled = isset($settings['disabledModels']) && is_array($settings['disabledModels']) ? $settings['disabledModels'] : [];
+    $gk = $pick('gemini', 'GEMINI_API_KEY'); $gm = tb_env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
+    if ($gk !== '' && tb_panel_model_allowed('gemini', $gm, $providers, $registry, $disabled)) $list[] = ['id' => 'gemini', 'model' => $gm, 'key' => $gk];
+    $ok = $pick('openrouter', 'OPENROUTER_API_KEY'); $override = tb_env('OPENROUTER_MODEL');
+    $om = $override ?: 'meta-llama/llama-3.3-70b-instruct:free';
+    if (!$override && !tb_panel_model_allowed('openrouter', $om, $providers, $registry, $disabled)) {
+        foreach ($registry['models'] as $m) if ($m['providerId'] === 'openrouter' && tb_panel_model_allowed('openrouter', $m['modelId'], $providers, $registry, $disabled)) { $om = $m['modelId']; break; }
+    }
+    if ($ok !== '' && tb_panel_model_allowed('openrouter', $om, $providers, $registry, $disabled)) $list[] = ['id' => 'openrouter', 'model' => $om, 'key' => $ok];
+    $gq = $pick('groq', 'GROQ_API_KEY'); $gqm = tb_env('GROQ_MODEL') ?: 'llama-3.3-70b-versatile';
+    if ($gq !== '' && tb_panel_model_allowed('groq', $gqm, $providers, $registry, $disabled)) $list[] = ['id' => 'groq', 'model' => $gqm, 'key' => $gq];
     return $list;
 }
 
@@ -1989,7 +2003,7 @@ function tb_ai_consensus_apply($votes, $fallback, $okCount) {
     $order = ['low', 'medium', 'high'];
     $confBn = ['high' => 'উচ্চ', 'medium' => 'মাঝারি', 'low' => 'কম'];
     if (!count($votes)) {
-        return ['suggestion' => $fallback, 'panel' => ['votes' => [], 'consensus' => 'NONE', 'applied' => false, 'noteEn' => 'No free AI providers configured — deterministic rule engine only. Paste a free Gemini / OpenRouter / Groq key in the admin "API key" tab (or set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY) to enable the AI panel.', 'noteBn' => 'কোনো ফ্রি AI প্রোভাইডার সেট করা নেই — শুধু রুল ইঞ্জিন। AI প্যানেল চালু করতে অ্যাডমিন প্যানেলের "API key" ট্যাবে Gemini / OpenRouter / Groq key দিন (অথবা GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY সেট করুন)।']];
+        return ['suggestion' => $fallback, 'panel' => ['votes' => [], 'consensus' => 'NONE', 'applied' => false, 'noteEn' => 'No eligible AI vote was received; using the rule engine. Check provider keys, approved models and availability; OpenRouter models must be discovered and active.', 'noteBn' => 'অনুমোদিত AI ভোট পাওয়া যায়নি; রুল ইঞ্জিন ব্যবহার হচ্ছে। key, অনুমোদিত মডেল ও সার্ভিস পরীক্ষা করুন; OpenRouter মডেল খুঁজে সক্রিয় করতে হবে।']];
     }
     $agree = array_values(array_filter($votes, function ($v) use ($fallback) { return $v['signal'] === $fallback['signal']; }));
     $against = array_values(array_filter($votes, function ($v) use ($fallback) { return $v['signal'] !== $fallback['signal']; }));
@@ -2010,9 +2024,7 @@ function tb_ai_consensus_apply($votes, $fallback, $okCount) {
     $conf = $fallback['confidence']; $applied = false;
     if ($fallback['signal'] !== 'NEUTRAL' && count($agree)) {
         $minRank = min(array_map(function ($v) use ($rank) { return $rank[$v['confidence']]; }, $agree));
-        if (count($agree) === count($votes) && count($votes) >= 2 && $okCount >= 5 && $minRank === 2 && $rank[$conf] < 2) {
-            $conf = $order[$rank[$conf] + 1]; $applied = true;
-        } elseif ($minRank < $rank[$conf]) {
+        if ($minRank < $rank[$conf]) {
             $conf = $order[$minRank]; $applied = true;
         }
     }
@@ -2068,11 +2080,13 @@ function tb_build_independent_prompt($asset, $tfKey, $snap, $candles, $fallback)
         . "- Risk: judge Expectancy E = (P×W) − ((1−P)×L) − C, not win-rate alone. Max 1–2% account risk per trade. Position size = risk amount ÷ (stop-loss pips × pip value), never fixed size. A stop-loss is mandatory; never widen it. After losing streaks do NOT increase size (avoid gambler's fallacy / revenge trading). Avoid extra positions on correlated pairs (e.g. EUR/USD + GBP/USD). Discourage excessive leverage. Respect daily/weekly trade limits.\n"
         . "- Sessions (UTC): London↔New York overlap (12–16 UTC) has the most liquidity; Tokyo is thin/ranging. Avoid trading around high-impact news (rates, CPI, jobs) due to slippage/wide spreads.\n"
         . "- Strategies: trend (HH/HL), range, retracement, Fibonacci 0.618, RSI divergence, overnight range breakout, 50-pips-a-day, one-hour breakout, SMC/ICT (1h bias → 15m zone → 5m sweep/shift). Only suggest a setup whose rules actually match the data; otherwise say \"no trade now\".\n"
-        . "- Data integrity: if sources disagree on close prices or candles are missing, say \"সোর্সে অমিল\" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say \"ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়\". Never invent numbers absent from the data.\n"
+        . "- Data integrity: if sources disagree on close prices or candles are missing, say \"সোর্সে অমিল\" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say \"ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়\". Never invent numbers absent from the data. The latest news and macro releases are not supplied here; do not invent or claim to have checked them.\n"
         . "- Gold (XAU/USD) only when explicitly requested; the speaker's 70–80% success claim is UNVERIFIED — never state it as fact.\n"
         . "- Never say \"guaranteed profit\" or \"100% signal\". Never suggest a trade without a stop-loss. This is educational, not financial advice; test on a demo account first.\n\n"
         . 'Asset: ' . $asset['symbol'] . ' (' . $asset['category'] . ")\n"
         . 'Timeframe: ' . $tfs[$tfKey]['label'] . "\n"
+        . 'Last candle timestamp (milliseconds UTC): ' . (count($candles) ? $candles[count($candles) - 1]['time'] : 'unavailable') . "\n"
+        . 'Feed freshness: ' . ($snap['dataQuality']['freshness'] ?? 'unknown') . "\n"
         . 'Last price: ' . tb_round($snap['price'], $p) . "\n"
         . '24-candle change: ' . tb_fixed($snap['changePct'], 2) . "%\n"
         . 'RSI(14): ' . $f($snap['rsi'], 2) . "\n"
@@ -2095,6 +2109,20 @@ function tb_build_independent_prompt($asset, $tfKey, $snap, $candles, $fallback)
         . 'Return ONLY JSON: {"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}';
 }
 
+function tb_ai_panel_cache_key($prompt, $providers) {
+    $ids = []; foreach ($providers as $p) $ids[] = $p['id'] . '=' . $p['model'];
+    sort($ids, SORT_STRING);
+    return hash('sha256', $prompt . "\n--providers--\n" . implode("\n", $ids));
+}
+function tb_ai_panel_data_eligible($dataSource, $verdict, $quality) {
+    return $dataSource === 'live' && $verdict === 'OK' && is_array($quality) && isset($quality['freshness'], $quality['marketClosed']) && in_array($quality['freshness'], ['FRESH', 'DELAYED'], true) && $quality['marketClosed'] === false;
+}
+function tb_ai_panel_skipped($suggestion) {
+    return ['suggestion' => $suggestion, 'engine' => 'rules', 'cache' => null, 'panel' => ['votes' => [], 'consensus' => 'NONE', 'applied' => false,
+        'noteEn' => 'AI panel skipped: live market data is not suitable for review.',
+        'noteBn' => 'AI প্যানেল বন্ধ: যাচাইযোগ্য তাজা লাইভ ডেটা নেই।']];
+}
+
 function tb_run_ai_panel($asset, $tfKey, $snap, $candles, $fallback, $httpPostJson, $cachedPanel = null) {
     $providers = tb_ai_providers();
     $okCount = count(array_filter($fallback['checks'], function ($c) { return $c['ok']; }));
@@ -2102,14 +2130,15 @@ function tb_run_ai_panel($asset, $tfKey, $snap, $candles, $fallback, $httpPostJs
         $r = tb_ai_consensus_apply([], $fallback, $okCount);
         return ['suggestion' => $r['suggestion'], 'panel' => $r['panel'], 'engine' => 'rules', 'cache' => null];
     }
-    if (is_array($cachedPanel) && isset($cachedPanel['panel'], $cachedPanel['at']) && tb_now_ms() - $cachedPanel['at'] < 600000) {
+    $prompt = tb_build_independent_prompt($asset, $tfKey, $snap, $candles, $fallback);
+    $key = tb_ai_panel_cache_key($prompt, $providers);
+    if (is_array($cachedPanel) && isset($cachedPanel['panel'], $cachedPanel['at'], $cachedPanel['key']) && $cachedPanel['key'] === $key && tb_now_ms() - $cachedPanel['at'] < 600000) {
         $valid = array_values(array_filter($cachedPanel['panel']['votes'], function ($v) use ($snap, $fallback) { return tb_valid_ai_vote($v, $snap, $fallback); }));
         if (count($valid)) {
             $r = tb_ai_consensus_apply($valid, $fallback, $okCount);
             return ['suggestion' => $r['suggestion'], 'panel' => $r['panel'], 'engine' => 'ai', 'cache' => null];
         }
     }
-    $prompt = tb_build_independent_prompt($asset, $tfKey, $snap, $candles, $fallback);
     $votes = [];
     foreach ($providers as $prov) {
         $text = tb_ai_call_provider($prov, $prompt, $httpPostJson);
@@ -2167,8 +2196,8 @@ function tb_run_backtest($asset, $tfKey, $candles, $dataSource) {
     $winRate = $trades > 0 ? $wins / $trades : 0;
     $expectancyR = $trades > 0 ? $sumR / $trades : 0;
     $profitFactor = $grossLoss > 0 ? $grossWin / $grossLoss : null;
-    $verdictEn = $trades < 20 ? 'Not enough historical trades yet to judge the edge.' : ($expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : ($expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.'));
-    $verdictBn = $trades < 20 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : ($expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : ($expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।'));
+    $verdictEn = $trades < 30 ? 'Not enough historical trades yet to judge the edge.' : ($expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : ($expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.'));
+    $verdictBn = $trades < 30 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : ($expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : ($expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।'));
     return [
         'assetId' => $asset['id'], 'timeframe' => $tfKey, 'bars' => $n,
         'from' => $n ? $candles[0]['time'] : 0, 'to' => $n ? $candles[$n - 1]['time'] : 0,

@@ -16,6 +16,7 @@ import type { Express, Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import {
   calculateEMA,
@@ -43,7 +44,7 @@ import {
   requireAnalysisAdmin,
   requireAnalysisCsrf,
 } from './server-analysis-auth';
-import { loadKeyStore } from './server-ai-providers';
+import { loadKeyStore, loadSettings, effectiveProviders, loadRegistry, isFreeModel, type Provider as BotProvider, type RegistryStore } from './server-ai-providers';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2281,10 +2282,10 @@ const CONF_BN: Record<TradeSuggestion['confidence'], string> = { high: 'উচ�
  * engine's own data (indicator values, prices, levels) — otherwise the whole
  * AI response is rejected and the deterministic rule text is used instead.
  */
-function aiNumbersAllowed(text: string, snap: IndicatorSnapshot, fallback: TradeSuggestion): boolean {
+export function aiNumbersAllowed(text: string, snap: IndicatorSnapshot, fallback: TradeSuggestion): boolean {
   // Normalize Bengali digits to ASCII so both scripts are checked equally.
   const norm = text.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 0x09e6));
-  const nums = norm.match(/\d+(?:\.\d+)?/g) || [];
+  const nums = [...norm.matchAll(/-?\d+(?:\.\d+)?/g)];
   if (nums.length === 0) return true;
   const allowed: number[] = [];
   const push = (v: number | null | undefined) => {
@@ -2304,13 +2305,16 @@ function aiNumbersAllowed(text: string, snap: IndicatorSnapshot, fallback: Trade
   if (snap.htf) push(snap.htf.rsi);
   push(fallback.entryLow); push(fallback.entryHigh); push(fallback.stopLoss);
   push(fallback.takeProfit1); push(fallback.takeProfit2); push(fallback.riskReward); push(fallback.rr2); push(fallback.score);
-  const a = snap.atr && snap.atr > 0 ? snap.atr : snap.price * 0.004;
-  const tol = Math.max(0.35 * a, 0.06);
-  const generic = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5]; // R multiples / risk %
-  for (const raw of nums) {
+  for (const match of nums) {
+    const raw = match[0];
+    // An identifier such as EMA20 is not a claimed indicator value.
+    const before = norm.slice(0, match.index);
+    if (/(?:EMA|SMA|RSI|ADX|ATR|MACD|VWAP|TP|SL)$/i.test(before)) continue;
     const n = Number(raw);
-    if (!raw.includes('.') && n <= 200) continue; // RSI, periods, %, counts
-    if (generic.includes(n)) continue;
+    const digits = raw.includes('.') ? raw.length - raw.indexOf('.') - 1 : 0;
+    // Integers must match exactly; decimal values may only differ by their
+    // display rounding, never by an ATR-sized price range.
+    const tol = digits ? 0.5 * 10 ** (-digits) + 1e-10 : 1e-10;
     if (allowed.some((v) => Math.abs(n - v) <= tol)) continue;
     return false;
   }
@@ -2501,15 +2505,26 @@ async function openAiCompatVote(url: string, key: string, model: string, prompt:
   return j?.choices?.[0]?.message?.content ?? null;
 }
 
+/** Apply the bot's free-model registry and admin disable controls to panel votes. */
+export function panelModelAllowed(id: string, model: string, providers: BotProvider[], registry: RegistryStore, disabled: string[]): boolean {
+  const p = providers.find(x => x.id === id);
+  if (!p || !p.enabled || disabled.includes(`${id}::${model}`)) return false;
+  const discovered = registry.models.filter(m => m.providerId === id && m.free && m.status === 'active' && m.removedAt === 0).map(m => m.modelId);
+  return isFreeModel(p, model, discovered);
+}
+
 /** All configured free-tier AI providers — PANEL key first, .env fallback.
  *  একই স্টোর (.tradebd-ai-keys.php) বট/এজেন্ট ও মার্কেট-ডাটা key-ও পড়ে, তাই
  *  প্যানেলে পেস্ট করা Gemini/OpenRouter/Groq key মার্কেট অ্যানালাইসিসের AI
  *  প্যানেলেও যুক্ত হয় (আগে শুধু env পড়ত — বিচ্ছিন্ন ছিল)। */
 export function configuredAiProviders(): AiProvider[] {
   const list: AiProvider[] = [];
+  const settings = loadSettings(), providers = effectiveProviders(settings), registry = loadRegistry();
+  const allowed = (id: string, model: string) => panelModelAllowed(id, model, providers, registry, settings.disabledModels || []);
   const gemKey = marketDataKey('gemini', 'GEMINI_API_KEY');
-  if (gemKey) {
-    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const gemModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  if (gemKey && allowed('gemini', gemModel)) {
+    const model = gemModel;
     list.push({ id: 'gemini', model, call: async (prompt) => {
       const gem = getGeminiClient(gemKey);
       if (!gem) return null;
@@ -2518,13 +2533,18 @@ export function configuredAiProviders(): AiProvider[] {
     } });
   }
   const orKey = marketDataKey('openrouter', 'OPENROUTER_API_KEY');
-  if (orKey) {
-    const model = process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free';
+  const orPreferred = process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free';
+  // Use another discovered free model only when there is no explicit override.
+  const orModel = !process.env.OPENROUTER_MODEL && !allowed('openrouter', orPreferred)
+    ? registry.models.find(m => m.providerId === 'openrouter' && allowed('openrouter', m.modelId))?.modelId || orPreferred : orPreferred;
+  if (orKey && allowed('openrouter', orModel)) {
+    const model = orModel;
     list.push({ id: 'openrouter', model, call: (prompt) => openAiCompatVote('https://openrouter.ai/api/v1/chat/completions', orKey, model, prompt, { 'HTTP-Referer': 'https://tradebd.app', 'X-Title': 'Tradebd' }) });
   }
   const groqKey = marketDataKey('groq', 'GROQ_API_KEY');
-  if (groqKey) {
-    const model = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+  const groqModel = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+  if (groqKey && allowed('groq', groqModel)) {
+    const model = groqModel;
     list.push({ id: 'groq', model, call: (prompt) => openAiCompatVote('https://api.groq.com/openai/v1/chat/completions', groqKey, model, prompt) });
   }
   return list;
@@ -2555,12 +2575,12 @@ const CONF_ORDER: TradeSuggestion['confidence'][] = ['low', 'medium', 'high'];
 /**
  * Pure consensus: the rule engine keeps authority over levels/score. The panel
  * can VETO an actionable signal (majority disagrees) or adjust confidence
- * (raise one notch only on unanimous strong agreement + 5/6 checks; otherwise
- * lower to the weakest agreeing model). NEUTRAL rule signals are never upgraded.
+ * (only lower to the weakest agreeing model). AI agreement can never undo a
+ * risk, session, data-quality or rule-engine confidence cap.
  */
 export function aiConsensusApply(votes: AiVote[], fallback: TradeSuggestion, okCount: number): { suggestion: TradeSuggestion; panel: AiPanel } {
   if (!votes.length) {
-    return { suggestion: fallback, panel: { votes: [], consensus: 'NONE', applied: false, noteEn: 'No free AI providers configured — deterministic rule engine only. Paste a free Gemini / OpenRouter / Groq key in the admin "API key" tab (or set GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY) to enable the AI panel.', noteBn: 'কোনো ফ্রি AI প্রোভাইডার সেট করা নেই — শুধু রুল ইঞ্জিন। AI প্যানেল চালু করতে অ্যাডমিন প্যানেলের "API key" ট্যাবে Gemini / OpenRouter / Groq key দিন (অথবা GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY সেট করুন)।' } };
+    return { suggestion: fallback, panel: { votes: [], consensus: 'NONE', applied: false, noteEn: 'No eligible AI vote was received; using the rule engine. Check provider keys, approved models and availability; OpenRouter models must be discovered and active.', noteBn: 'অনুমোদিত AI ভোট পাওয়া যায়নি; রুল ইঞ্জিন ব্যবহার হচ্ছে। key, অনুমোদিত মডেল ও সার্ভিস পরীক্ষা করুন; OpenRouter মডেল খুঁজে সক্রিয় করতে হবে।' } };
   }
   const agree = votes.filter((v) => v.signal === fallback.signal);
   const against = votes.filter((v) => v.signal !== fallback.signal);
@@ -2582,9 +2602,7 @@ export function aiConsensusApply(votes: AiVote[], fallback: TradeSuggestion, okC
   let applied = false;
   if (fallback.signal !== 'NEUTRAL' && agree.length) {
     const minRank = Math.min(...agree.map((v) => CONF_RANK[v.confidence]));
-    if (agree.length === votes.length && votes.length >= 2 && okCount >= 5 && minRank === CONF_RANK.high && CONF_RANK[conf] < 2) {
-      conf = CONF_ORDER[CONF_RANK[conf] + 1]; applied = true;
-    } else if (minRank < CONF_RANK[conf]) {
+    if (minRank < CONF_RANK[conf]) {
       conf = CONF_ORDER[minRank]; applied = true;
     }
   }
@@ -2617,12 +2635,14 @@ Discipline rules you must honor:
 - Risk: judge Expectancy E = (P×W) − ((1−P)×L) − C, not win-rate alone. Max 1–2% account risk per trade. Position size = risk amount ÷ (stop-loss pips × pip value), never fixed size. A stop-loss is mandatory; never widen it. After losing streaks do NOT increase size (avoid gambler's fallacy / revenge trading). Avoid extra positions on correlated pairs (e.g. EUR/USD + GBP/USD). Discourage excessive leverage. Respect daily/weekly trade limits.
 - Sessions (UTC): London↔New York overlap (12–16 UTC) has the most liquidity; Tokyo is thin/ranging. Avoid trading around high-impact news (rates, CPI, jobs) due to slippage/wide spreads.
 - Strategies: trend (HH/HL), range, retracement, Fibonacci 0.618, RSI divergence, overnight range breakout, 50-pips-a-day, one-hour breakout, SMC/ICT (1h bias → 15m zone → 5m sweep/shift). Only suggest a setup whose rules actually match the data; otherwise say "no trade now".
-- Data integrity: if sources disagree on close prices or candles are missing, say "সোর্সে অমিল" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say "ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়". Never invent numbers absent from the data.
+- Data integrity: if sources disagree on close prices or candles are missing, say "সোর্সে অমিল" and give NO signal. Yahoo-only delayed data must not drive 5m/15m signals. If data is stale/incomplete say "ডেটা অসম্পূর্ণ, এখন বিশ্লেষণ নয়". Never invent numbers absent from the data. The latest news and macro releases are not supplied here; do not invent or claim to have checked them.
 - Gold (XAU/USD) only when explicitly requested; the speaker's 70–80% success claim is UNVERIFIED — never state it as fact.
 - Never say "guaranteed profit" or "100% signal". Never suggest a trade without a stop-loss. This is educational, not financial advice; test on a demo account first.
 
 Asset: ${asset.symbol} (${asset.category})
 Timeframe: ${TIMEFRAMES[tfKey].label}
+Last candle timestamp (milliseconds UTC): ${candles[candles.length - 1]?.time ?? 'unavailable'}
+Feed freshness: ${snap.dataQuality?.freshness ?? 'unknown'}
 Last price: ${round(snap.price, p)}
 24-candle change: ${snap.changePct.toFixed(2)}%
 RSI(14): ${snap.rsi?.toFixed(2) ?? 'n/a'}
@@ -2652,13 +2672,30 @@ Rules:
 Return ONLY JSON: {"signal":"BUY|SELL|NEUTRAL","confidence":"low|medium|high","reasonEn":"...","reasonBn":"..."}`;
 }
 
+/** Identical prompt and provider/model set are required before reusing votes. */
+export function aiPanelCacheKey(prompt: string, providers: Array<{ id: string; model: string }>): string {
+  const ids = providers.map(p => `${p.id}=${p.model}`).sort().join('\n');
+  return createHash('sha256').update(prompt + '\n--providers--\n' + ids).digest('hex');
+}
+
+/** Never send demo, stale, closed or source-rejected data to the AI panel. */
+export function aiPanelDataEligible(dataSource: string, verdict: string, quality: { freshness: string; marketClosed: boolean } | null): boolean {
+  return dataSource === 'live' && verdict === 'OK' && !!quality && (quality.freshness === 'FRESH' || quality.freshness === 'DELAYED') && quality.marketClosed === false;
+}
+function aiPanelSkipped(suggestion: TradeSuggestion): { suggestion: TradeSuggestion; panel: AiPanel; engine: 'rules' } {
+  return { suggestion, engine: 'rules', panel: { votes: [], consensus: 'NONE', applied: false,
+    noteEn: 'AI panel skipped: live market data is not suitable for review.',
+    noteBn: 'AI প্যানেল বন্ধ: যাচাইযোগ্য তাজা লাইভ ডেটা নেই।' } };
+}
+
 const aiPanelCache = new Map<string, { panel: AiPanel; at: number }>();
 
 async function runAiPanel(asset: AnalysisAsset, tfKey: string, snap: IndicatorSnapshot, candles: Candle[], fallback: TradeSuggestion): Promise<{ suggestion: TradeSuggestion; panel: AiPanel; engine: 'gemini' | 'rules' | 'ai' }> {
   const providers = configuredAiProviders();
   const okCount = fallback.checks.filter((c) => c.ok).length;
   if (!providers.length) return { suggestion: fallback, panel: aiConsensusApply([], fallback, okCount).panel, engine: 'rules' };
-  const key = `${asset.id}|${tfKey}|${fallback.signal}|${fallback.confidence}|${okCount}`;
+  const prompt = buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback);
+  const key = aiPanelCacheKey(prompt, providers);
   const cached = aiPanelCache.get(key);
   if (cached && Date.now() - cached.at < AI_REVIEW_TTL_MS) {
     const valid = cached.panel.votes.filter((v) => validAiVote(v, snap, fallback));
@@ -2667,7 +2704,6 @@ async function runAiPanel(asset: AnalysisAsset, tfKey: string, snap: IndicatorSn
       return { suggestion: r.suggestion, panel: r.panel, engine: 'ai' };
     }
   }
-  const prompt = buildIndependentAiPrompt(asset, tfKey, snap, candles, fallback);
   const votes: AiVote[] = [];
   await Promise.all(providers.map(async (prov) => {
     let timer: NodeJS.Timeout | undefined;
@@ -2688,7 +2724,11 @@ async function runAiPanel(asset: AnalysisAsset, tfKey: string, snap: IndicatorSn
     }
   }));
   const r = aiConsensusApply(votes, fallback, okCount);
-  if (votes.length) aiPanelCache.set(key, { panel: r.panel, at: Date.now() });
+  if (votes.length) {
+    for (const [k, v] of aiPanelCache) if (Date.now() - v.at >= AI_REVIEW_TTL_MS) aiPanelCache.delete(k);
+    if (aiPanelCache.size >= 100) aiPanelCache.delete(aiPanelCache.keys().next().value!);
+    aiPanelCache.set(key, { panel: r.panel, at: Date.now() });
+  }
   return { suggestion: r.suggestion, panel: r.panel, engine: votes.length ? 'ai' : 'rules' };
 }
 
@@ -2766,8 +2806,8 @@ export function runBacktest(asset: AnalysisAsset, tfKey: string, candles: Candle
   const winRate = trades > 0 ? wins / trades : 0;
   const expectancyR = trades > 0 ? sumR / trades : 0;
   const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
-  const verdictEn = trades < 20 ? 'Not enough historical trades yet to judge the edge.' : expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.';
-  const verdictBn = trades < 20 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।';
+  const verdictEn = trades < 30 ? 'Not enough historical trades yet to judge the edge.' : expectancyR > 0.15 ? 'Positive historical edge on this asset/timeframe.' : expectancyR < -0.15 ? 'Negative historical edge — be cautious or skip this pair.' : 'Roughly break-even historically — trade small and selective.';
+  const verdictBn = trades < 30 ? 'এজ বিচার করার মতো পর্যাপ্ত ঐতিহাসিক ট্রেড এখনও নেই।' : expectancyR > 0.15 ? 'এই অ্যাসেট/টাইমফ্রেমে ঐতিহাসিকভাবে ইতিবাচক এজ।' : expectancyR < -0.15 ? 'ঐতিহাসিকভাবে নেতিবাচক এজ — সতর্ক হন বা এই পেয়ার এড়ান।' : 'ঐতিহাসিকভাবে প্রায় ব্রেক-ইভন — ছোট ও বাছাই করে ট্রেড করুন।';
   return {
     assetId: asset.id, timeframe: tfKey, bars: candles.length,
     from: candles[0]?.time ?? 0, to: candles[candles.length - 1]?.time ?? 0,
@@ -2917,7 +2957,7 @@ export interface OpportunityItem {
 const clampN = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /**
- * 0–100 "chance" that this is a worthwhile trade: blends setup quality, the
+ * 0–100 ranking score, not a win probability: blends setup quality, the
  * cost-adjusted reward:risk, the historical edge and confidence. Returns 0 for
  * NEUTRAL or quality-blocked suggestions so they never rank as opportunities.
  */
@@ -2933,7 +2973,7 @@ export function chanceScore(an: { suggestion: TradeSuggestion; quality?: Quality
   return Math.round(0.35 * scoreC + 0.30 * edgeC + 0.20 * rrC + 0.15 * confC);
 }
 
-/** Whether an analysis qualifies as a high-chance opportunity worth surfacing. */
+/** Whether an analysis qualifies for the ranked-opportunity list. */
 export function isHighChance(an: { suggestion: TradeSuggestion; quality?: QualityInfo }, chance: number): boolean {
   const q = an.quality;
   return an.suggestion.signal !== 'NEUTRAL'
@@ -4090,19 +4130,6 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
   const ctx = buildContext(asset, tfKey, Date.now(), events, fng, mode);
   const snapshot = buildSnapshot(allCandles, asset.precision, htf, dataQuality);
   const fallback = ruleBasedSuggestion(asset, snapshot, allCandles, ctx, tfKey, learning, currentLossStreak());
-  const { suggestion, engine, panel } = await runAiPanel(asset, tfKey, snapshot, allCandles, fallback);
-  if (engine === 'ai') {
-    suggestion.factors.unshift({
-      side: 'NEUTRAL',
-      weight: 0,
-      labelEn: 'Free AI panel (Gemini / OpenRouter / Groq) reviewed the setup — levels & score stay from the rule engine',
-      labelBn: 'ফ্রি AI প্যানেল (Gemini / OpenRouter / Groq) সেটআপ যাচাই করেছে — লেভেল ও স্কোর রুল ইঞ্জিন থেকে',
-    });
-  }
-  // P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate.
-  const edge = getEdge(asset, tfKey, allCandles, dataSource);
-  const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
-
   // §2 source integrity: cross-check the focus pairs against a second feed when
   // a keyed primary (Twelve Data / Tiingo / Alpha Vantage) is available; apply
   // priority/freshness/Yahoo rules.
@@ -4115,6 +4142,20 @@ async function runAnalysis(asset: AnalysisAsset, tfKey: string, mode: BrokerMode
     } catch { /* best-effort cross-check; never blocks the primary feed */ }
   }
   const sourceStatus = crossCheckSources(feeds, tfKey, Date.now(), dataQuality);
+  const { suggestion, engine, panel } = aiPanelDataEligible(dataSource, sourceStatus.verdict, dataQuality)
+    ? await runAiPanel(asset, tfKey, snapshot, allCandles, fallback) : aiPanelSkipped(fallback);
+  if (engine === 'ai') {
+    suggestion.factors.unshift({
+      side: 'NEUTRAL',
+      weight: 0,
+      labelEn: 'Free AI panel (Gemini / OpenRouter / Groq) reviewed the setup — levels & score stay from the rule engine',
+      labelBn: 'ফ্রি AI প্যানেল (Gemini / OpenRouter / Groq) সেটআপ যাচাই করেছে — লেভেল ও স্কোর রুল ইঞ্জিন থেকে',
+    });
+  }
+  // P0 quality gates: DEMO protection + cost-adjusted RR + expectancy gate.
+  const edge = getEdge(asset, tfKey, allCandles, dataSource);
+  const { suggestion: gated, quality } = applyQualityGates(suggestion, asset, dataSource, edge);
+
   const { suggestion: srcGated } = applySourceGates(gated, sourceStatus);
 
   // §9 spec-compliance report (risk/session/strategies/gold/verdict + disclaimer).
