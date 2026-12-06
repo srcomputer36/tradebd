@@ -6216,10 +6216,11 @@ function normalizeSuggestSettings(raw) {
   };
 }
 function calcLot(balance, riskPct, slPips, pipValue) {
-  if (!(slPips > 0) || !(pipValue > 0) || !(balance > 0)) return null;
-  const riskAmount = balance * (riskPct / 100);
-  const lot = riskAmount / (slPips * pipValue);
-  return Math.max(0.01, Math.floor(lot * 100) / 100);
+  if (![balance, riskPct, slPips, pipValue].every(Number.isFinite) || !(slPips > 0) || !(pipValue > 0) || !(balance > 0) || !(riskPct > 0)) return null;
+  const lot = balance * (riskPct / 100) / (slPips * pipValue);
+  if (!Number.isFinite(lot) || !Number.isFinite(lot * 100)) return null;
+  const floored = Math.floor(lot * 100) / 100;
+  return floored >= 0.01 ? floored : null;
 }
 function spreadAssessment(asset, price, sessionState) {
   const pip = pipSizeOf(asset.symbol);
@@ -6251,6 +6252,7 @@ function suggestBlocks(inp) {
   if (inp.spreadPips != null && inp.maxSpreadPips != null && inp.spreadPips > inp.maxSpreadPips) out.push(`\u09B8\u09CD\u09AA\u09CD\u09B0\u09C7\u09A1 \u09AC\u09C7\u09B6\u09BF (${inp.spreadPips} \u09AA\u09BF\u09AA)`);
   if (inp.score < inp.threshold) out.push(`\u09B0\u09C1\u09B2-\u09AE\u09CD\u09AF\u09BE\u099A \u09B8\u09CD\u0995\u09CB\u09B0 ${inp.score}% < \u09A5\u09CD\u09B0\u09C7\u09B6\u09B9\u09CB\u09B2\u09CD\u09A1 ${inp.threshold}%`);
   if (!inp.hasSL) out.push("\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u09A8\u09C7\u0987 \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC");
+  if (inp.hasSafeLot === false) out.push("\u099D\u09C1\u0981\u0995\u09BF-\u09AC\u09BE\u099C\u09C7\u099F\u09C7 \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09B2\u099F \u09B8\u09AE\u09CD\u09AD\u09AC \u09A8\u09AF\u09BC \u2014 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC");
   if (inp.openSameBase >= inp.maxOpenSameBase) out.push(`\u098F\u0995\u0987 \u09AC\u09C7\u09B8 \u0995\u09BE\u09B0\u09C7\u09A8\u09CD\u09B8\u09BF\u09A4\u09C7 \u0987\u09A4\u09BF\u09AE\u09A7\u09CD\u09AF\u09C7 ${inp.openSameBase}\u099F\u09BF \u0993\u09AA\u09C7\u09A8`);
   if (inp.tradesToday >= inp.maxTradesPerDay) out.push("\u09A6\u09C8\u09A8\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09CD\u09AF\u09BE\u09AA \u09AA\u09C2\u09B0\u09CD\u09A3");
   if (inp.tradesWeek >= inp.maxTradesPerWeek) out.push("\u09B8\u09BE\u09AA\u09CD\u09A4\u09BE\u09B9\u09BF\u0995 \u099F\u09CD\u09B0\u09C7\u09A1 \u0995\u09CD\u09AF\u09BE\u09AA \u09AA\u09C2\u09B0\u09CD\u09A3");
@@ -6262,7 +6264,7 @@ function buildSuggestCard(inp) {
   const dirBn = inp.direction === "BUY" ? "\u0995\u09BF\u09A8\u09C1\u09A8 (BUY)" : "\u09AC\u09BF\u0995\u09CD\u09B0\u09BF (SELL)";
   const invalidationBn = inp.slPrice != null ? `\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 ${inp.slPrice.toFixed(inp.digits)} \u099B\u09C1\u0981\u09B2\u09C7 \u09B8\u09C7\u099F\u0986\u09AA \u09AC\u09BE\u09A4\u09BF\u09B2 \u2014 SL \u0995\u0996\u09A8\u09CB \u09B8\u09B0\u09BE\u09AC\u09C7\u09A8/\u09AC\u09BE\u09DC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964` : "\u09B8\u09CD\u099F\u09AA-\u09B2\u09B8 \u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09BF\u09A4 \u09A8\u09C7\u0987 \u2014 \u098F\u0987 \u09B8\u09C7\u099F\u0986\u09AA \u09A8\u09C7\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AC\u09C7 \u09A8\u09BE\u0964";
   const expiryBn = `\u09AA\u09B0\u09AC\u09B0\u09CD\u09A4\u09C0 ${inp.tf} \u0995\u09CD\u09AF\u09BE\u09A8\u09CD\u09A1\u09C7\u09B2 \u0995\u09CD\u09B2\u09CB\u099C\u09C7\u09B0 \u09AA\u09B0\u09C7 \u0986\u09AC\u09BE\u09B0 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C1\u09A8; \u09AA\u09C1\u09B0\u09A8\u09CB \u09B8\u09C7\u099F\u0986\u09AA\u09C7 \u09A2\u09C1\u0995\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964`;
-  const warningBn = blocked ? `\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC: ${inp.blockReasons.join("; ")}\u0964` : "\u099D\u09C1\u0981\u0995\u09BF \u09B8\u09C0\u09AE\u09BF\u09A4 \u09B0\u09BE\u0996\u09C1\u09A8; \u09B2\u09B8\u09C7\u09B0 \u09AA\u09B0\u09C7 \u09B2\u099F \u09AC\u09BE\u09DC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u098F\u099F\u09BF \u09B2\u09BE\u09AD\u09C7\u09B0 \u09A8\u09BF\u09B6\u09CD\u099A\u09AF\u09BC\u09A4\u09BE \u09A8\u09AF\u09BC\u0964";
+  const warningBn = blocked ? `\u098F\u0996\u09A8 \u099F\u09CD\u09B0\u09C7\u09A1 \u09A8\u09AF\u09BC: ${inp.blockReasons.join("; ")}\u0964` : "\u09B2\u099F \u0985\u09A8\u09C1\u09AE\u09BE\u09A8: \u09AA\u09BF\u09AA \u09AD\u09CD\u09AF\u09BE\u09B2\u09C1 \u0993 \u09AC\u09CD\u09B0\u09CB\u0995\u09BE\u09B0\u09C7\u09B0 \u099A\u09C1\u0995\u09CD\u09A4\u09BF \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09C1\u09A8\u0964 \u09B2\u09B8\u09C7\u09B0 \u09AA\u09B0\u09C7 \u09B2\u099F \u09AC\u09BE\u09DC\u09BE\u09AC\u09C7\u09A8 \u09A8\u09BE\u0964 \u098F\u099F\u09BF \u09B2\u09BE\u09AD\u09C7\u09B0 \u09A8\u09BF\u09B6\u09CD\u099A\u09AF\u09BC\u09A4\u09BE \u09A8\u09AF\u09BC\u0964";
   return {
     pair: inp.pair,
     direction: inp.direction,
@@ -6323,7 +6325,8 @@ async function scanSuggestions(opts) {
       const sl = sug.stopLoss;
       const pip = pipSizeOf(asset.symbol);
       const slPips = entry != null && sl != null ? pipsBetween(entry, sl, pip) : null;
-      const lot = entry != null && slPips != null ? calcLot(settings.balance, settings.riskPct, slPips, settings.pipValue) : null;
+      const rawSlPips = entry != null && sl != null && pip > 0 ? Math.abs(entry - sl) / pip : null;
+      const lot = rawSlPips != null ? calcLot(settings.balance, settings.riskPct, rawSlPips, settings.pipValue) : null;
       const rr = sug.riskReward ?? (entry != null && sl != null && sug.takeProfit1 != null ? calcRR(entry, sl, sug.takeProfit1) : null);
       const dataOk = analysis.source.verdict === "OK" && analysis.dataSource === "live";
       const newsActive = analysis.fundamental?.newsBlackout?.active === true;
@@ -6336,6 +6339,7 @@ async function scanSuggestions(opts) {
         score,
         threshold: settings.threshold,
         hasSL: sl != null,
+        hasSafeLot: lot != null,
         spreadPips: entry != null ? spread.spreadPips : null,
         maxSpreadPips: spread.maxSpreadPips,
         openSameBase,

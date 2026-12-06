@@ -5,7 +5,7 @@
  * RUN_NODE_PARITY=1 clears that server’s history: never use with real data.
  *
  * Run: node scripts/test-php-analysis.mjs
- * (requires: npm i --no-save --legacy-peer-deps @php-wasm/node)
+ * Dependencies are installed with npm ci (PHP-WASM is used only for local tests).
  */
 import { PHP, PHPRequestHandler } from '@php-wasm/universal';
 import { loadNodeRuntime } from '@php-wasm/node';
@@ -1147,6 +1147,22 @@ php.writeFile('/www/api-analysis-health.php', fs.readFileSync('public/api-analys
 r = await req('/api-analysis-health.php?format=json');
 check('health page returns JSON checklist (>=8 checks)', r.status === 200 && !!r.json && Array.isArray(r.json.checks) && r.json.checks.length >= 8, JSON.stringify(r.json).slice(0, 120));
 check('health page never leaks the admin password', !r.text.includes('Tradebd@2026'));
+// Stub cURL to verify an attacker-supplied Host cannot direct the server-side health request.
+php.writeFile('/www/api-analysis-health-mock.php', fs.readFileSync('public/api-analysis-health.php', 'utf8').replace(/\bcurl_(init|setopt_array|exec|getinfo|error|close)\b/g, 'test_curl_$1'));
+const healthMock = `<?php
+{
+ foreach (['CURLOPT_RETURNTRANSFER','CURLOPT_TIMEOUT','CURLOPT_FOLLOWLOCATION','CURLOPT_SSL_VERIFYPEER','CURLINFO_HTTP_CODE','CURLINFO_CONTENT_TYPE'] as $i => $c) if (!defined($c)) define($c, 100 + $i);
+ function test_curl_init($u) { file_put_contents('/www/.health-test-url', $u); return true; }
+ function test_curl_setopt_array($c,$o) { return true; }
+ function test_curl_exec($c) { return '{"authenticated":false}'; }
+ function test_curl_getinfo($c,$o) { return $o === CURLINFO_HTTP_CODE ? 200 : 'application/json'; }
+ function test_curl_error($c) { return ''; }
+ function test_curl_close($c) {}
+}
+$_SERVER['HTTP_HOST']='127.0.0.1:12345'; $_GET['format']='json'; include '/www/api-analysis-health-mock.php';`;
+const healthMockResult = await php.run({ code: healthMock });
+check('health self-test ignores untrusted Host header', php.fileExists('/www/.health-test-url') && php.readFileAsText('/www/.health-test-url') === 'https://tradebd.online/api/analysis/auth/status', healthMockResult.text.slice(0, 350));
+
 // Missing engine file -> clear JSON MISSING_FILE error, not an HTML fatal page
 {
   const src = fs.readFileSync('public/api-analysis.php', 'utf8')

@@ -58,9 +58,9 @@ $add($writable, 'ফোল্ডারে লেখার অনুমতি', $
     $writable ? '' : 'public_html ফোল্ডারের permission 755 এবং ফাইল 644 করুন; মালিকানা ঠিক করুন।');
 
 /* 7) Live rewrite self-test: does /api/analysis/auth/status return JSON? */
-$scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-$host = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : 'localhost';
-$testUrl = $scheme . '://' . $host . '/api/analysis/auth/status';
+// Never construct a server-side URL from the client-controlled Host header.
+// This installation's canonical host is fixed; an alternate domain may need a manual rewrite check.
+$testUrl = 'https://tradebd.online/api/analysis/auth/status';
 $liveOk = false; $liveDetail = 'পরীক্ষা করা যায়নি (cURL নেই)।'; $liveFix = '';
 if (function_exists('curl_init')) {
     $ch = curl_init($testUrl);
@@ -80,7 +80,7 @@ if (function_exists('curl_init')) {
         elseif ($code >= 500) $liveFix = 'PHP ত্রুটি। উপরের এক্সটেনশন/ফাইল চেকগুলো ঠিক করুন।';
     }
 }
-$add($liveOk, 'লাইভ API পরীক্ষা (/api/analysis/auth/status)', $liveDetail, $liveFix);
+$add($liveOk, 'লাইভ API পরীক্ষা (tradebd.online)', $liveDetail . ' শুধু tradebd.online পরীক্ষা করা হয়; অন্য ডোমেইনের রিরাইট আলাদাভাবে পরীক্ষা করুন।', $liveFix);
 
 /* 8) Admin password source (informational only, never reveals the value) */
 $envPw = getenv('ANALYSIS_ADMIN_PASSWORD');
