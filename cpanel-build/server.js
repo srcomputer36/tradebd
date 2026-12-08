@@ -4604,6 +4604,42 @@ function makeRateLimiter(maxPerMinute) {
 }
 function registerMarketAnalysisRoutes(app2, getBlogPassword) {
   registerAnalysisAuthRoutes(app2, getBlogPassword);
+  const partnerFile = path3.join(__dirname3, ".tradebd-partner-node.json");
+  const emptyPartner = { enabled: false, name: "", url: "", promoCode: "" };
+  const loadPartner = () => {
+    try {
+      return { ...emptyPartner, ...JSON.parse(fs3.readFileSync(partnerFile, "utf8")) };
+    } catch {
+      return { ...emptyPartner };
+    }
+  };
+  app2.get("/api/analysis/partner", (_req, res) => {
+    const partner = loadPartner();
+    res.json({ status: "success", partner: partner.enabled ? partner : emptyPartner });
+  });
+  app2.get("/api/analysis/partner/settings", requireAnalysisAdmin, (_req, res) => res.json({ status: "success", partner: loadPartner() }));
+  app2.post("/api/analysis/partner/settings", requireAnalysisAdmin, (req, res) => {
+    if (!requireAnalysisCsrf(req, res)) return;
+    const input = req.body || {};
+    if (typeof input.enabled !== "boolean" || ["name", "url", "promoCode"].some((k) => typeof input[k] !== "string")) return res.status(400).json({ status: "error", error: "Invalid partner settings." });
+    const partner = { enabled: input.enabled, name: input.name.trim(), url: input.url.trim(), promoCode: input.promoCode.trim() };
+    if (Buffer.byteLength(partner.name) > 120 || Buffer.byteLength(partner.url) > 2048 || Buffer.byteLength(partner.promoCode) > 100 || /[\x00-\x1f\x7f]/.test(partner.name + partner.url + partner.promoCode)) return res.status(400).json({ status: "error", error: "Partner fields are too long or contain control characters." });
+    if (partner.url) {
+      try {
+        const u = new URL(partner.url);
+        if (u.protocol !== "https:" || !u.hostname || u.username || u.password) throw new Error();
+      } catch {
+        return res.status(400).json({ status: "error", error: "Use a valid HTTPS URL without credentials." });
+      }
+    }
+    if (partner.enabled && (!partner.name || !partner.url)) return res.status(400).json({ status: "error", error: "Partner name and HTTPS link are required to enable." });
+    try {
+      fs3.writeFileSync(partnerFile, JSON.stringify(partner), { mode: 384 });
+    } catch {
+      return res.status(500).json({ status: "error", error: "Could not save partner settings." });
+    }
+    res.json({ status: "success", partner });
+  });
   const analyzeLimiter = makeRateLimiter(20);
   const scanLimiter = makeRateLimiter(6);
   const resolveAsset = (req, res) => {

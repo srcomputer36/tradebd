@@ -39,7 +39,7 @@ AddType image/x-icon .ico
 
   # Block direct access to internal storage, password hash, sessions, caches
   # and Node-only files (not needed on PHP hosting)
-  RewriteRule ^(\.tradebd-admin-hash\.php|blogs-data\.json|market-analysis-history\.json|market-analysis-learning\.json|analysis-admin\.json|forex-bot-knowledge\.json|forex-bot-journal\.json|forex-bot-settings\.json|forex-bot-chat\.json|\.tradebd-analysis-[a-z]+\.php|\.tradebd-ai-keys\.php|analysis-engine\.php|forex-bot-engine\.php|ai-providers-engine\.php|forex-data-engine\.php|forex-suggest-engine\.php|forex-journal-engine\.php|forex-import-engine\.php|\.tradebd-forex-data\.php|providers\.json|forex-bot-models\.json|forex-bot-ai-usage\.json|forex-bot-ai-votes\.json|forex-bot-ai-settings\.json|server\.js|app\.cjs|package\.json)$ - [F,L]
+  RewriteRule ^(\.tradebd-admin-hash\.php|blogs-data\.json|market-analysis-history\.json|market-analysis-learning\.json|analysis-admin\.json|forex-bot-knowledge\.json|forex-bot-journal\.json|forex-bot-settings\.json|forex-bot-chat\.json|\.tradebd-analysis-[a-z]+\.php|\.tradebd-ai-keys\.php|\.tradebd-partner\.php|analysis-engine\.php|forex-bot-engine\.php|ai-providers-engine\.php|forex-data-engine\.php|forex-suggest-engine\.php|forex-journal-engine\.php|forex-import-engine\.php|\.tradebd-forex-data\.php|providers\.json|forex-bot-models\.json|forex-bot-ai-usage\.json|forex-bot-ai-votes\.json|forex-bot-ai-settings\.json|server\.js|app\.cjs|package\.json)$ - [F,L]
 
   # Serve .well-known/ai-catalog.json from root ai-catalog.json if .well-known folder is not present
   RewriteRule ^\.well-known/ai-catalog\.json$ /ai-catalog.json [L]

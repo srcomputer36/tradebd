@@ -1055,6 +1055,33 @@ $resolveTf = function () {
     return $tf;
 };
 
+/* Partnership configuration is public only when enabled; updates require the existing admin session and CSRF. */
+$partnerFile = __DIR__ . '/.tradebd-partner.php';
+$partnerDefault = ['enabled' => false, 'name' => '', 'url' => '', 'promoCode' => ''];
+if (($route === '/partner' || $route === '/partner/settings') && $method === 'GET') {
+    $saved = array_merge($partnerDefault, tb_store_load($partnerFile, []));
+    if ($route === '/partner/settings') tb_require_admin($TB_SESSIONS_FILE);
+    if ($route === '/partner' && empty($saved['enabled'])) $saved = $partnerDefault;
+    tb_json_out(['status' => 'success', 'partner' => $saved]);
+}
+if ($route === '/partner/settings' && $method === 'POST') {
+    list($s, $sessions) = tb_require_admin($TB_SESSIONS_FILE);
+    tb_require_csrf($s);
+    $in = tb_request_body();
+    foreach (['name', 'url', 'promoCode'] as $field) if (!isset($in[$field]) || !is_string($in[$field])) tb_json_out(['status' => 'error', 'error' => 'Invalid partner settings.'], 400);
+    if (!isset($in['enabled']) || !is_bool($in['enabled'])) tb_json_out(['status' => 'error', 'error' => 'Invalid enabled value.'], 400);
+    $name = trim($in['name']); $url = trim($in['url']); $code = trim($in['promoCode']);
+    if (strlen($name) > 120 || strlen($url) > 2048 || strlen($code) > 100 || preg_match('/[\x00-\x1F\x7F]/', $name . $url . $code)) tb_json_out(['status' => 'error', 'error' => 'Partner fields are too long or contain control characters.'], 400);
+    if ($url !== '') {
+        $parts = parse_url($url);
+        if (!filter_var($url, FILTER_VALIDATE_URL) || !$parts || strtolower($parts['scheme'] ?? '') !== 'https' || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) tb_json_out(['status' => 'error', 'error' => 'Use a valid HTTPS URL without credentials.'], 400);
+    }
+    if ($in['enabled'] && ($name === '' || $url === '')) tb_json_out(['status' => 'error', 'error' => 'Partner name and HTTPS link are required to enable.'], 400);
+    $saved = ['enabled' => $in['enabled'], 'name' => $name, 'url' => $url, 'promoCode' => $code];
+    if (!tb_store_save($partnerFile, $saved)) tb_json_out(['status' => 'error', 'error' => 'Could not save partner settings. Check server permissions.'], 500);
+    tb_json_out(['status' => 'success', 'partner' => $saved]);
+}
+
 /* ---------------- auth: status ---------------- */
 if ($route === '/auth/status' && $method === 'GET') {
     list($s, $sessions) = tb_resolve_session($TB_SESSIONS_FILE);
