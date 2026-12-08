@@ -4,6 +4,7 @@ import { Asset, Candle, OrderSide, Position, TradeHistory } from './types/tradin
 import { Navbar, NavTab } from './components/Navbar';
 import { CandlestickChart } from './components/Chart/CandlestickChart';
 import { MarketSectionsBar } from './components/MarketSectionsBar';
+import { PartnerBanner } from './components/Partner';
 import type { LegalSection } from './components/Legal/LegalPagesView';
 import { useLanguage } from './context/LanguageContext';
 
@@ -1115,6 +1116,7 @@ export default function App() {
             ? 'Tradebd – ট্রেডিং একাডেমি ও টেকনিক্যাল অ্যানালাইসিস প্ল্যাটফর্ম'
             : 'Tradebd – Trading Academy & Technical Analysis Platform'}
         </h1>
+        {activeTab !== 'ANALYSIS' && activeTab !== 'LEGAL' && <PartnerBanner />}
         {/* TAB 1: CHART ANALYSIS & QUICK TRADE WORKSPACE */}
         {activeTab === 'CHART' && (
           <div className="flex flex-col gap-4 flex-1">

@@ -73,6 +73,34 @@ check('status authed + csrf matches', r.status === 200 && r.json.authenticated =
 r = await req('/api/analysis/auth/setup', { method: 'POST', body: { password: 'whatever123', confirm: 'whatever123' } });
 check('setup always 409 (password configured)', r.status === 409);
 
+console.log('--- partner settings ---');
+r = await req('/api/analysis/partner');
+check('partner hidden by default', r.status === 200 && r.json.partner.enabled === false && !r.json.partner.url);
+r = await req('/api/analysis/partner/settings');
+check('partner settings admin gated', r.status === 401);
+const samplePartner = { enabled: true, name: 'Example Broker', url: 'https://broker.example/join?ref=123', promoCode: 'LEARN10' };
+r = await req('/api/analysis/partner/settings', { method: 'POST', body: samplePartner });
+check('partner writes require auth', r.status === 401);
+r = await req('/api/analysis/partner/settings', { method: 'POST', token, body: samplePartner });
+check('partner writes require CSRF', r.status === 403);
+for (const url of ['javascript:alert(1)', 'http://broker.example', 'https://user:pass@broker.example']) {
+  r = await req('/api/analysis/partner/settings', { method: 'POST', token, csrf, body: { ...samplePartner, url } });
+  check('reject unsafe partner URL ' + url, r.status === 400);
+}
+r = await req('/api/analysis/partner/settings', { method: 'POST', token, csrf, body: { ...samplePartner, name: '' } });
+check('enabled partner requires name', r.status === 400);
+r = await req('/api/analysis/partner/settings', { method: 'POST', token, csrf, body: samplePartner });
+check('admin saves partner and promo', r.status === 200 && r.json.partner.promoCode === 'LEARN10');
+r = await req('/api/analysis/partner');
+check('public partner includes exact URL and code', r.status === 200 && r.json.partner.url === samplePartner.url && r.json.partner.promoCode === samplePartner.promoCode);
+r = await req('/api/analysis/partner/settings', { method: 'POST', token, csrf, body: { ...samplePartner, enabled: false } });
+check('admin can disable partner', r.status === 200);
+r = await req('/api/analysis/partner');
+check('disabled partner not publicly exposed', r.json.partner.enabled === false && !r.json.partner.url && !r.json.partner.promoCode);
+r = await req('/api/analysis/partner/settings', { token });
+check('disabled config retained for admin', r.status === 200 && r.json.partner.url === samplePartner.url);
+try { php.unlink('/www/.tradebd-partner.php'); } catch { /* no file */ }
+
 console.log('--- data ---');
 r = await req('/api/analysis/assets', { token });
 check('assets list', r.status === 200 && r.json.assets.length === 33 && r.json.timeframes.join(',') === '5m,15m,1h,4h,1d' && r.json.scanAssets.length === 7 && r.json.aiEnabled === false, JSON.stringify(r.json).slice(0, 150));

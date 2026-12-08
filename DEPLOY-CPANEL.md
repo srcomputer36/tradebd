@@ -101,3 +101,8 @@ npm install --legacy-peer-deps
 npm run build        # produces dist/ + a complete cpanel-build/ (incl. server.js)
 ```
 Then re-upload `cpanel-build/` and **Restart** the Node app.
+### Partner link and promo code
+
+In AI Market Analysis, sign in as admin and open **Partner link and promo code settings**. Enter the partner's actual name and HTTPS referral URL, optionally a promo code, enable the public notice and save. No link is shown until enabled. The notice appears across the public learning/workspace sections, not the admin or legal pages, and discloses the affiliate relationship and risk. Promo codes are displayed for visitors to copy; redemption happens on the partner's website and depends on its terms. Verify the partner's licence, jurisdiction, fees and advertising obligations before enabling.
+
+The PHP server stores settings in `.tradebd-partner.php` at the deployment root (guarded PHP file; excluded from the ZIP and Git deployment copy). Back up this runtime file before deployment and preserve it when restoring or migrating. Writable permissions are required. Never put passwords or API keys into the partner fields: enabled settings are public. Node local development uses a separate `.tradebd-partner-node.json`; it is not included in the PHP deployment.

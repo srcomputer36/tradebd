@@ -29,3 +29,7 @@ tradebd-cpanel-upload.zip
 market-analysis-learning.json
 market-analysis-budgets.json
 .tradebd-forex-data.php
+
+# Partner settings are runtime configuration and must survive deployments
+.tradebd-partner.php
+.tradebd-partner-node.json

@@ -43,6 +43,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { AnalysisChart } from './AnalysisChart';
 import { AnalysisLogin } from './AnalysisLogin';
 import { useAnalysisAuth, type AnalysisAuth } from './useAnalysisAuth';
+import { PartnerSettings } from '../Partner';
 import { useLiveAnalysis } from './useLiveAnalysis';
 import {
   ANALYSIS_TIMEFRAMES,
@@ -2988,5 +2989,5 @@ export const AiMarketAnalysis: React.FC = () => {
     return <AnalysisLogin auth={auth} />;
   }
 
-  return <AgentSimple auth={auth} renderAnalysis={(onAskAgent) => <AnalysisDashboard auth={auth} onAskAgent={onAskAgent} />} />;
+  return <><PartnerSettings auth={auth} /><AgentSimple auth={auth} renderAnalysis={(onAskAgent) => <AnalysisDashboard auth={auth} onAskAgent={onAskAgent} />} /></>;
 };
